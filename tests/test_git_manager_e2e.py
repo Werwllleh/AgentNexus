@@ -137,20 +137,24 @@ def test_git_manager():
         modal_content = modal.locator('> div')
         modal_box = modal_content.bounding_box()
         assert modal_box is not None and modal_box['width'] <= 390, f"Modal overflows mobile screen: {modal_box}"
+
+        # Verify close button is visible and within screen boundary
+        close_btn = modal.locator('[data-testid="close-files-modal-btn"]')
+        expect(close_btn).to_be_visible()
+        close_box = close_btn.bounding_box()
+        assert close_box is not None, "Close button bounding box is None"
+        assert close_box['x'] + close_box['width'] <= 390, f"Close button pushed off-screen: {close_box}"
+        print(f"     ✓ Close button visible on Mobile at x={close_box['x']}, w={close_box['width']}px")
+
         page.screenshot(path=str(SCREENSHOTS_DIR / "git_manager_mobile.png"))
         print(f"     ✓ Git Manager fits mobile screen cleanly: w={modal_box['width']}px")
 
-        # Restore desktop viewport
-        page.set_viewport_size({'width': 1280, 'height': 850})
-        time.sleep(0.3)
-
-        # 8. Close Modal
-        print("  8. Closing modal...")
-        header_close = modal.locator('button:has(svg.lucide-x)').first
-        header_close.click()
+        # 8. Close Modal directly on Mobile
+        print("  8. Closing modal on Mobile...")
+        close_btn.click()
         time.sleep(0.5)
         expect(page.locator('[data-testid="project-files-modal"]')).not_to_be_visible()
-        print("     ✓ Modal closed cleanly")
+        print("     ✓ Modal closed cleanly on mobile viewport")
 
         # Ensure no uncaught JS errors
         critical_errors = [e for e in errors if 'favicon' not in e and '404' not in e]
