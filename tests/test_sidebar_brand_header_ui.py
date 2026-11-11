@@ -57,21 +57,25 @@ def test_sidebar_header():
 
         studio_badge = page.locator('[data-testid="studio-badge"]').first
         bell_btn = page.locator('[data-testid="notifications-bell-btn"]').first
-        version_badge = page.locator('[data-testid="header-version-badge"]').first
+        footer_version_btn = page.locator('[data-testid="version-btn"]').first
 
         expect(studio_badge).to_be_visible()
         expect(bell_btn).to_be_visible()
-        expect(version_badge).to_be_visible()
+        expect(footer_version_btn).to_be_visible()
+
+        # Confirm version is NOT in header (Variant 1: single version indicator in footer)
+        assert page.locator('[data-testid="header-version-badge"]').count() == 0, "header-version-badge must not exist in header"
+        print("  ✓ Confirmed version is cleanly removed from header (exists exclusively in footer)")
 
         studio_box = studio_badge.bounding_box()
         bell_box = bell_btn.bounding_box()
-        version_box = version_badge.bounding_box()
+        footer_version_box = footer_version_btn.bounding_box()
 
         print(f"  Studio Badge Box: {studio_box}")
         print(f"  Bell Button Box: {bell_box}")
-        print(f"  Version Badge Box: {version_box}")
+        print(f"  Footer Version Btn Box: {footer_version_box}")
 
-        if not studio_box or not bell_box or not version_box:
+        if not studio_box or not bell_box or not footer_version_box:
             errors.append("Failed to retrieve bounding boxes on desktop")
         else:
             # Check geometry: STUDIO badge must not be squished
@@ -92,10 +96,6 @@ def test_sidebar_header():
                 errors.append(f"Overlap or insufficient gap between STUDIO and Bell: gap={gap:.1f}px (expected >= 15px)")
             else:
                 print(f"  ✅ Desktop layout clean! Clearance: {gap:.1f}px")
-
-            # Check that version badge is positioned below or distinctly placed
-            if version_box['y'] < studio_box['y'] + 10:
-                print("  Note: version badge vertical pos:", version_box['y'], "vs studio y:", studio_box['y'])
 
         page.screenshot(path=str(SCREENSHOTS_DIR / "sidebar_header_desktop.png"))
         print(f"  📸 Saved screenshot: {SCREENSHOTS_DIR / 'sidebar_header_desktop.png'}")

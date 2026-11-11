@@ -284,29 +284,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
 
-          {/* Sub-bar: Studio Badge, Version Badge, Online Status */}
+          {/* Sub-bar: Studio Badge & Online Status */}
           <div className="flex items-center justify-between pt-1 border-t border-zinc-100 dark:border-zinc-800/60">
-            <div className="flex items-center gap-1.5">
-              <span
-                data-testid="studio-badge"
-                className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/20 shrink-0"
-              >
-                STUDIO
-              </span>
-              <button
-                onClick={onOpenUpdateModal}
-                data-testid="header-version-badge"
-                className="text-[10px] font-mono text-zinc-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400 cursor-pointer flex items-center gap-1 transition px-1 py-0.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800/60 shrink-0"
-                title="Центр обновлений"
-              >
-                <span>v{versionInfo?.currentVersion || '2.0.0'}</span>
-                {versionInfo?.hasUpdate ? (
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                ) : (
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                )}
-              </button>
-            </div>
+            <span
+              data-testid="studio-badge"
+              className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/20 shrink-0"
+            >
+              STUDIO
+            </span>
 
             {/* Online badge */}
             <div

@@ -115,13 +115,12 @@ def main():
         page.wait_for_selector('aside')
         print("  ✓ Logged into AgentNexus dashboard")
 
-        # Step 2: Verify Version Badges in Sidebar
-        header_badge = page.locator('[data-testid="header-version-badge"]').first
-        expect(header_badge).to_be_visible(timeout=5000)
+        # Step 2: Verify Version Badge in Sidebar Footer (single source of truth)
         footer_btn = page.locator('[data-testid="version-btn"]').first
         expect(footer_btn).to_be_visible(timeout=5000)
-        print(f"  ✓ Version badge visible in brand header: '{header_badge.text_content().strip()}'")
+        assert page.locator('[data-testid="header-version-badge"]').count() == 0, "header-version-badge must not be duplicated in brand header"
         print(f"  ✓ Version button visible in sidebar footer: '{footer_btn.text_content().strip()}'")
+        print("  ✓ Confirmed version is not duplicated in header")
 
         # Take screenshot of sidebar with version badge
         page.screenshot(path=str(SCREENSHOTS_DIR / "nexus_version_badge.png"))
