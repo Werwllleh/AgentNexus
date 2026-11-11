@@ -240,57 +240,77 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }`}
       >
         {/* Brand Header */}
-        <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 tracking-tight truncate flex items-center gap-1.5">
+        <div className="p-3.5 sm:p-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <span className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 tracking-tight truncate">
                 AgentNexus
-                <span className="text-[9px] font-mono font-medium px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/20">
-                  STUDIO
-                </span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {/* Notification settings */}
+              {onOpenNotificationSettings && (
                 <button
-                  onClick={onOpenUpdateModal}
-                  data-testid="header-version-badge"
-                  className="text-[10px] font-mono px-1 py-0.5 rounded text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer flex items-center gap-1"
-                  title="Центр обновлений"
+                  onClick={onOpenNotificationSettings}
+                  data-testid="notifications-bell-btn"
+                  className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                  title="Настройки уведомлений браузера (Web Push)"
                 >
-                  v{versionInfo?.currentVersion || '2.0.0'}
-                  {versionInfo?.hasUpdate && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                  )}
+                  <Bell className="w-4 h-4 text-blue-500" />
                 </button>
-              </h1>
+              )}
+
+              {/* Theme switcher */}
+              <button
+                onClick={onToggleTheme}
+                className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                title={theme === 'dark' ? 'Включить светлую тему' : 'Включить темную тему'}
+              >
+                {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
+              </button>
+
+              {/* Mobile Close Button */}
+              <button
+                onClick={onCloseMobile}
+                className="md:hidden p-1.5 ml-1 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                title="Закрыть меню"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {/* Notification settings */}
-            {onOpenNotificationSettings && (
-              <button
-                onClick={onOpenNotificationSettings}
-                data-testid="notifications-bell-btn"
-                className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
-                title="Настройки уведомлений браузера (Web Push)"
+          {/* Sub-bar: Studio Badge, Version Badge, Online Status */}
+          <div className="flex items-center justify-between pt-1 border-t border-zinc-100 dark:border-zinc-800/60">
+            <div className="flex items-center gap-1.5">
+              <span
+                data-testid="studio-badge"
+                className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/20 shrink-0"
               >
-                <Bell className="w-4 h-4 text-blue-500" />
+                STUDIO
+              </span>
+              <button
+                onClick={onOpenUpdateModal}
+                data-testid="header-version-badge"
+                className="text-[10px] font-mono text-zinc-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400 cursor-pointer flex items-center gap-1 transition px-1 py-0.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800/60 shrink-0"
+                title="Центр обновлений"
+              >
+                <span>v{versionInfo?.currentVersion || '2.0.0'}</span>
+                {versionInfo?.hasUpdate ? (
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                ) : (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                )}
               </button>
-            )}
-
-            {/* Theme switcher */}
-            <button
-              onClick={onToggleTheme}
-              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
-              title={theme === 'dark' ? 'Включить светлую тему' : 'Включить темную тему'}
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
-            </button>
+            </div>
 
             {/* Online badge */}
             <div
-              className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] border ${
+              className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono border ${
                 isConnected
                   ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
                   : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20'
@@ -302,17 +322,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   isConnected ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-rose-500 dark:bg-rose-400 animate-pulse'
                 }`}
               />
-              <span className="hidden sm:inline">{isConnected ? 'online' : 'offline'}</span>
+              <span>{isConnected ? 'online' : 'offline'}</span>
             </div>
-
-            {/* Mobile Close Button */}
-            <button
-              onClick={onCloseMobile}
-              className="md:hidden p-1.5 ml-1 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
-              title="Закрыть меню"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
         </div>
 
