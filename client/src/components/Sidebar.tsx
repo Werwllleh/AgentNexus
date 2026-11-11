@@ -11,6 +11,7 @@ import {
   LogOut,
   Sun,
   Moon,
+  Bell,
   X,
   Cpu,
   RotateCw,
@@ -44,6 +45,7 @@ interface SidebarProps {
   onOpenDirectoryPicker?: () => void;
   versionInfo?: VersionInfo | null;
   onOpenUpdateModal?: () => void;
+  onOpenNotificationSettings?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -66,6 +68,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenDirectoryPicker,
   versionInfo,
   onOpenUpdateModal,
+  onOpenNotificationSettings,
 }) => {
   const [usage, setUsage] = useState<UsageData | null>(null);
   const [isUsageLoading, setIsUsageLoading] = useState(false);
@@ -264,6 +267,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {/* Notification settings */}
+            {onOpenNotificationSettings && (
+              <button
+                onClick={onOpenNotificationSettings}
+                data-testid="notifications-bell-btn"
+                className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                title="Настройки уведомлений браузера (Web Push)"
+              >
+                <Bell className="w-4 h-4 text-blue-500" />
+              </button>
+            )}
+
             {/* Theme switcher */}
             <button
               onClick={onToggleTheme}

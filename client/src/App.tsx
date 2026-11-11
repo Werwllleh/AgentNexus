@@ -26,7 +26,13 @@ import { ProjectFileExplorerModal } from './components/ProjectFileExplorerModal.
 import { CreateWorktreeModal } from './components/CreateWorktreeModal.tsx';
 import { TerminalDrawer } from './components/TerminalDrawer.tsx';
 import { WebPreviewDrawer } from './components/WebPreviewDrawer.tsx';
+import { NotificationSettingsModal } from './components/NotificationSettingsModal.tsx';
 import { UpdateModal } from './components/UpdateModal.tsx';
+import {
+  initServiceWorker,
+  notifyAgentTurnDone,
+  notifyAgentQuestion
+} from './services/notificationService.ts';
 
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
@@ -50,6 +56,7 @@ export const App: React.FC = () => {
   const [isCreateWorktreeOpen, setIsCreateWorktreeOpen] = useState(false);
   const [isTerminalOpen, setIsTerminalOpen] = useState(false);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
 
@@ -70,6 +77,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     verifyAuth();
+    initServiceWorker();
 
     const handleUnauthorized = () => {
       setIsAuthenticated(false);
@@ -368,6 +376,14 @@ export const App: React.FC = () => {
 
     // 3. Tool update
     const unsubTool = wsClient.on('tool_update', (data) => {
+      if (data.step?.toolName === 'ask_question') {
+        const questionText = data.step.toolParams?.questions?.[0]?.question || 'Требуется подтверждение';
+        notifyAgentQuestion({
+          projectName: selectedProject?.name,
+          questionText
+        });
+      }
+
       setConversationDetail((prev) => {
         if (!prev) return prev;
         const messages = [...prev.messages];
@@ -416,6 +432,12 @@ export const App: React.FC = () => {
     const unsubDone = wsClient.on('done', (data) => {
       setIsRunning(false);
       setActiveAssistantMsgId(null);
+
+      notifyAgentTurnDone({
+        projectName: selectedProject?.name,
+        conversationTitle: conversationDetail?.title,
+        snippet: data.finalContent
+      });
 
       setConversationDetail((prev) => {
         if (!prev) return prev;
@@ -821,6 +843,7 @@ export const App: React.FC = () => {
         onOpenCreateWorktree={() => setIsCreateWorktreeOpen(true)}
         versionInfo={versionInfo}
         onOpenUpdateModal={() => setIsUpdateModalOpen(true)}
+        onOpenNotificationSettings={() => setIsNotificationModalOpen(true)}
       />
 
       <ChatArea
@@ -885,6 +908,11 @@ export const App: React.FC = () => {
         onVersionUpdated={() => {
           fetchVersionInfo(true).then(setVersionInfo).catch(() => {});
         }}
+      />
+
+      <NotificationSettingsModal
+        isOpen={isNotificationModalOpen}
+        onClose={() => setIsNotificationModalOpen(false)}
       />
     </div>
   );
