@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
+import { execSync, execFile } from 'node:child_process';
+import util from 'node:util';
 import { dbRepo } from './db.js';
 import { loadConfiguredProjects } from './projectManager.js';
+
+const execFileAsync = util.promisify(execFile);
 
 const ALLOWED_ROOTS = ['/home/alex'];
 const PROJECTS_FILE = path.resolve(import.meta.dirname, '../data/projects.json');
@@ -241,4 +244,55 @@ export function addFolderAsProject({ folderPath, name, description, category = '
   fs.writeFileSync(PROJECTS_FILE, JSON.stringify(existingList, null, 2), 'utf-8');
 
   return newEntry;
+}
+
+/**
+ * Creates a git commit in the specified project path
+ */
+export async function gitCommit({ projectPath, message, stageAll = true }) {
+  const resolved = path.resolve(projectPath);
+  if (!isSafePath(resolved)) throw new Error('Доступ к пути запрещен');
+  if (!message || !message.trim()) throw new Error('Сообщение коммита обязательно');
+
+  if (stageAll) {
+    await execFileAsync('git', ['add', '-A'], { cwd: resolved, timeout: 5000 });
+  }
+  const { stdout } = await execFileAsync('git', ['commit', '-m', message.trim()], {
+    cwd: resolved,
+    timeout: 5000
+  });
+  return { success: true, output: stdout.trim() };
+}
+
+/**
+ * Pushes committed changes to remote repository
+ */
+export async function gitPush({ projectPath, remote = 'origin' }) {
+  const resolved = path.resolve(projectPath);
+  if (!isSafePath(resolved)) throw new Error('Доступ к пути запрещен');
+
+  const { stdout: branchOut } = await execFileAsync('git', ['branch', '--show-current'], {
+    cwd: resolved,
+    timeout: 2000
+  });
+  const branch = branchOut.trim();
+  if (!branch) throw new Error('Не удалось определить текущую ветку (HEAD detached)');
+
+  const { stdout, stderr } = await execFileAsync('git', ['push', remote, branch], {
+    cwd: resolved,
+    timeout: 30000
+  });
+  return { success: true, output: (stdout || stderr).trim(), branch };
+}
+
+/**
+ * Discards all unstaged and uncommitted changes and cleans untracked files
+ */
+export async function gitDiscard({ projectPath }) {
+  const resolved = path.resolve(projectPath);
+  if (!isSafePath(resolved)) throw new Error('Доступ к пути запрещен');
+
+  await execFileAsync('git', ['checkout', '--', '.'], { cwd: resolved, timeout: 5000 });
+  await execFileAsync('git', ['clean', '-fd'], { cwd: resolved, timeout: 5000 });
+  return { success: true };
 }

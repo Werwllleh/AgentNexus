@@ -11,10 +11,23 @@ import {
   FileDiff,
   Loader2,
   ArrowUp,
-  ChevronRight
+  ChevronRight,
+  GitCommit,
+  UploadCloud,
+  RotateCcw,
+  RotateCw,
+  Trash2,
+  Check
 } from 'lucide-react';
 import { Project, FsBrowseResponse, FileContentResponse, GitStatusResponse } from '../types.ts';
-import { browseFs, fetchFileContent, fetchGitStatus } from '../services/api.ts';
+import {
+  browseFs,
+  fetchFileContent,
+  fetchGitStatus,
+  gitCommit,
+  gitPush,
+  gitDiscard
+} from '../services/api.ts';
 
 interface ProjectFileExplorerModalProps {
   project: Project | null;
@@ -38,6 +51,10 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
   const [gitStatus, setGitStatus] = useState<GitStatusResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [commitMessage, setCommitMessage] = useState('');
+  const [stageAll, setStageAll] = useState(true);
+  const [isActionLoading, setIsActionLoading] = useState(false);
+  const [gitNotice, setGitNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   useEffect(() => {
     if (isOpen && project) {
@@ -79,6 +96,56 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
       setError(err.message || 'Не удалось прочитать файл');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleCommit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commitMessage.trim()) return;
+    setIsActionLoading(true);
+    setGitNotice(null);
+    try {
+      const res = await gitCommit(currentPath, commitMessage.trim(), stageAll);
+      setCommitMessage('');
+      setGitNotice({ type: 'success', message: 'Коммит успешно создан: ' + res.output.split('\n')[0] });
+      await loadGit(currentPath);
+      await loadFolder(currentPath);
+    } catch (err: any) {
+      setGitNotice({ type: 'error', message: err.message || 'Ошибка создания коммита' });
+    } finally {
+      setIsActionLoading(false);
+    }
+  };
+
+  const handlePush = async () => {
+    setIsActionLoading(true);
+    setGitNotice(null);
+    try {
+      const res = await gitPush(currentPath);
+      setGitNotice({ type: 'success', message: `Успешный push в origin/${res.branch}` });
+      await loadGit(currentPath);
+    } catch (err: any) {
+      setGitNotice({ type: 'error', message: err.message || 'Ошибка git push' });
+    } finally {
+      setIsActionLoading(false);
+    }
+  };
+
+  const handleDiscard = async () => {
+    if (!confirm('Вы уверены, что хотите отменить ВСЕ незакоммиченные изменения? Это действие необратимо.')) {
+      return;
+    }
+    setIsActionLoading(true);
+    setGitNotice(null);
+    try {
+      await gitDiscard(currentPath);
+      setGitNotice({ type: 'success', message: 'Все незакоммиченные изменения отменены (рабочая копия очищена)' });
+      await loadGit(currentPath);
+      await loadFolder(currentPath);
+    } catch (err: any) {
+      setGitNotice({ type: 'error', message: err.message || 'Ошибка отмены изменений' });
+    } finally {
+      setIsActionLoading(false);
     }
   };
 
@@ -124,6 +191,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
             {/* Tabs */}
             <div className="flex rounded-lg p-0.5 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/60 text-xs">
               <button
+                data-testid="tab-files"
                 onClick={() => { setActiveTab('files'); setSelectedFile(null); }}
                 className={`px-3 py-1 rounded-md font-medium transition cursor-pointer ${
                   activeTab === 'files'
@@ -134,6 +202,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                 Файлы
               </button>
               <button
+                data-testid="tab-git"
                 onClick={() => setActiveTab('git')}
                 className={`px-3 py-1 rounded-md font-medium transition cursor-pointer flex items-center gap-1 ${
                   activeTab === 'git'
@@ -141,7 +210,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                     : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
-                <span>Git Diff</span>
+                <span>Git Manager & Diff</span>
                 {gitStatus && !gitStatus.isClean && (
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
                 )}
@@ -237,46 +306,168 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
               <div className="p-8 text-center text-xs text-zinc-400 font-mono">
                 Директория проекта не является Git-репозиторием.
               </div>
-            ) : gitStatus.isClean ? (
-              <div className="p-8 text-center space-y-2">
-                <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
-                <h4 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">
-                  Рабочая ветка чиста
-                </h4>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono">
-                  В ветке <span className="text-indigo-500 font-semibold">{gitStatus.branch}</span> нет незакоммиченных изменений.
-                </p>
-              </div>
             ) : (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40 text-xs font-mono">
-                  <div className="flex items-center gap-2 text-amber-800 dark:text-amber-200">
-                    <AlertCircle className="w-4 h-4 text-amber-500" />
-                    <span>Обнаружены изменения: {gitStatus.changedFiles.length} файлов</span>
+              <>
+                {/* Git Toolbar Header */}
+                <div className="flex flex-wrap items-center justify-between p-3 rounded-xl bg-zinc-100/80 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/60 gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-mono font-semibold bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200">
+                      <GitBranch className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>{gitStatus.branch || 'HEAD'}</span>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-medium ${
+                        gitStatus.isClean
+                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {gitStatus.isClean ? 'Чисто' : `Изменено файлов: ${gitStatus.changedFiles.length}`}
+                    </span>
                   </div>
-                  <span className="text-zinc-500">Ветка: {gitStatus.branch}</span>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="git-refresh-btn"
+                      onClick={() => loadGit(currentPath)}
+                      disabled={isActionLoading}
+                      className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition cursor-pointer"
+                      title="Обновить статус Git"
+                    >
+                      <RotateCw className={`w-3.5 h-3.5 ${isActionLoading ? 'animate-spin' : ''}`} />
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="git-push-btn"
+                      onClick={handlePush}
+                      disabled={isActionLoading}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition shadow-xs"
+                      title="Отправить коммиты в удаленный репозиторий"
+                    >
+                      <UploadCloud className="w-3.5 h-3.5" />
+                      <span>{isActionLoading ? 'Выполняется...' : 'Git Push'}</span>
+                    </button>
+                  </div>
                 </div>
 
-                {/* Changed files list */}
-                <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-hidden font-mono text-xs">
-                  <div className="bg-zinc-100 dark:bg-zinc-800/60 px-3 py-2 font-semibold text-zinc-700 dark:text-zinc-300 text-[11px] uppercase tracking-wider">
-                    Измененные файлы
+                {/* Status Notice Alert */}
+                {gitNotice && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
+                      gitNotice.type === 'success'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      {gitNotice.type === 'success' ? (
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      )}
+                      <span className="font-mono">{gitNotice.message}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setGitNotice(null)}
+                      className="text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                    {gitStatus.changedFiles.map((item, idx) => (
-                      <div key={idx} className="px-3 py-2 flex items-center justify-between hover:bg-zinc-50 dark:hover:bg-zinc-900/50">
-                        <span className="text-zinc-800 dark:text-zinc-200">{item.file}</span>
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          item.status === 'M'
-                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
-                            : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
-                        }`}>
-                          {item.status}
-                        </span>
+                )}
+
+                {/* Commit & Discard Card (When there are changes) */}
+                {!gitStatus.isClean ? (
+                  <div className="p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 shadow-xs space-y-3">
+                    <form onSubmit={handleCommit} className="space-y-3">
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <div className="flex-1 flex items-center bg-zinc-50 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg px-3 py-1.5 focus-within:ring-2 focus-within:ring-emerald-500 focus-within:border-transparent">
+                          <GitCommit className="w-4 h-4 text-zinc-400 mr-2 shrink-0" />
+                          <input
+                            type="text"
+                            data-testid="git-commit-input"
+                            value={commitMessage}
+                            onChange={(e) => setCommitMessage(e.target.value)}
+                            placeholder="Сообщение коммита (например: feat: implement new feature)..."
+                            className="w-full text-xs font-mono bg-transparent text-zinc-800 dark:text-zinc-200 outline-none"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          data-testid="git-commit-btn"
+                          disabled={!commitMessage.trim() || isActionLoading}
+                          className="flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 transition shadow-xs shrink-0"
+                        >
+                          <GitCommit className="w-3.5 h-3.5" />
+                          <span>Закоммитить</span>
+                        </button>
                       </div>
-                    ))}
+
+                      <div className="flex items-center justify-between text-xs pt-1">
+                        <label className="flex items-center gap-2 cursor-pointer text-zinc-600 dark:text-zinc-400 font-mono text-[11px]">
+                          <input
+                            type="checkbox"
+                            checked={stageAll}
+                            onChange={(e) => setStageAll(e.target.checked)}
+                            className="w-3.5 h-3.5 text-emerald-600 rounded border-zinc-300 focus:ring-emerald-500 cursor-pointer"
+                          />
+                          <span>Добавить все измененные файлы (git add -A)</span>
+                        </label>
+
+                        <button
+                          type="button"
+                          data-testid="git-discard-btn"
+                          onClick={handleDiscard}
+                          disabled={isActionLoading}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-xs font-medium cursor-pointer transition shrink-0"
+                          title="Отменить все незакоммиченные изменения в рабочей директории"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Отменить изменения (Discard)</span>
+                        </button>
+                      </div>
+                    </form>
                   </div>
-                </div>
+                ) : (
+                  <div className="p-8 text-center space-y-2 border border-zinc-200 dark:border-zinc-800 rounded-xl bg-zinc-50/50 dark:bg-zinc-950/40">
+                    <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
+                    <h4 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">
+                      Рабочая ветка чиста
+                    </h4>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono">
+                      В ветке <span className="text-indigo-500 font-semibold">{gitStatus.branch}</span> нет незакоммиченных изменений.
+                    </p>
+                  </div>
+                )}
+
+                {/* Changed files list */}
+                {gitStatus.changedFiles.length > 0 && (
+                  <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-hidden font-mono text-xs">
+                    <div className="bg-zinc-100 dark:bg-zinc-800/60 px-3 py-2 font-semibold text-zinc-700 dark:text-zinc-300 text-[11px] uppercase tracking-wider">
+                      Измененные файлы ({gitStatus.changedFiles.length})
+                    </div>
+                    <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                      {gitStatus.changedFiles.map((item, idx) => (
+                        <div key={idx} className="px-3 py-2 flex items-center justify-between hover:bg-zinc-50 dark:hover:bg-zinc-900/50">
+                          <span className="text-zinc-800 dark:text-zinc-200">{item.file}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              item.status === 'M'
+                                ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+                                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Diff summary */}
                 {gitStatus.diffSummary && (
@@ -284,7 +475,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                     {gitStatus.diffSummary}
                   </div>
                 )}
-              </div>
+              </>
             )}
           </div>
         )}

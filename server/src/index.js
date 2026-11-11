@@ -31,7 +31,10 @@ import {
   browseDirectory,
   readFileContent,
   getGitStatus,
-  addFolderAsProject
+  addFolderAsProject,
+  gitCommit,
+  gitPush,
+  gitDiscard
 } from './fileExplorer.js';
 import { versionManager } from './versionManager.js';
 import { worktreeManager } from './worktreeManager.js';
@@ -385,6 +388,49 @@ app.get('/api/fs/git-status', requireAuth, (req, res) => {
     const data = getGitStatus(req.query.path);
     res.json(data);
   } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// In-app Git Management Endpoints
+app.post('/api/git/commit', requireAuth, async (req, res) => {
+  try {
+    const { path: projPath, message, stageAll } = req.body || {};
+    if (!projPath || !message) {
+      return res.status(400).json({ error: 'Путь к проекту и сообщение коммита обязательны' });
+    }
+    const result = await gitCommit({ projectPath: projPath, message, stageAll });
+    res.json(result);
+  } catch (err) {
+    console.error('Git commit error:', err);
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/git/push', requireAuth, async (req, res) => {
+  try {
+    const { path: projPath, remote } = req.body || {};
+    if (!projPath) {
+      return res.status(400).json({ error: 'Путь к проекту обязателен' });
+    }
+    const result = await gitPush({ projectPath: projPath, remote });
+    res.json(result);
+  } catch (err) {
+    console.error('Git push error:', err);
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/git/discard', requireAuth, async (req, res) => {
+  try {
+    const { path: projPath } = req.body || {};
+    if (!projPath) {
+      return res.status(400).json({ error: 'Путь к проекту обязателен' });
+    }
+    const result = await gitDiscard({ projectPath: projPath });
+    res.json(result);
+  } catch (err) {
+    console.error('Git discard error:', err);
     res.status(400).json({ error: err.message });
   }
 });

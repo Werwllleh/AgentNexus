@@ -224,6 +224,30 @@ export async function fetchGitStatus(projectPath: string): Promise<GitStatusResp
   return request(`/api/fs/git-status?path=${encodeURIComponent(projectPath)}`);
 }
 
+export async function gitCommit(projectPath: string, message: string, stageAll = true): Promise<{ success: boolean; output: string }> {
+  return request('/api/git/commit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: projectPath, message, stageAll }),
+  });
+}
+
+export async function gitPush(projectPath: string, remote = 'origin'): Promise<{ success: boolean; output: string; branch: string }> {
+  return request('/api/git/push', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: projectPath, remote }),
+  });
+}
+
+export async function gitDiscard(projectPath: string): Promise<{ success: boolean }> {
+  return request('/api/git/discard', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: projectPath }),
+  });
+}
+
 export async function addProjectFolder(data: {
   folderPath: string;
   name?: string;
