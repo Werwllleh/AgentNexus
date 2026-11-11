@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import fs from 'node:fs';
 import { dbRepo } from './db.js';
 import { validatePrompt, validateToolCommand, logSecurityIncident } from './guardrails.js';
 import { engineRegistry } from './engines/engineRegistry.js';
@@ -128,10 +129,13 @@ export async function startTurn({
   }
 
   const engineInstance = engineRegistry.get(engine || 'gemini');
-  console.log(`[Session] Spawning ${engineInstance.name} (${engineInstance.id}) for project ${projectId} in ${projectPath}`);
+  const effectivePath = (existing?.worktree_path && fs.existsSync(existing.worktree_path))
+    ? existing.worktree_path
+    : projectPath;
+  console.log(`[Session] Spawning ${engineInstance.name} (${engineInstance.id}) for project ${projectId} in ${effectivePath}${existing?.worktree_branch ? ` (worktree: ${existing.worktree_branch})` : ''}`);
 
   const child = engineInstance.spawnProcess({
-    projectPath,
+    projectPath: effectivePath,
     prompt,
     mode,
     effort,
@@ -143,7 +147,7 @@ export async function startTurn({
   const sessionData = {
     conversationId: actualConversationId,
     projectId,
-    projectPath,
+    projectPath: effectivePath,
     prompt,
     engine: engineInstance.id,
     engineInstance,

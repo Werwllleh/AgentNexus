@@ -14,7 +14,9 @@ import {
   ChevronDown,
   Play,
   FileSearch,
-  CheckCircle2
+  CheckCircle2,
+  GitMerge,
+  Trash2
 } from 'lucide-react';
 import { Project, ConversationDetail, Message } from '../types.ts';
 import { MessageCard } from './MessageCard.tsx';
@@ -33,6 +35,10 @@ interface ChatAreaProps {
   onDismissSecurityError?: () => void;
   onOpenMobile?: () => void;
   onOpenProjectFiles?: () => void;
+  onMergeWorktree?: () => Promise<void>;
+  onDiscardWorktree?: () => Promise<void>;
+  onToggleTerminal?: () => void;
+  isTerminalOpen?: boolean;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
@@ -47,12 +53,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   securityError,
   onDismissSecurityError,
   onOpenMobile,
-  onOpenProjectFiles
+  onOpenProjectFiles,
+  onMergeWorktree,
+  onDiscardWorktree,
+  onToggleTerminal,
+  isTerminalOpen
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [hasNewWhileScrolled, setHasNewWhileScrolled] = useState(false);
+  const [isMerging, setIsMerging] = useState(false);
+  const [isDiscarding, setIsDiscarding] = useState(false);
+  const [worktreeNotice, setWorktreeNotice] = useState<string | null>(null);
 
   // Track if user is reading previous messages so we don't yank their view
   const handleScroll = () => {
@@ -217,10 +230,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               {project.gitBranch && (
                 <span
                   title={`Ветка: ${project.gitBranch}`}
-                  className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 font-mono shrink-0 max-w-[90px] sm:max-w-[140px]"
+                  className={`items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 font-mono shrink-0 max-w-[90px] sm:max-w-[140px] ${
+                    conversation?.worktree_branch ? 'hidden sm:inline-flex' : 'inline-flex'
+                  }`}
                 >
                   <GitBranch className="w-2.5 h-2.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
                   <span className="truncate">{project.gitBranch}</span>
+                </span>
+              )}
+              {conversation?.worktree_branch && (
+                <span
+                  data-testid="worktree-header-badge"
+                  title={`Изолированный Git Worktree: ${conversation.worktree_branch}`}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-mono shrink-0 max-w-[100px] sm:max-w-[160px]"
+                >
+                  <GitBranch className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="truncate">wt: {conversation.worktree_branch}</span>
                 </span>
               )}
             </div>
@@ -230,23 +255,92 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </div>
         </div>
 
-        {/* Status, File Explorer & Stop button */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        {/* Status, Worktree Actions, File Explorer & Stop button */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {conversation?.worktree_branch && onMergeWorktree && (
+            <button
+              type="button"
+              data-testid="merge-worktree-btn"
+              disabled={isMerging || isRunning}
+              onClick={async () => {
+                if (!confirm(`Слить ветку "${conversation.worktree_branch}" в основную ветку проекта?`)) return;
+                setIsMerging(true);
+                try {
+                  await onMergeWorktree();
+                  setWorktreeNotice('Ветка успешно слита в основную!');
+                  setTimeout(() => setWorktreeNotice(null), 4000);
+                } catch (err: any) {
+                  alert(err.message || 'Ошибка слияния');
+                } finally {
+                  setIsMerging(false);
+                }
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300 transition cursor-pointer disabled:opacity-50 shrink-0"
+              title="Слить изменения из этого Worktree в основную ветку"
+            >
+              <GitMerge className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="hidden md:inline">{isMerging ? 'Слияние...' : 'Слить в main'}</span>
+            </button>
+          )}
+
+          {conversation?.worktree_branch && onDiscardWorktree && (
+            <button
+              type="button"
+              data-testid="discard-worktree-btn"
+              disabled={isDiscarding || isRunning}
+              onClick={async () => {
+                if (!confirm(`Удалить изолированный Worktree "${conversation.worktree_branch}"? Все незакоммиченные изменения будут удалены!`)) return;
+                setIsDiscarding(true);
+                try {
+                  await onDiscardWorktree();
+                  setWorktreeNotice('Изолированная ветка удалена.');
+                  setTimeout(() => setWorktreeNotice(null), 4000);
+                } catch (err: any) {
+                  alert(err.message || 'Ошибка удаления worktree');
+                } finally {
+                  setIsDiscarding(false);
+                }
+              }}
+              className="flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs text-rose-600 dark:text-rose-400 transition cursor-pointer disabled:opacity-50 shrink-0"
+              title="Удалить изолированный Worktree"
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">{isDiscarding ? 'Удаление...' : 'Удалить'}</span>
+            </button>
+          )}
+
+          {onToggleTerminal && (
+            <button
+              type="button"
+              data-testid="toggle-terminal-btn"
+              onClick={onToggleTerminal}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 ${
+                isTerminalOpen
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs'
+                  : 'bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
+              }`}
+              title="Открыть встроенный веб-терминал PTY"
+            >
+              <Terminal className={`w-3.5 h-3.5 ${isTerminalOpen ? 'text-white' : 'text-emerald-500'}`} />
+              <span className="hidden sm:inline">Терминал</span>
+            </button>
+          )}
+
           {onOpenProjectFiles && (
             <button
               type="button"
               data-testid="open-files-btn"
               onClick={onOpenProjectFiles}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-300 transition cursor-pointer"
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-300 transition cursor-pointer shrink-0"
               title="Просмотр файлов проекта и Git Diff"
             >
               <Files className="w-3.5 h-3.5 text-indigo-500" />
-              <span className="hidden sm:inline">Файлы и Git</span>
+              <span>Файлы и Git</span>
             </button>
           )}
 
           {isRunning ? (
-            <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <div className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-xs bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/20 font-mono">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400" />
                 <span className="hidden sm:inline">Выполняется в фоне</span>
@@ -262,7 +356,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-xs bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-800 font-mono">
+            <div className={`items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-xs bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-800 font-mono shrink-0 ${
+              conversation?.worktree_branch ? 'hidden xs:flex' : 'flex'
+            }`}>
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
               <span className="hidden sm:inline">Ожидание задач</span>
               <span className="sm:hidden text-[11px]">Готов</span>
@@ -270,6 +366,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )}
         </div>
       </header>
+
+      {/* Worktree Action Feedback Banner */}
+      {worktreeNotice && (
+        <div className="px-3 sm:px-6 py-2 bg-emerald-500 text-white text-xs font-mono flex items-center justify-between shrink-0 shadow-inner">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{worktreeNotice}</span>
+          </div>
+          <button
+            onClick={() => setWorktreeNotice(null)}
+            className="p-1 hover:bg-emerald-600 rounded transition cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Security & Resilience Banner */}
       <div className="px-3 sm:px-6 py-1 bg-zinc-100/60 dark:bg-zinc-900/40 border-b border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono flex items-center justify-between shrink-0">

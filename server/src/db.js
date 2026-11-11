@@ -57,12 +57,18 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_steps_msg ON steps(message_id);
 `);
 
-// Safe migration for agy_id column
+// Safe migration for agy_id and worktree columns
 try {
   db.exec('ALTER TABLE conversations ADD COLUMN agy_id TEXT');
 } catch {
   // column already exists
 }
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN worktree_path TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN worktree_branch TEXT');
+} catch {}
 
 // Repository helpers
 export const dbRepo = {
@@ -124,12 +130,12 @@ export const dbRepo = {
     return db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
   },
 
-  createConversation(id, projectId, title = 'Новый диалог') {
+  createConversation(id, projectId, title = 'Новый диалог', { worktreePath = null, worktreeBranch = null } = {}) {
     const now = Date.now();
     db.prepare(`
-      INSERT INTO conversations (id, project_id, title, created_at, updated_at, status)
-      VALUES (?, ?, ?, ?, ?, 'idle')
-    `).run(id, projectId, title, now, now);
+      INSERT INTO conversations (id, project_id, title, created_at, updated_at, status, worktree_path, worktree_branch)
+      VALUES (?, ?, ?, ?, ?, 'idle', ?, ?)
+    `).run(id, projectId, title, now, now, worktreePath, worktreeBranch);
     db.prepare('UPDATE projects SET last_activity = ? WHERE id = ?').run(now, projectId);
     return this.getConversation(id);
   },
@@ -141,7 +147,7 @@ export const dbRepo = {
     return res.changes > 0;
   },
 
-  updateConversation(id, { title, status, lastError, agyId }) {
+  updateConversation(id, { title, status, lastError, agyId, worktreePath, worktreeBranch }) {
     const now = Date.now();
     if (title !== undefined) {
       db.prepare('UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?').run(title, now, id);
@@ -154,6 +160,12 @@ export const dbRepo = {
     }
     if (agyId !== undefined) {
       db.prepare('UPDATE conversations SET agy_id = ?, updated_at = ? WHERE id = ?').run(agyId, now, id);
+    }
+    if (worktreePath !== undefined) {
+      db.prepare('UPDATE conversations SET worktree_path = ?, updated_at = ? WHERE id = ?').run(worktreePath, now, id);
+    }
+    if (worktreeBranch !== undefined) {
+      db.prepare('UPDATE conversations SET worktree_branch = ?, updated_at = ? WHERE id = ?').run(worktreeBranch, now, id);
     }
   },
 

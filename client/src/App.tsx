@@ -12,7 +12,9 @@ import {
   checkAuth,
   refreshSession,
   logout,
-  fetchVersionInfo
+  fetchVersionInfo,
+  mergeWorktree,
+  discardWorktree
 } from './services/api.ts';
 import { wsClient } from './services/websocket.ts';
 import { Theme, getInitialTheme, applyTheme } from './services/theme.ts';
@@ -21,6 +23,8 @@ import { ChatArea } from './components/ChatArea.tsx';
 import { LoginView } from './components/LoginView.tsx';
 import { DirectoryPickerModal } from './components/DirectoryPickerModal.tsx';
 import { ProjectFileExplorerModal } from './components/ProjectFileExplorerModal.tsx';
+import { CreateWorktreeModal } from './components/CreateWorktreeModal.tsx';
+import { TerminalDrawer } from './components/TerminalDrawer.tsx';
 import { UpdateModal } from './components/UpdateModal.tsx';
 
 export const App: React.FC = () => {
@@ -42,6 +46,8 @@ export const App: React.FC = () => {
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
   const [isDirectoryPickerOpen, setIsDirectoryPickerOpen] = useState(false);
   const [isProjectFilesOpen, setIsProjectFilesOpen] = useState(false);
+  const [isCreateWorktreeOpen, setIsCreateWorktreeOpen] = useState(false);
+  const [isTerminalOpen, setIsTerminalOpen] = useState(false);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
 
@@ -486,6 +492,46 @@ export const App: React.FC = () => {
     }
   }, [selectedProjectId, loadConversations]);
 
+  // Handle Create Worktree Conversation
+  const handleCreateWorktreeConversation = useCallback(
+    async ({ branchName, title }: { branchName: string; title: string }) => {
+      if (!selectedProjectId) return;
+      try {
+        const conv = await createConversation(selectedProjectId, {
+          title,
+          useWorktree: true,
+          branchName
+        });
+        await loadConversations(selectedProjectId);
+        setSelectedConversationId(conv.id);
+      } catch (err: any) {
+        console.error('Failed to create worktree conversation:', err);
+        throw err;
+      }
+    },
+    [selectedProjectId, loadConversations]
+  );
+
+  // Handle Merge Worktree
+  const handleMergeWorktree = useCallback(async () => {
+    if (!selectedConversationId) return;
+    await mergeWorktree(selectedConversationId);
+    if (selectedProjectId) {
+      await loadConversations(selectedProjectId);
+      await loadConversationDetail(selectedConversationId);
+    }
+  }, [selectedConversationId, selectedProjectId, loadConversations, loadConversationDetail]);
+
+  // Handle Discard Worktree
+  const handleDiscardWorktree = useCallback(async () => {
+    if (!selectedConversationId) return;
+    await discardWorktree(selectedConversationId);
+    if (selectedProjectId) {
+      await loadConversations(selectedProjectId);
+      await loadConversationDetail(selectedConversationId);
+    }
+  }, [selectedConversationId, selectedProjectId, loadConversations, loadConversationDetail]);
+
   // Handle Rename Conversation
   const handleRenameConversation = async (convId: string, newTitle: string) => {
     if (!newTitle.trim()) return;
@@ -549,6 +595,13 @@ export const App: React.FC = () => {
       if ((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B')) {
         e.preventDefault();
         setIsMobileNavOpen((prev) => !prev);
+        return;
+      }
+
+      // Ctrl+` or Cmd+` toggles embedded terminal drawer
+      if ((e.ctrlKey || e.metaKey) && (e.key === '`' || e.key === '~')) {
+        e.preventDefault();
+        setIsTerminalOpen((prev) => !prev);
         return;
       }
     };
@@ -741,6 +794,7 @@ export const App: React.FC = () => {
         isOpenMobile={isMobileNavOpen}
         onCloseMobile={() => setIsMobileNavOpen(false)}
         onOpenDirectoryPicker={() => setIsDirectoryPickerOpen(true)}
+        onOpenCreateWorktree={() => setIsCreateWorktreeOpen(true)}
         versionInfo={versionInfo}
         onOpenUpdateModal={() => setIsUpdateModalOpen(true)}
       />
@@ -758,6 +812,18 @@ export const App: React.FC = () => {
         onDismissSecurityError={() => setSecurityError(null)}
         onOpenMobile={() => setIsMobileNavOpen(true)}
         onOpenProjectFiles={() => setIsProjectFilesOpen(true)}
+        onMergeWorktree={handleMergeWorktree}
+        onDiscardWorktree={handleDiscardWorktree}
+        onToggleTerminal={() => setIsTerminalOpen((prev) => !prev)}
+        isTerminalOpen={isTerminalOpen}
+      />
+
+      <TerminalDrawer
+        isOpen={isTerminalOpen}
+        onClose={() => setIsTerminalOpen(false)}
+        cwd={conversationDetail?.worktree_path || selectedProject?.path}
+        projectName={selectedProject?.name}
+        theme={theme}
       />
 
       <DirectoryPickerModal
@@ -768,8 +834,17 @@ export const App: React.FC = () => {
 
       <ProjectFileExplorerModal
         project={selectedProject}
+        worktreePath={conversationDetail?.worktree_path}
+        worktreeBranch={conversationDetail?.worktree_branch}
         isOpen={isProjectFilesOpen}
         onClose={() => setIsProjectFilesOpen(false)}
+      />
+
+      <CreateWorktreeModal
+        isOpen={isCreateWorktreeOpen}
+        onClose={() => setIsCreateWorktreeOpen(false)}
+        onSubmit={handleCreateWorktreeConversation}
+        projectName={selectedProject?.name}
       />
 
       <UpdateModal

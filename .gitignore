@@ -13,3 +13,6 @@ server/data/backups/
 tests/screenshots/
 __pycache__/
 *.pyc
+
+# Git worktrees managed by AgentNexus
+.worktrees/

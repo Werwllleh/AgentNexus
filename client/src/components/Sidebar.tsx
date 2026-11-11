@@ -32,6 +32,7 @@ interface SidebarProps {
   selectedConversationId: string | null;
   onSelectConversation: (conversationId: string) => void;
   onNewConversation: () => void;
+  onOpenCreateWorktree?: () => void;
   onRenameConversation?: (conversationId: string, newTitle: string) => void;
   onDeleteConversation?: (conversationId: string) => void;
   onLogout: () => void;
@@ -53,6 +54,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedConversationId,
   onSelectConversation,
   onNewConversation,
+  onOpenCreateWorktree,
   onRenameConversation,
   onDeleteConversation,
   onLogout,
@@ -416,19 +418,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <MessageSquare className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
               Сессии диалогов {conversations.length > 0 && `(${conversations.length})`}
             </span>
-            <button
-              onClick={handleNewConvClick}
-              disabled={!selectedProjectId}
-              data-testid="new-conversation-btn"
-              className={`flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border transition ${
-                !selectedProjectId
-                  ? 'opacity-40 cursor-not-allowed text-zinc-400 bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700'
-                  : 'text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 border-indigo-200 dark:border-indigo-500/20 cursor-pointer'
-              }`}
-            >
-              <Plus className="w-3 h-3" />
-              <span>Новый</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={handleNewConvClick}
+                disabled={!selectedProjectId}
+                data-testid="new-conversation-btn"
+                className={`flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border transition ${
+                  !selectedProjectId
+                    ? 'opacity-40 cursor-not-allowed text-zinc-400 bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700'
+                    : 'text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 border-indigo-200 dark:border-indigo-500/20 cursor-pointer'
+                }`}
+              >
+                <Plus className="w-3 h-3" />
+                <span>Новый</span>
+              </button>
+              {onOpenCreateWorktree && (
+                <button
+                  onClick={onOpenCreateWorktree}
+                  disabled={!selectedProjectId}
+                  data-testid="new-worktree-btn"
+                  title="Создать изолированный Git Worktree"
+                  className={`flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border transition ${
+                    !selectedProjectId
+                      ? 'opacity-40 cursor-not-allowed text-zinc-400 bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700'
+                      : 'text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 border-emerald-200 dark:border-emerald-500/20 cursor-pointer'
+                  }`}
+                >
+                  <GitBranch className="w-3 h-3" />
+                  <span>Worktree</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {conversations.length === 0 ? (
@@ -536,7 +556,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     <div className="flex items-center gap-2 min-w-0 flex-1 mr-1">
                       <MessageSquare className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-indigo-600 dark:text-indigo-400' : 'text-zinc-400 dark:text-zinc-500'}`} />
-                      <span className="truncate">{conv.title || 'Новый диалог'}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate">{conv.title || 'Новый диалог'}</div>
+                        {conv.worktree_branch && (
+                          <div className="flex items-center gap-1 text-[9px] font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
+                            <GitBranch className="w-2.5 h-2.5 shrink-0" />
+                            <span className="truncate">{conv.worktree_branch}</span>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">

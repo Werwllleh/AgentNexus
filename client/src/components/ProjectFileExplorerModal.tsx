@@ -18,12 +18,16 @@ import { browseFs, fetchFileContent, fetchGitStatus } from '../services/api.ts';
 
 interface ProjectFileExplorerModalProps {
   project: Project | null;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
   isOpen: boolean;
   onClose: () => void;
 }
 
 export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> = ({
   project,
+  worktreePath,
+  worktreeBranch,
   isOpen,
   onClose
 }) => {
@@ -37,11 +41,12 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
 
   useEffect(() => {
     if (isOpen && project) {
-      setCurrentPath(project.path);
-      loadFolder(project.path);
-      loadGit(project.path);
+      const initialPath = (worktreePath && worktreePath.trim()) || project.path;
+      setCurrentPath(initialPath);
+      loadFolder(initialPath);
+      loadGit(initialPath);
     }
-  }, [isOpen, project]);
+  }, [isOpen, project, worktreePath]);
 
   const loadFolder = async (folderPath: string) => {
     setIsLoading(true);
@@ -100,6 +105,12 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                   <span className="flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
                     <GitBranch className="w-2.5 h-2.5" />
                     {project.gitBranch}
+                  </span>
+                )}
+                {worktreeBranch && (
+                  <span className="flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300">
+                    <GitBranch className="w-2.5 h-2.5 text-emerald-500" />
+                    Worktree: {worktreeBranch}
                   </span>
                 )}
               </div>

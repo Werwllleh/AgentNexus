@@ -34,6 +34,8 @@ import {
   addFolderAsProject
 } from './fileExplorer.js';
 import { versionManager } from './versionManager.js';
+import { worktreeManager } from './worktreeManager.js';
+import { terminalManager } from './terminalManager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -210,13 +212,80 @@ app.get('/api/projects/:id/conversations', (req, res) => {
   }
 });
 
-app.post('/api/projects/:id/conversations', (req, res) => {
+app.get('/api/projects/:id/git-info', requireAuth, async (req, res) => {
   try {
-    const { title } = req.body;
+    const project = getProjectById(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const info = await worktreeManager.getGitInfo(project.path);
+    res.json(info);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/conversations', requireAuth, async (req, res) => {
+  try {
+    const project = getProjectById(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const { title, useWorktree, branchName } = req.body || {};
     const conversationId = crypto.randomUUID();
-    const conv = dbRepo.createConversation(conversationId, req.params.id, title || 'Новый диалог');
+    let worktreePath = null;
+    let worktreeBranch = null;
+
+    if (useWorktree) {
+      const wt = await worktreeManager.createWorktree(project.path, branchName || `task-${conversationId.slice(0, 8)}`);
+      worktreePath = wt.worktreePath;
+      worktreeBranch = wt.branchName;
+    }
+
+    const defaultTitle = worktreeBranch ? `Ветка ${worktreeBranch}` : 'Новый диалог';
+    const conv = dbRepo.createConversation(
+      conversationId,
+      req.params.id,
+      title || defaultTitle,
+      { worktreePath, worktreeBranch }
+    );
     res.json(conv);
   } catch (err) {
+    console.error('Error creating conversation:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/conversations/:id/worktree/merge', requireAuth, async (req, res) => {
+  try {
+    const conv = dbRepo.getConversation(req.params.id);
+    if (!conv) return res.status(404).json({ error: 'Conversation not found' });
+    if (!conv.worktree_branch) {
+      return res.status(400).json({ error: 'У этого диалога нет изолированного worktree' });
+    }
+    const project = getProjectById(conv.project_id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const result = await worktreeManager.mergeWorktree(project.path, conv.worktree_branch);
+    res.json(result);
+  } catch (err) {
+    console.error('Error merging worktree:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/conversations/:id/worktree/discard', requireAuth, async (req, res) => {
+  try {
+    const conv = dbRepo.getConversation(req.params.id);
+    if (!conv) return res.status(404).json({ error: 'Conversation not found' });
+    if (!conv.worktree_path) {
+      return res.status(400).json({ error: 'У этого диалога нет изолированного worktree' });
+    }
+    const project = getProjectById(conv.project_id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    await worktreeManager.removeWorktree(project.path, conv.worktree_path, conv.worktree_branch, true);
+    dbRepo.updateConversation(conv.id, { worktreePath: null, worktreeBranch: null });
+    res.json({ success: true, message: 'Изолированная ветка успешно удалена' });
+  } catch (err) {
+    console.error('Error discarding worktree:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -257,10 +326,17 @@ app.patch('/api/conversations/:id', requireAuth, (req, res) => {
   }
 });
 
-app.delete('/api/conversations/:id', requireAuth, (req, res) => {
+app.delete('/api/conversations/:id', requireAuth, async (req, res) => {
   try {
     if (getActiveSession(req.params.id)) {
       stopSession(req.params.id);
+    }
+    const conv = dbRepo.getConversation(req.params.id);
+    if (conv && conv.worktree_path) {
+      const project = getProjectById(conv.project_id);
+      if (project) {
+        await worktreeManager.removeWorktree(project.path, conv.worktree_path, conv.worktree_branch, true);
+      }
     }
     const success = dbRepo.deleteConversation(req.params.id);
     if (!success) {
@@ -585,6 +661,45 @@ wss.on('connection', (ws, req) => {
       if (msg.type === 'unsubscribe') {
         ws.subscribedConversationId = null;
       }
+
+      // Terminal PTY Handlers
+      if (msg.type === 'terminal_init') {
+        const { terminalId, cwd, cols, rows } = msg;
+        const effectiveCwd = cwd || '/home/alex';
+        ws.activeTerminalId = terminalId;
+
+        terminalManager.createTerminal({
+          terminalId,
+          cwd: effectiveCwd,
+          cols: cols || 80,
+          rows: rows || 24,
+          onData: (data) => {
+            if (ws.readyState === 1) {
+              ws.send(JSON.stringify({ type: 'terminal_output', terminalId, data }));
+            }
+          },
+          onExit: (code) => {
+            if (ws.readyState === 1) {
+              ws.send(JSON.stringify({ type: 'terminal_exit', terminalId, code }));
+            }
+          }
+        });
+      }
+
+      if (msg.type === 'terminal_input') {
+        terminalManager.write(msg.terminalId, msg.data);
+      }
+
+      if (msg.type === 'terminal_resize') {
+        terminalManager.resize(msg.terminalId, msg.cols, msg.rows);
+      }
+
+      if (msg.type === 'terminal_close') {
+        terminalManager.closeTerminal(msg.terminalId);
+        if (ws.activeTerminalId === msg.terminalId) {
+          ws.activeTerminalId = null;
+        }
+      }
     } catch (err) {
       console.error('WS message error:', err);
     }
@@ -592,6 +707,10 @@ wss.on('connection', (ws, req) => {
 
   ws.on('close', () => {
     ws.subscribedConversationId = null;
+    if (ws.activeTerminalId) {
+      terminalManager.closeTerminal(ws.activeTerminalId);
+      ws.activeTerminalId = null;
+    }
   });
 });
 

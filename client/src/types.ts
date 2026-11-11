@@ -19,6 +19,19 @@ export interface Conversation {
   status: 'idle' | 'running' | 'error';
   last_error?: string | null;
   isRunning?: boolean;
+  worktree_path?: string | null;
+  worktree_branch?: string | null;
+}
+
+export interface GitInfo {
+  isGit: boolean;
+  currentBranch: string | null;
+  isClean: boolean;
+  worktrees: Array<{
+    worktree: string;
+    branch?: string;
+    head?: string;
+  }>;
 }
 
 export interface Step {

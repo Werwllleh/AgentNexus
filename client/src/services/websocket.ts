@@ -96,6 +96,12 @@ class WebSocketClient {
     }
   }
 
+  send(payload: any) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(payload));
+    }
+  }
+
   on(event: string, listener: Listener) {
     if (!this.listeners.has(event)) {
       this.listeners.set(event, new Set());

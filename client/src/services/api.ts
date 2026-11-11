@@ -6,6 +6,7 @@ import {
   FsBrowseResponse,
   FileContentResponse,
   GitStatusResponse,
+  GitInfo,
   VersionInfo,
   UpdateResult
 } from '../types.ts';
@@ -125,11 +126,33 @@ export async function fetchConversation(id: string): Promise<ConversationDetail>
   return request(`/api/conversations/${id}`);
 }
 
-export async function createConversation(projectId: string, title?: string): Promise<Conversation> {
+export async function createConversation(
+  projectId: string,
+  options?: { title?: string; useWorktree?: boolean; branchName?: string } | string
+): Promise<Conversation> {
+  const payload = typeof options === 'string' ? { title: options } : options || {};
   return request(`/api/projects/${projectId}/conversations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchProjectGitInfo(projectId: string): Promise<GitInfo> {
+  return request(`/api/projects/${projectId}/git-info`);
+}
+
+export async function mergeWorktree(conversationId: string): Promise<{ success: boolean; message: string }> {
+  return request(`/api/conversations/${conversationId}/worktree/merge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+export async function discardWorktree(conversationId: string): Promise<{ success: boolean; message: string }> {
+  return request(`/api/conversations/${conversationId}/worktree/discard`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
   });
 }
 
