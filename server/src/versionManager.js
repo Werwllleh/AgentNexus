@@ -79,27 +79,66 @@ class VersionManager {
     let remoteCommitShort = local.commitShort;
     let hasUpdate = false;
     let commitsBehind = 0;
+    let commitsAhead = 0;
     let latestRelease = null;
     let checkSource = 'git-remote';
 
-    // 1. Try checking remote Git ref via git ls-remote
+    // 1. Try checking remote Git ref via git fetch & rev-list
     try {
-      const lsRemote = execSync(`git ls-remote origin refs/heads/${local.branch}`, {
+      execSync(`git fetch origin ${local.branch}`, {
         cwd: ROOT_DIR,
         encoding: 'utf-8',
-        timeout: 5000
+        timeout: 8000
+      });
+
+      const behindStr = execSync(`git rev-list --count HEAD..origin/${local.branch}`, {
+        cwd: ROOT_DIR,
+        encoding: 'utf-8',
+        timeout: 3000
+      }).trim();
+      commitsBehind = parseInt(behindStr, 10) || 0;
+
+      const aheadStr = execSync(`git rev-list --count origin/${local.branch}..HEAD`, {
+        cwd: ROOT_DIR,
+        encoding: 'utf-8',
+        timeout: 3000
+      }).trim();
+      commitsAhead = parseInt(aheadStr, 10) || 0;
+
+      const remoteCommitFull = execSync(`git rev-parse origin/${local.branch}`, {
+        cwd: ROOT_DIR,
+        encoding: 'utf-8',
+        timeout: 3000
       }).trim();
 
-      if (lsRemote) {
-        const parts = lsRemote.split(/\s+/);
-        if (parts[0] && parts[0].length >= 7) {
-          remoteCommit = parts[0];
-          remoteCommitShort = parts[0].slice(0, 7);
-          hasUpdate = remoteCommit !== local.commitFull;
-        }
-      }
+      remoteCommit = remoteCommitFull;
+      remoteCommitShort = remoteCommitFull.slice(0, 7);
+      hasUpdate = commitsBehind > 0;
     } catch (err) {
-      console.warn('[VersionManager] git ls-remote failed:', err.message);
+      console.warn('[VersionManager] git fetch/check failed:', err.message);
+      try {
+        const lsRemote = execSync(`git ls-remote origin refs/heads/${local.branch}`, {
+          cwd: ROOT_DIR,
+          encoding: 'utf-8',
+          timeout: 5000
+        }).trim();
+
+        if (lsRemote) {
+          const parts = lsRemote.split(/\s+/);
+          if (parts[0] && parts[0].length >= 7) {
+            remoteCommit = parts[0];
+            remoteCommitShort = parts[0].slice(0, 7);
+            try {
+              execSync(`git merge-base --is-ancestor ${remoteCommit} HEAD`, { cwd: ROOT_DIR });
+              hasUpdate = false;
+            } catch {
+              hasUpdate = remoteCommit !== local.commitFull;
+            }
+          }
+        }
+      } catch (e) {
+        console.warn('[VersionManager] git ls-remote failed:', e.message);
+      }
     }
 
     // 2. Query GitHub Releases API for tagged releases
@@ -138,6 +177,7 @@ class VersionManager {
       remoteCommitFull: remoteCommit,
       hasUpdate,
       commitsBehind,
+      commitsAhead,
       latestRelease,
       checkSource,
       isUpdating: this.isUpdating,
@@ -198,6 +238,25 @@ class VersionManager {
     const check = await this.checkForUpdates(true);
     if (!check.hasUpdate && !force) {
       throw new Error('У вас уже установлена актуальная версия. Обновлений нет.');
+    }
+
+    // Safety guard: prevent destroying local unpushed commits
+    try {
+      const aheadStr = execSync(`git rev-list --count origin/${branch}..HEAD`, {
+        cwd: ROOT_DIR,
+        encoding: 'utf-8',
+        timeout: 3000
+      }).trim();
+      const commitsAhead = parseInt(aheadStr, 10) || 0;
+      if (commitsAhead > 0 && !force) {
+        throw new Error(
+          `Локальная ветка опережает удаленный репозиторий на ${commitsAhead} коммитов. Сначала отправьте изменения через Git Manager (Push), чтобы не затереть их.`
+        );
+      }
+    } catch (err) {
+      if (!force && err.message.includes('Локальная ветка опережает')) {
+        throw err;
+      }
     }
 
     this.isUpdating = true;
