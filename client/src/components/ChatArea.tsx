@@ -3,6 +3,7 @@ import {
   FolderGit2,
   GitBranch,
   Terminal,
+  Globe,
   ShieldCheck,
   ShieldAlert,
   Sparkles,
@@ -39,6 +40,8 @@ interface ChatAreaProps {
   onDiscardWorktree?: () => Promise<void>;
   onToggleTerminal?: () => void;
   isTerminalOpen?: boolean;
+  onTogglePreview?: () => void;
+  isPreviewOpen?: boolean;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
@@ -57,7 +60,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onMergeWorktree,
   onDiscardWorktree,
   onToggleTerminal,
-  isTerminalOpen
+  isTerminalOpen,
+  onTogglePreview,
+  isPreviewOpen
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
@@ -323,6 +328,23 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             >
               <Terminal className={`w-3.5 h-3.5 ${isTerminalOpen ? 'text-white' : 'text-emerald-500'}`} />
               <span className="hidden sm:inline">Терминал</span>
+            </button>
+          )}
+
+          {onTogglePreview && (
+            <button
+              type="button"
+              data-testid="toggle-preview-btn"
+              onClick={onTogglePreview}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 ${
+                isPreviewOpen
+                  ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-xs'
+                  : 'bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
+              }`}
+              title="Открыть встроенный Live Preview веб-приложения"
+            >
+              <Globe className={`w-3.5 h-3.5 ${isPreviewOpen ? 'text-white' : 'text-blue-500'}`} />
+              <span className="hidden sm:inline">Предпросмотр</span>
             </button>
           )}
 

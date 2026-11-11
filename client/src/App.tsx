@@ -25,6 +25,7 @@ import { DirectoryPickerModal } from './components/DirectoryPickerModal.tsx';
 import { ProjectFileExplorerModal } from './components/ProjectFileExplorerModal.tsx';
 import { CreateWorktreeModal } from './components/CreateWorktreeModal.tsx';
 import { TerminalDrawer } from './components/TerminalDrawer.tsx';
+import { WebPreviewDrawer } from './components/WebPreviewDrawer.tsx';
 import { UpdateModal } from './components/UpdateModal.tsx';
 
 export const App: React.FC = () => {
@@ -48,6 +49,7 @@ export const App: React.FC = () => {
   const [isProjectFilesOpen, setIsProjectFilesOpen] = useState(false);
   const [isCreateWorktreeOpen, setIsCreateWorktreeOpen] = useState(false);
   const [isTerminalOpen, setIsTerminalOpen] = useState(false);
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
 
@@ -112,6 +114,28 @@ export const App: React.FC = () => {
       fetchVersionInfo().then(setVersionInfo).catch(() => {});
     }
   }, [isAuthenticated]);
+
+  // Global hotkeys (Terminal Ctrl+`, Preview Alt+P, Escape)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Toggle terminal: Ctrl+` or Cmd+`
+      if ((e.ctrlKey || e.metaKey) && e.key === '`') {
+        e.preventDefault();
+        setIsTerminalOpen((prev) => !prev);
+      }
+      // Toggle preview: Alt+P
+      if (e.altKey && (e.key === 'p' || e.key === 'P' || e.key === 'з' || e.key === 'З')) {
+        e.preventDefault();
+        setIsPreviewOpen((prev) => !prev);
+      }
+      // Close preview on Escape if open
+      if (e.key === 'Escape' && isPreviewOpen) {
+        setIsPreviewOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isPreviewOpen]);
 
   // Helper to read project from URL
   const getUrlProject = (): string | null => {
@@ -816,6 +840,8 @@ export const App: React.FC = () => {
         onDiscardWorktree={handleDiscardWorktree}
         onToggleTerminal={() => setIsTerminalOpen((prev) => !prev)}
         isTerminalOpen={isTerminalOpen}
+        onTogglePreview={() => setIsPreviewOpen((prev) => !prev)}
+        isPreviewOpen={isPreviewOpen}
       />
 
       <TerminalDrawer
@@ -824,6 +850,12 @@ export const App: React.FC = () => {
         cwd={conversationDetail?.worktree_path || selectedProject?.path}
         projectName={selectedProject?.name}
         theme={theme}
+      />
+
+      <WebPreviewDrawer
+        isOpen={isPreviewOpen}
+        onClose={() => setIsPreviewOpen(false)}
+        projectName={selectedProject?.name}
       />
 
       <DirectoryPickerModal

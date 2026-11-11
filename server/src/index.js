@@ -36,6 +36,7 @@ import {
 import { versionManager } from './versionManager.js';
 import { worktreeManager } from './worktreeManager.js';
 import { terminalManager } from './terminalManager.js';
+import { getListeningDevPorts, handlePreviewProxy } from './devPreview.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,7 +56,9 @@ setWss(wss);
 // Security Headers Middleware
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
+  if (!req.path.startsWith('/api/preview-proxy')) {
+    res.setHeader('X-Frame-Options', 'DENY');
+  }
   res.setHeader('X-XSS-Protection', '1; mode=block');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
@@ -598,6 +601,19 @@ app.post('/api/system/update', requireAuth, async (req, res) => {
 app.get('/api/system/update-status', requireAuth, (req, res) => {
   res.json(versionManager.getUpdateStatus());
 });
+
+// Web Dev Server Detection
+app.get('/api/system/dev-ports', requireAuth, async (req, res) => {
+  try {
+    const ports = await getListeningDevPorts();
+    res.json({ success: true, ports });
+  } catch (err) {
+    res.status(500).json({ error: err.message, ports: [] });
+  }
+});
+
+// Dev Preview Transparent Reverse Proxy
+app.use('/api/preview-proxy/:port', requireAuth, handlePreviewProxy);
 
 // WebSocket Connection handling with Authentication
 wss.on('connection', (ws, req) => {

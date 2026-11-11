@@ -8,7 +8,8 @@ import {
   GitStatusResponse,
   GitInfo,
   VersionInfo,
-  UpdateResult
+  UpdateResult,
+  DevPortInfo
 } from '../types.ts';
 
 const BASE_URL = '';
@@ -262,5 +263,15 @@ export async function checkHealth(): Promise<boolean> {
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+export async function fetchDevPorts(): Promise<DevPortInfo[]> {
+  try {
+    const res = await request('/api/system/dev-ports');
+    return res.ports || [];
+  } catch (err) {
+    console.warn('Failed to fetch dev ports:', err);
+    return [];
   }
 }

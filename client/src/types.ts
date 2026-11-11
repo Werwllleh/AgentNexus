@@ -171,3 +171,9 @@ export interface UpdateResult {
   backupFolder?: string;
   error?: string;
 }
+
+export interface DevPortInfo {
+  port: number;
+  process: string;
+  address: string;
+}
