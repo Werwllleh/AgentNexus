@@ -158,42 +158,42 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     >
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden flex flex-col h-[85vh]">
         {/* Header toolbar */}
-        <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between shrink-0 bg-zinc-50/50 dark:bg-zinc-950/40">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+        <div className="px-3 sm:px-5 py-2.5 sm:py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between shrink-0 bg-zinc-50/50 dark:bg-zinc-950/40 gap-2">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
               <FolderGit2 className="w-4 h-4" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <h3 className="font-semibold text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 truncate">
                   {project.name}
                 </h3>
                 {project.gitBranch && (
-                  <span className="flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
+                  <span className="hidden xs:flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 shrink-0">
                     <GitBranch className="w-2.5 h-2.5" />
                     {project.gitBranch}
                   </span>
                 )}
                 {worktreeBranch && (
-                  <span className="flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300">
+                  <span className="flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 shrink-0">
                     <GitBranch className="w-2.5 h-2.5 text-emerald-500" />
-                    Worktree: {worktreeBranch}
+                    <span className="hidden sm:inline">Worktree: </span>{worktreeBranch}
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono truncate max-w-sm sm:max-w-md">
+              <p className="text-[10px] sm:text-[11px] text-zinc-500 dark:text-zinc-400 font-mono truncate max-w-[140px] xs:max-w-xs sm:max-w-md">
                 {project.path}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Tabs */}
             <div className="flex rounded-lg p-0.5 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700/60 text-xs">
               <button
                 data-testid="tab-files"
                 onClick={() => { setActiveTab('files'); setSelectedFile(null); }}
-                className={`px-3 py-1 rounded-md font-medium transition cursor-pointer ${
+                className={`px-2.5 sm:px-3 py-1 rounded-md font-medium transition cursor-pointer ${
                   activeTab === 'files'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
                     : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
@@ -204,22 +204,25 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
               <button
                 data-testid="tab-git"
                 onClick={() => setActiveTab('git')}
-                className={`px-3 py-1 rounded-md font-medium transition cursor-pointer flex items-center gap-1 ${
+                className={`px-2.5 sm:px-3 py-1 rounded-md font-medium transition cursor-pointer flex items-center gap-1 ${
                   activeTab === 'git'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
                     : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
-                <span>Git Manager & Diff</span>
+                <span className="hidden sm:inline">Git Manager & Diff</span>
+                <span className="sm:hidden">Git</span>
                 {gitStatus && !gitStatus.isClean && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
                 )}
               </button>
             </div>
 
             <button
               onClick={onClose}
-              className="p-1 rounded-lg text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 transition cursor-pointer"
+              data-testid="close-files-modal-btn"
+              className="p-1 rounded-lg text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 transition cursor-pointer shrink-0"
+              title="Закрыть (Esc)"
             >
               <X className="w-5 h-5" />
             </button>
