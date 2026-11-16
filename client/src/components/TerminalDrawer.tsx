@@ -6,12 +6,22 @@ import {
   Maximize2,
   Minimize2,
   Trash2,
-  ChevronDown
+  Cpu,
+  HardDrive,
+  Activity,
+  Server,
+  Clock,
+  ArrowDownUp,
+  Info,
+  Gauge
 } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { wsClient } from '../services/websocket.ts';
 import { Theme } from '../services/theme.ts';
+import { fetchSystemMetrics } from '../services/api.ts';
+import { SystemMetrics } from '../types.ts';
+import { ServerMetricsModal } from './ServerMetricsModal.tsx';
 
 interface TerminalDrawerProps {
   isOpen: boolean;
@@ -19,6 +29,28 @@ interface TerminalDrawerProps {
   cwd?: string | null;
   projectName?: string;
   theme?: Theme;
+}
+
+function getUsageColor(percent: number): { text: string; bg: string; fill: string } {
+  if (percent >= 85) {
+    return {
+      text: 'text-rose-500 dark:text-rose-400',
+      bg: 'bg-rose-500/10 border-rose-500/30',
+      fill: 'bg-rose-500'
+    };
+  }
+  if (percent >= 65) {
+    return {
+      text: 'text-amber-500 dark:text-amber-400',
+      bg: 'bg-amber-500/10 border-amber-500/30',
+      fill: 'bg-amber-500'
+    };
+  }
+  return {
+    text: 'text-emerald-500 dark:text-emerald-400',
+    bg: 'bg-emerald-500/10 border-emerald-500/30',
+    fill: 'bg-emerald-500'
+  };
 }
 
 export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
@@ -34,6 +66,46 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
   const [terminalId] = useState(() => `term-${Date.now().toString(36)}`);
   const [isMaximized, setIsMaximized] = useState(false);
   const [status, setStatus] = useState<'connecting' | 'connected' | 'exited'>('connecting');
+
+  // MobaXterm-style remote server metrics
+  const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
+  const [isMetricsLoading, setIsMetricsLoading] = useState(false);
+  const [showMetrics, setShowMetrics] = useState<boolean>(() => {
+    return localStorage.getItem('term_show_metrics') !== 'false';
+  });
+  const [showDetails, setShowDetails] = useState(false);
+
+  const loadMetrics = useCallback(async (force = false) => {
+    setIsMetricsLoading(true);
+    try {
+      const data = await fetchSystemMetrics(force);
+      if (data) {
+        setMetrics(data);
+      }
+    } finally {
+      setIsMetricsLoading(false);
+    }
+  }, []);
+
+  // Poll metrics while terminal is open
+  useEffect(() => {
+    if (!isOpen) return;
+    loadMetrics();
+
+    const interval = setInterval(() => {
+      loadMetrics();
+    }, 2500);
+
+    return () => clearInterval(interval);
+  }, [isOpen, loadMetrics]);
+
+  const toggleShowMetrics = () => {
+    setShowMetrics((prev) => {
+      const next = !prev;
+      localStorage.setItem('term_show_metrics', String(next));
+      return next;
+    });
+  };
 
   const initTerminal = useCallback(() => {
     if (!terminalRef.current) return;
@@ -192,7 +264,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
     <div
       data-testid="terminal-drawer"
       className={`fixed bottom-0 left-0 md:left-72 right-0 z-40 bg-white dark:bg-zinc-950 border-t border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col transition-all duration-200 ${
-        isMaximized ? 'h-[75vh]' : 'h-[320px] sm:h-[360px]'
+        isMaximized ? 'h-[75vh]' : 'h-[340px] sm:h-[380px]'
       }`}
     >
       {/* Header bar */}
@@ -203,7 +275,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
             Терминал PTY
           </span>
           {projectName && (
-            <span className="text-[11px] text-zinc-500 font-mono truncate max-w-[150px] sm:max-w-[240px]">
+            <span className="text-[11px] text-zinc-500 font-mono truncate max-w-[120px] sm:max-w-[200px]">
               • {projectName}
             </span>
           )}
@@ -225,6 +297,21 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
 
         {/* Toolbar actions */}
         <div className="flex items-center gap-1">
+          {/* MobaXterm Server Monitoring Toggle Button */}
+          <button
+            onClick={toggleShowMetrics}
+            data-testid="toggle-metrics-btn"
+            className={`p-1 rounded transition cursor-pointer flex items-center gap-1 text-[11px] font-mono ${
+              showMetrics
+                ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/20'
+                : 'text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800'
+            }`}
+            title={showMetrics ? 'Скрыть панель мониторинга сервера' : 'Показать мониторинг сервера (MobaXterm style)'}
+          >
+            <Gauge className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Монитор</span>
+          </button>
+
           <button
             onClick={handleClear}
             className="p-1 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition cursor-pointer"
@@ -261,6 +348,149 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
         ref={terminalRef}
         data-testid="terminal-container"
         className="flex-1 min-h-0 w-full overflow-hidden p-2 bg-white dark:bg-zinc-950 font-mono text-xs"
+      />
+
+      {/* MobaXterm-style Server Monitoring Bar */}
+      {showMetrics && metrics && (
+        <div
+          data-testid="terminal-server-metrics-bar"
+          className="h-8 px-2.5 sm:px-3 bg-zinc-900 text-zinc-300 dark:bg-zinc-950 border-t border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between text-[11px] font-mono select-none overflow-x-auto gap-2.5 shrink-0"
+        >
+          {/* Left metrics strip */}
+          <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0 min-w-0">
+            {/* Host info */}
+            <div
+              className="flex items-center gap-1.5 shrink-0 text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
+              onClick={() => setShowDetails(true)}
+              title={`${metrics.os.hostname} • ${metrics.os.distro} (${metrics.os.kernel})`}
+            >
+              <Server className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <span className="font-semibold text-zinc-200 truncate max-w-[90px] sm:max-w-[130px]">
+                {metrics.os.hostname.split('.')[0]}
+              </span>
+              <span className="text-[10px] text-zinc-500 hidden lg:inline">
+                ({metrics.os.distro.replace(' LTS', '')})
+              </span>
+            </div>
+
+            <span className="text-zinc-700 hidden sm:inline">|</span>
+
+            {/* CPU Metric */}
+            <div
+              data-testid="metric-cpu"
+              className="flex items-center gap-1.5 shrink-0 cursor-pointer hover:opacity-80 transition"
+              onClick={() => setShowDetails(true)}
+              title={`CPU: ${metrics.cpu.model} (${metrics.cpu.cores} ядер)\nLoad Avg: ${metrics.cpu.loadAvg.join(', ')}`}
+            >
+              <Cpu className="w-3.5 h-3.5 text-zinc-400" />
+              <span className="text-zinc-400">CPU:</span>
+              <span className={`font-semibold ${getUsageColor(metrics.cpu.usagePercent).text}`}>
+                {metrics.cpu.usagePercent}%
+              </span>
+              <div className="w-10 sm:w-12 h-1.5 bg-zinc-800 rounded-full overflow-hidden hidden sm:flex">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${getUsageColor(metrics.cpu.usagePercent).fill}`}
+                  style={{ width: `${Math.min(100, metrics.cpu.usagePercent)}%` }}
+                />
+              </div>
+            </div>
+
+            <span className="text-zinc-700 hidden sm:inline">|</span>
+
+            {/* RAM Metric */}
+            <div
+              data-testid="metric-ram"
+              className="flex items-center gap-1.5 shrink-0 cursor-pointer hover:opacity-80 transition"
+              onClick={() => setShowDetails(true)}
+              title={`RAM: ${metrics.memory.formattedUsed} / ${metrics.memory.formattedTotal} (${metrics.memory.usagePercent}%)\nSwap: ${metrics.memory.formattedSwapUsed} / ${metrics.memory.formattedSwapTotal}`}
+            >
+              <Activity className="w-3.5 h-3.5 text-zinc-400" />
+              <span className="text-zinc-400">RAM:</span>
+              <span className={`font-semibold ${getUsageColor(metrics.memory.usagePercent).text}`}>
+                {metrics.memory.formattedUsed}
+                <span className="text-zinc-500 hidden md:inline">/{metrics.memory.formattedTotal}</span>
+                <span className="ml-1 text-[10px] hidden sm:inline">({metrics.memory.usagePercent}%)</span>
+              </span>
+              <div className="w-10 sm:w-12 h-1.5 bg-zinc-800 rounded-full overflow-hidden hidden sm:flex">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${getUsageColor(metrics.memory.usagePercent).fill}`}
+                  style={{ width: `${Math.min(100, metrics.memory.usagePercent)}%` }}
+                />
+              </div>
+            </div>
+
+            <span className="text-zinc-700 hidden md:inline">|</span>
+
+            {/* Disk Metric */}
+            <div
+              data-testid="metric-disk"
+              className="flex items-center gap-1.5 shrink-0 cursor-pointer hover:opacity-80 transition"
+              onClick={() => setShowDetails(true)}
+              title={`Диск /: ${metrics.disk.formattedUsed} / ${metrics.disk.formattedTotal} (Свободно: ${metrics.disk.formattedAvailable})`}
+            >
+              <HardDrive className="w-3.5 h-3.5 text-zinc-400" />
+              <span className="text-zinc-400">Disk:</span>
+              <span className={`font-semibold ${getUsageColor(metrics.disk.usagePercent).text}`}>
+                {metrics.disk.usagePercent}%
+              </span>
+            </div>
+
+            <span className="text-zinc-700 hidden lg:inline">|</span>
+
+            {/* Network Speeds */}
+            <div
+              data-testid="metric-net"
+              className="items-center gap-1.5 shrink-0 text-zinc-400 hidden lg:flex"
+              title="Скорость передачи данных по сети (Network I/O)"
+            >
+              <ArrowDownUp className="w-3.5 h-3.5 text-cyan-400" />
+              <span>↓ {metrics.network.formattedRxSpeed}</span>
+              <span className="text-zinc-600">/</span>
+              <span>↑ {metrics.network.formattedTxSpeed}</span>
+            </div>
+
+            <span className="text-zinc-700 hidden xl:inline">|</span>
+
+            {/* Uptime */}
+            <div
+              className="items-center gap-1.5 shrink-0 text-zinc-400 hidden xl:flex"
+              title={`Время непрерывной работы: ${metrics.os.formattedUptime}`}
+            >
+              <Clock className="w-3.5 h-3.5 text-amber-400" />
+              <span>Up: {metrics.os.formattedUptime}</span>
+            </div>
+          </div>
+
+          {/* Right actions: Details modal trigger & refresh */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => setShowDetails(true)}
+              data-testid="metrics-details-btn"
+              className="px-1.5 py-0.5 rounded text-[10px] bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white transition cursor-pointer flex items-center gap-1"
+              title="Открыть диагностику сервера и список процессов (MobaXterm Details)"
+            >
+              <Info className="w-3 h-3 text-indigo-400" />
+              <span className="hidden sm:inline">Подробнее</span>
+            </button>
+            <button
+              onClick={() => loadMetrics(true)}
+              disabled={isMetricsLoading}
+              className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
+              title="Обновить показатели сервера"
+            >
+              <RotateCw className={`w-3 h-3 ${isMetricsLoading ? 'animate-spin text-indigo-400' : ''}`} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Details & Diagnostics Modal */}
+      <ServerMetricsModal
+        isOpen={showDetails}
+        onClose={() => setShowDetails(false)}
+        metrics={metrics}
+        onRefresh={() => loadMetrics(true)}
+        isLoading={isMetricsLoading}
       />
     </div>
   );

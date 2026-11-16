@@ -9,7 +9,8 @@ import {
   GitInfo,
   VersionInfo,
   UpdateResult,
-  DevPortInfo
+  DevPortInfo,
+  SystemMetrics
 } from '../types.ts';
 
 const BASE_URL = '';
@@ -297,5 +298,15 @@ export async function fetchDevPorts(): Promise<DevPortInfo[]> {
   } catch (err) {
     console.warn('Failed to fetch dev ports:', err);
     return [];
+  }
+}
+
+export async function fetchSystemMetrics(force = false): Promise<SystemMetrics | null> {
+  try {
+    const res = await request(`/api/system/metrics${force ? '?force=true' : ''}`);
+    return res.metrics || null;
+  } catch (err) {
+    console.warn('Failed to fetch system metrics:', err);
+    return null;
   }
 }

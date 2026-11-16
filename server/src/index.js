@@ -40,6 +40,7 @@ import { versionManager } from './versionManager.js';
 import { worktreeManager } from './worktreeManager.js';
 import { terminalManager } from './terminalManager.js';
 import { getListeningDevPorts, handlePreviewProxy } from './devPreview.js';
+import { getSystemMetrics } from './systemMetrics.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -655,6 +656,18 @@ app.get('/api/system/dev-ports', requireAuth, async (req, res) => {
     res.json({ success: true, ports });
   } catch (err) {
     res.status(500).json({ error: err.message, ports: [] });
+  }
+});
+
+// System Metrics for Terminal Remote Monitoring (MobaXterm style)
+app.get('/api/system/metrics', requireAuth, (req, res) => {
+  try {
+    const force = req.query.force === 'true';
+    const metrics = getSystemMetrics(force);
+    res.json({ success: true, metrics });
+  } catch (err) {
+    console.error('[API] Error getting system metrics:', err);
+    res.status(500).json({ error: err.message });
   }
 });
 

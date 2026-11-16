@@ -177,3 +177,59 @@ export interface DevPortInfo {
   process: string;
   address: string;
 }
+
+export interface SystemMetrics {
+  os: {
+    distro: string;
+    platform: string;
+    kernel: string;
+    arch: string;
+    hostname: string;
+    uptimeSeconds: number;
+    formattedUptime: string;
+  };
+  cpu: {
+    usagePercent: number;
+    model: string;
+    cores: number;
+    loadAvg: number[];
+  };
+  memory: {
+    totalBytes: number;
+    availableBytes: number;
+    usedBytes: number;
+    usagePercent: number;
+    formattedUsed: string;
+    formattedTotal: string;
+    swapTotalBytes: number;
+    swapUsedBytes: number;
+    swapUsagePercent: number;
+    formattedSwapUsed: string;
+    formattedSwapTotal: string;
+  };
+  disk: {
+    mount: string;
+    filesystem: string;
+    totalBytes: number;
+    usedBytes: number;
+    availableBytes: number;
+    usagePercent: number;
+    formattedUsed: string;
+    formattedTotal: string;
+    formattedAvailable: string;
+  };
+  network: {
+    rxSpeedBytes: number;
+    txSpeedBytes: number;
+    formattedRxSpeed: string;
+    formattedTxSpeed: string;
+  };
+  topProcesses: Array<{
+    pid: number;
+    user: string;
+    cpu: number;
+    mem: number;
+    command: string;
+  }>;
+  timestamp: number;
+}
