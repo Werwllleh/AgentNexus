@@ -471,21 +471,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Conversations / Sessions for Selected Project */}
         <div className="flex-1 overflow-y-auto p-3 flex flex-col min-h-[180px]" data-testid="conversations-sidebar-section">
-          <div className="flex items-center justify-between mb-2 px-1 shrink-0">
-            <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider flex items-center gap-1.5">
-              <MessageSquare className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
-              Сессии диалогов {conversations.length > 0 && `(${conversations.length})`}
+          <div className="flex items-center justify-between mb-2 px-1 shrink-0 gap-1.5">
+            <span
+              className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title="Сессии диалогов выбранного проекта"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+              Диалоги {conversations.length > 0 && `(${conversations.length})`}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 onClick={handleNewConvClick}
                 disabled={!selectedProjectId}
                 data-testid="new-conversation-btn"
-                className={`flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border transition ${
+                className={`flex items-center gap-1 text-[11px] font-medium px-1.5 py-0.5 rounded-md border transition shrink-0 ${
                   !selectedProjectId
                     ? 'opacity-40 cursor-not-allowed text-zinc-400 bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700'
-                    : 'text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 border-indigo-200 dark:border-indigo-500/20 cursor-pointer'
+                    : 'text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 border-indigo-200/80 dark:border-indigo-500/30 cursor-pointer'
                 }`}
+                title="Создать новый диалог"
               >
                 <Plus className="w-3 h-3" />
                 <span>Новый</span>
@@ -496,10 +500,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   disabled={!selectedProjectId}
                   data-testid="new-worktree-btn"
                   title="Создать изолированный Git Worktree"
-                  className={`flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border transition ${
+                  className={`flex items-center gap-1 text-[11px] font-medium px-1.5 py-0.5 rounded-md border transition shrink-0 ${
                     !selectedProjectId
                       ? 'opacity-40 cursor-not-allowed text-zinc-400 bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700'
-                      : 'text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 border-emerald-200 dark:border-emerald-500/20 cursor-pointer'
+                      : 'text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 border-emerald-200/80 dark:border-emerald-500/30 cursor-pointer'
                   }`}
                 >
                   <GitBranch className="w-3 h-3" />

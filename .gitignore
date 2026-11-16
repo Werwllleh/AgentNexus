@@ -16,3 +16,4 @@ __pycache__/
 
 # Git worktrees managed by AgentNexus
 .worktrees/
+.refs/
