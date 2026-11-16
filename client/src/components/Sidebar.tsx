@@ -309,12 +309,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       <aside
-        className={`w-72 bg-white dark:bg-zinc-950 border-r border-zinc-200 dark:border-zinc-800 flex flex-col h-full max-h-[100dvh] select-none shrink-0 transition-transform duration-200 ease-in-out fixed md:static inset-y-0 left-0 z-50 ${
+        className={`w-72 bg-white dark:bg-[#0c0d14] border-r border-zinc-200 dark:border-white/10 flex flex-col h-full max-h-[100dvh] select-none shrink-0 transition-transform duration-200 ease-in-out fixed md:static inset-y-0 left-0 z-50 ${
           isOpenMobile ? 'translate-x-0 shadow-2xl' : '-translate-x-full md:translate-x-0'
         }`}
       >
         {/* Brand Header */}
-        <div className="p-3.5 sm:p-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-col gap-2.5 shrink-0">
+        <div className="p-3.5 sm:p-4 border-b border-zinc-200 dark:border-white/10 bg-gradient-to-b from-indigo-950/20 via-transparent to-transparent flex flex-col gap-2.5 shrink-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
@@ -448,8 +448,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onClick={() => handleProjectClick(proj.id)}
                     className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all group cursor-pointer ${
                       isSelected
-                        ? 'bg-indigo-50 dark:bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 shadow-xs'
-                        : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-zinc-200 border border-transparent'
+                        ? 'bg-gradient-to-r from-indigo-500/20 via-indigo-500/10 to-transparent text-indigo-700 dark:text-indigo-200 border-l-2 border-l-indigo-500 border-y-transparent border-r-transparent dark:bg-[#161a29] shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900/80 hover:text-zinc-900 dark:hover:text-zinc-200 border-l-2 border-l-transparent'
                     }`}
                   >
                     <div className="flex items-start gap-2 min-w-0">
@@ -748,17 +748,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {/* Server Health & Resources Widget (MobaXterm style - Variant 3) */}
-        <div data-testid="sidebar-server-health-widget" className="p-2.5 bg-zinc-50/70 dark:bg-zinc-900/40 text-xs shrink-0">
+        <div data-testid="sidebar-server-health-widget" className="p-2.5 bg-zinc-50/70 dark:bg-[#0e1019]/70 text-xs shrink-0">
           <div
             onClick={toggleServerExpanded}
             className="flex items-center justify-between cursor-pointer select-none py-0.5"
             title="Свернуть / развернуть показатели сервера"
           >
             <div className="flex items-center gap-1.5 font-medium text-zinc-800 dark:text-zinc-200 text-xs">
-              <Server className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <Server className="w-3.5 h-3.5 text-emerald-500" />
               <span className="font-semibold">Сервер</span>
               {serverMetrics && (
-                <span className="text-[10px] font-mono text-zinc-400 truncate max-w-[90px]">
+                <span className="text-[10px] font-mono text-zinc-400 truncate max-w-[90px] flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 strata-pulse-dot shrink-0" />
                   {serverMetrics.os.hostname.split('.')[0]}
                 </span>
               )}
@@ -793,7 +794,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {/* Collapsible mini-bars for CPU, RAM, Disk */}
           {isServerExpanded && serverMetrics && (
-            <div className="mt-1.5 space-y-2 font-mono text-[11px] bg-white dark:bg-zinc-950 p-2 rounded-xl border border-zinc-200/80 dark:border-zinc-800 shadow-xs" data-testid="sidebar-server-metrics-panel">
+            <div className="mt-1.5 space-y-2 font-mono text-[11px] bg-white dark:bg-[#090a10] p-2 rounded-xl border border-zinc-200/80 dark:border-white/10 shadow-xs" data-testid="sidebar-server-metrics-panel">
               {/* CPU bar */}
               <div
                 className="space-y-1 cursor-pointer hover:opacity-80 transition"
@@ -898,7 +899,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
 
           {isUsageExpanded && (
-            <div className="mt-1.5 space-y-2 font-mono text-[11px] bg-white dark:bg-zinc-950 p-2 rounded-xl border border-zinc-200/80 dark:border-zinc-800 shadow-xs" data-testid="usage-limits-panel">
+            <div className="mt-1.5 space-y-2 font-mono text-[11px] bg-white dark:bg-[#090a10] p-2 rounded-xl border border-zinc-200/80 dark:border-white/10 shadow-xs" data-testid="usage-limits-panel">
               {/* Gemini Models group */}
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-[10px]">
@@ -928,7 +929,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Footer / Version, Multiplexer Status & Logout */}
-        <div className="p-2.5 border-t border-zinc-200 dark:border-zinc-800/80 bg-zinc-50/50 dark:bg-zinc-950 text-xs text-zinc-500 dark:text-zinc-400 font-mono flex items-center justify-between shrink-0">
+        <div className="p-2.5 border-t border-zinc-200 dark:border-white/10 bg-zinc-50/50 dark:bg-[#0a0b12] text-xs text-zinc-500 dark:text-zinc-400 font-mono flex items-center justify-between shrink-0">
           <div className="flex items-center gap-1.5">
             <button
               onClick={onOpenUpdateModal}

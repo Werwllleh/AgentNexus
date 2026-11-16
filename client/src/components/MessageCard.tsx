@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { marked } from 'marked';
 import hljs from 'highlight.js';
 import 'highlight.js/styles/github-dark.css';
-import { Copy, Check, AlertCircle, Loader2, Clock } from 'lucide-react';
+import { Copy, Check, AlertCircle, Loader2, Clock, Brain, Sparkles, ChevronDown, ChevronRight } from 'lucide-react';
 import { Message } from '../types.ts';
 import { ToolAccordion } from './ToolAccordion.tsx';
 import { InteractiveQuestionsCard } from './InteractiveQuestionsCard.tsx';
@@ -133,24 +133,57 @@ export const MessageCard: React.FC<MessageCardProps> = ({
   const isUser = message.role === 'user';
   const relativeTime = useMemo(() => formatRelativeTime(message.created_at), [message.created_at]);
 
+  // Extract reasoning/thinking block if present (Strata AI thought tiering)
+  const { thinkingText, cleanContent } = useMemo(() => {
+    if (isUser || !message.content) {
+      return { thinkingText: null, cleanContent: message.content || '' };
+    }
+
+    // Match completed <thought>...</thought> or <thinking>...</thinking>
+    const fullMatch = message.content.match(/<(?:thought|thinking)>([\s\S]*?)<\/(?:thought|thinking)>/i);
+    if (fullMatch) {
+      const thinking = fullMatch[1].trim();
+      const clean = message.content.replace(/<(?:thought|thinking)>[\s\S]*?<\/(?:thought|thinking)>/gi, '').trim();
+      return { thinkingText: thinking, cleanContent: clean };
+    }
+
+    // Match streaming unclosed <thought> or <thinking>
+    const streamMatch = message.content.match(/<(?:thought|thinking)>([\s\S]*)$/i);
+    if (streamMatch) {
+      const thinking = streamMatch[1].trim();
+      const clean = message.content.replace(/<(?:thought|thinking)>[\s\S]*$/gi, '').trim();
+      return { thinkingText: thinking, cleanContent: clean };
+    }
+
+    return { thinkingText: null, cleanContent: message.content };
+  }, [message.content, isUser]);
+
+  const [isThinkingExpanded, setIsThinkingExpanded] = useState(Boolean(isStreaming));
+
+  useEffect(() => {
+    if (isStreaming && thinkingText) {
+      setIsThinkingExpanded(true);
+    }
+  }, [isStreaming, thinkingText]);
+
   const htmlContent = useMemo(() => {
     if (isUser) return '';
     try {
-      const raw = marked.parse(message.content || '') as string;
+      const raw = marked.parse(cleanContent || '') as string;
       return raw;
     } catch {
-      return message.content || '';
+      return cleanContent || '';
     }
-  }, [message.content, isUser]);
+  }, [cleanContent, isUser]);
 
   // Extract any questions (from ask_question tool or markdown text choices)
   const interactiveQuestions = useMemo(() => {
     if (isUser) return [];
-    return extractInteractiveQuestions(message.content || '', message.steps);
-  }, [message.content, message.steps, isUser]);
+    return extractInteractiveQuestions(cleanContent || '', message.steps);
+  }, [cleanContent, message.steps, isUser]);
 
   const handleCopyMessage = () => {
-    navigator.clipboard.writeText(message.content);
+    navigator.clipboard.writeText(cleanContent || message.content);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -182,15 +215,16 @@ export const MessageCard: React.FC<MessageCardProps> = ({
   if (isUser) {
     return (
       <div data-testid="user-card" data-message-card="true" data-role="user" className="flex flex-col items-end my-3 w-full">
-        <div className="max-w-[88%] sm:max-w-[80%] bg-indigo-600 text-white px-4 py-3 rounded-2xl rounded-tr-sm shadow-md border border-indigo-500/30 text-sm leading-relaxed whitespace-pre-wrap font-sans break-words overflow-hidden">
-          {message.content}
-        </div>
-        {relativeTime && (
-          <div className="flex items-center gap-1 text-[10px] text-zinc-400 mt-1 mr-1 font-mono">
-            <Clock className="w-2.5 h-2.5 text-zinc-400" />
-            <span>{relativeTime}</span>
+        <div className="max-w-[90%] sm:max-w-[80%] bg-gradient-to-br from-indigo-950/90 via-zinc-900 to-purple-950/80 text-zinc-100 px-4 py-3 rounded-2xl rounded-tr-xs shadow-md border border-indigo-500/30 text-sm leading-relaxed whitespace-pre-wrap font-sans break-words overflow-hidden relative group">
+          <div className="flex items-center justify-between gap-3 mb-1.5 text-[10px] font-mono text-indigo-400/80 pb-1 border-b border-indigo-500/15 select-none">
+            <span className="flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 shadow-xs shadow-indigo-400" />
+              Промпт
+            </span>
+            {relativeTime && <span className="text-zinc-400">{relativeTime}</span>}
           </div>
-        )}
+          <div className="text-zinc-100 font-sans">{message.content}</div>
+        </div>
       </div>
     );
   }
@@ -203,12 +237,18 @@ export const MessageCard: React.FC<MessageCardProps> = ({
       onClick={handleCardClick}
       className="my-3 w-full min-w-0 group"
     >
-      <div className="w-full min-w-0 bg-white dark:bg-zinc-900/40 border border-zinc-200 dark:border-zinc-800/80 rounded-2xl p-4 sm:p-5 relative shadow-xs transition-colors overflow-hidden">
+      <div className="w-full min-w-0 bg-white dark:bg-[#0e1017] border border-zinc-200 dark:border-white/10 hover:dark:border-indigo-500/30 rounded-2xl p-4 sm:p-5 relative shadow-xs transition-all overflow-hidden">
         {/* Header toolbar */}
         <div className="flex items-center justify-between mb-3 text-xs text-zinc-500 dark:text-zinc-400 pb-2 border-b border-zinc-100 dark:border-zinc-800/60">
           <div className="flex items-center gap-2">
-            <span className="font-semibold text-zinc-900 dark:text-zinc-200 flex items-center gap-1.5">
-              AgentNexus AI
+            <div className="w-5 h-5 rounded-md bg-gradient-to-br from-indigo-500/20 to-purple-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
+              <Sparkles className="w-3 h-3" />
+            </div>
+            <span className="font-semibold text-zinc-900 dark:text-zinc-200 flex items-center gap-1.5 font-mono text-xs">
+              AgentNexus
+              <span className="text-[9px] font-mono font-medium px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+                Strata AI
+              </span>
               {isStreaming && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30">
                   <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400 animate-ping" />
@@ -244,6 +284,48 @@ export const MessageCard: React.FC<MessageCardProps> = ({
             <span className="text-[11px]">{copied ? 'Скопировано' : 'Копировать'}</span>
           </button>
         </div>
+
+        {/* Strata-style Foldable Reasoning / Thinking Module */}
+        {thinkingText && (
+          <div data-testid="reasoning-block" className="mb-4 rounded-xl border border-purple-500/20 bg-purple-950/10 dark:bg-black/30 overflow-hidden text-xs transition-all">
+            <button
+              type="button"
+              onClick={() => setIsThinkingExpanded(!isThinkingExpanded)}
+              className="w-full px-3.5 py-2 flex items-center justify-between text-left hover:bg-purple-500/5 transition select-none cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <div className="w-5 h-5 rounded-md bg-purple-500/10 border border-purple-500/25 flex items-center justify-center text-purple-400">
+                  <Brain className="w-3.5 h-3.5" />
+                </div>
+                <span className="font-semibold text-zinc-800 dark:text-zinc-200 font-mono text-[11px] tracking-wide flex items-center gap-1.5">
+                  Ход мыслей модели
+                  {isStreaming && (
+                    <span className="inline-flex items-center gap-1 text-[10px] text-purple-400 font-normal">
+                      <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-ping" />
+                      размышляет...
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-zinc-400">
+                <span className="text-[10px] font-mono text-zinc-500">
+                  {Math.ceil(thinkingText.length / 4)} токенов
+                </span>
+                {isThinkingExpanded ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+                )}
+              </div>
+            </button>
+
+            {isThinkingExpanded && (
+              <div className="px-3.5 py-2.5 border-t border-purple-500/15 bg-black/30 text-zinc-400 font-mono text-[11px] leading-relaxed whitespace-pre-wrap max-h-60 overflow-y-auto">
+                {thinkingText}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Steps / Tool executions */}
         {message.steps && message.steps.length > 0 && (

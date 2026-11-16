@@ -210,13 +210,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   ];
 
   return (
-    <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-50/60 dark:bg-zinc-950 min-w-0 transition-colors duration-200 overflow-hidden relative">
+    <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-50/60 dark:bg-[#090a10] min-w-0 transition-colors duration-200 overflow-hidden relative">
       {/* Top Header - Fixed / Sticky */}
-      <header className="h-14 border-b border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-950/95 backdrop-blur px-3 sm:px-6 flex items-center justify-between shrink-0 z-20 sticky top-0">
+      <header className="h-14 border-b border-zinc-200 dark:border-white/10 bg-white/95 dark:bg-[#0c0d14]/95 backdrop-blur px-3 sm:px-6 flex items-center justify-between shrink-0 z-20 sticky top-0">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 mr-2 sm:mr-4">
           {/* Mobile hamburger menu toggle */}
           <button
             onClick={onOpenMobile}
+            data-testid="open-mobile-menu-btn"
             className="md:hidden p-1.5 -ml-1 rounded-lg text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition shrink-0 cursor-pointer"
             title="Открыть список проектов"
             aria-label="Открыть список проектов"
@@ -407,7 +408,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       )}
 
       {/* Security & Resilience Banner */}
-      <div className="px-3 sm:px-6 py-1 bg-zinc-100/60 dark:bg-zinc-900/40 border-b border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono flex items-center justify-between shrink-0">
+      <div className="px-3 sm:px-6 py-1 bg-zinc-100/60 dark:bg-[#0c0d14]/60 border-b border-zinc-200 dark:border-white/5 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono flex items-center justify-between shrink-0">
         <div className="flex items-center gap-1.5 min-w-0 truncate">
           <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
           <span className="truncate">Сессия в фоне: вкладку браузера можно закрывать в любой момент.</span>
@@ -466,7 +467,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   data-testid={`starter-prompt-card-${i}`}
                   onClick={() => !isRunning && onSendPrompt(card.prompt, 'auto', 'high')}
                   disabled={isRunning}
-                  className="p-3 bg-white dark:bg-zinc-900/60 hover:bg-zinc-50 dark:hover:bg-zinc-900 border border-zinc-200 dark:border-zinc-800/80 hover:border-indigo-400 dark:hover:border-indigo-500/50 rounded-xl text-xs transition-all group cursor-pointer shadow-xs text-left flex items-start gap-2.5"
+                  className="p-3 bg-white dark:bg-[#0e1019] hover:bg-zinc-50 dark:hover:bg-[#131624] border border-zinc-200 dark:border-white/10 hover:border-indigo-400 dark:hover:border-indigo-500/50 rounded-xl text-xs transition-all group cursor-pointer shadow-xs text-left flex items-start gap-2.5"
                 >
                   <div className="p-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 shrink-0 mt-0.5">
                     {card.icon}

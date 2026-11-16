@@ -240,48 +240,48 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   const estimatedTokens = Math.ceil(charCount / 4);
 
   return (
-    <div className="border-t border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md p-3 sm:p-4 pb-safe transition-colors">
+    <div className="border-t border-zinc-200 dark:border-white/10 bg-white/95 dark:bg-[#0c0d14]/90 backdrop-blur-xl p-3 sm:p-4 pb-safe transition-colors">
       {/* Quick shortcut chips */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-2.5 mb-1 no-scrollbar text-xs">
         <button
           onClick={() => handleChipClick('/plan ')}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 transition shrink-0 cursor-pointer"
+          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 dark:bg-[#131622] dark:hover:bg-[#1b1f30] text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-white/5 transition shrink-0 cursor-pointer"
         >
           <Compass className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
           <span>/plan</span>
         </button>
         <button
           onClick={() => handleChipClick('Проверь git status и покажи текущие изменения')}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 transition shrink-0 cursor-pointer"
+          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 dark:bg-[#131622] dark:hover:bg-[#1b1f30] text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-white/5 transition shrink-0 cursor-pointer"
         >
           <GitBranch className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
           <span>Git status</span>
         </button>
         <button
           onClick={() => handleChipClick('Запусти тесты проекта и исправь ошибки, если они есть')}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 transition shrink-0 cursor-pointer"
+          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 dark:bg-[#131622] dark:hover:bg-[#1b1f30] text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-white/5 transition shrink-0 cursor-pointer"
         >
           <Play className="w-3 h-3 text-amber-600 dark:text-amber-400" />
           <span>Запусти тесты</span>
         </button>
         <button
           onClick={() => handleChipClick('Сделай code review последних изменений и найди потенциальные проблемы')}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 transition shrink-0 cursor-pointer"
+          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 dark:bg-[#131622] dark:hover:bg-[#1b1f30] text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-white/5 transition shrink-0 cursor-pointer"
         >
           <CheckCircle2 className="w-3 h-3 text-purple-600 dark:text-purple-400" />
           <span>Ревью кода</span>
         </button>
         <button
           onClick={() => handleChipClick('Изучи архитектуру проекта и опиши ключевые модули')}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800 transition shrink-0 cursor-pointer"
+          className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 dark:bg-[#131622] dark:hover:bg-[#1b1f30] text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-white/5 transition shrink-0 cursor-pointer"
         >
           <FileSearch className="w-3 h-3 text-sky-600 dark:text-sky-400" />
           <span>Объясни архитектуру</span>
         </button>
       </div>
 
-      {/* Main input card */}
-      <div className="relative border border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/60 rounded-xl shadow-xs focus-within:border-indigo-500 focus-within:ring-1 focus-within:ring-indigo-500/20 transition-all">
+      {/* Main input card - Strata Dock style */}
+      <div className="relative border border-zinc-200 dark:border-white/10 bg-zinc-50/90 dark:bg-[#11131c]/90 rounded-2xl shadow-sm focus-within:border-indigo-500/80 focus-within:ring-2 focus-within:ring-indigo-500/20 transition-all">
         <textarea
           ref={textareaRef}
           value={prompt}
@@ -321,7 +321,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
               type="button"
               data-testid="engine-selector-btn"
               onClick={() => setShowOptions(!showOptions)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-200/90 dark:bg-zinc-800/90 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-[11px] text-zinc-800 dark:text-zinc-200 border border-zinc-300/70 dark:border-zinc-700/60 transition cursor-pointer font-medium"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-200/80 dark:bg-zinc-800/80 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-[11px] text-zinc-800 dark:text-zinc-200 border border-zinc-300/70 dark:border-white/10 transition cursor-pointer font-medium"
               title="Выбор AI-движка и параметров"
             >
               {getEngineIcon(engine)}
@@ -347,7 +347,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
             {showOptions && (
               <div
                 data-testid="engine-options-popup"
-                className="absolute bottom-full mb-3 left-0 z-50 flex flex-col gap-2 text-xs bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 p-3 rounded-2xl shadow-2xl min-w-[260px] animate-in fade-in duration-150"
+                className="absolute bottom-full mb-3 left-0 z-50 flex flex-col gap-2 text-xs bg-white dark:bg-[#12141e] border border-zinc-200 dark:border-white/10 p-3 rounded-2xl shadow-2xl min-w-[260px] animate-in fade-in duration-150"
               >
                 <div>
                   <label className="block text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider mb-1">
@@ -447,7 +447,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                 data-testid="send-prompt-btn"
                 onClick={handleSubmit}
                 disabled={!prompt.trim() || disabled}
-                className="p-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-zinc-200 dark:disabled:bg-zinc-800 disabled:text-zinc-400 dark:disabled:text-zinc-600 text-white shadow-md shadow-indigo-600/20 transition cursor-pointer disabled:cursor-not-allowed"
+                className="w-8 h-8 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-purple-600 hover:brightness-110 disabled:bg-none disabled:bg-zinc-200 dark:disabled:bg-zinc-800 disabled:text-zinc-400 dark:disabled:text-zinc-600 text-white shadow-md shadow-indigo-500/25 transition-all flex items-center justify-center cursor-pointer disabled:cursor-not-allowed active:scale-95"
                 title="Отправить (Enter)"
               >
                 <ArrowUp className="w-4 h-4" />
