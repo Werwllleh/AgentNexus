@@ -117,6 +117,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <div className="flex items-center gap-2">
             <button
               onClick={onOpenMobile}
+              data-testid="open-mobile-menu-btn"
               className="p-1.5 -ml-1 rounded-lg text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer md:hidden"
               title="Открыть меню проектов"
             >

@@ -9,6 +9,20 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// Fetch handler (required for Chromium PWA installability criteria)
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  // Ignore API and WebSocket requests
+  const url = new URL(event.request.url);
+  if (url.pathname.startsWith('/api') || url.pathname.startsWith('/ws')) return;
+
+  event.respondWith(
+    fetch(event.request).catch(() => {
+      return caches.match(event.request);
+    })
+  );
+});
+
 // Handle notification clicks
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
@@ -42,8 +56,8 @@ self.addEventListener('push', (event) => {
   const title = data.title || 'AgentNexus';
   const options = {
     body: data.body || 'Агент завершил задачу',
-    icon: data.icon || '/favicon.ico',
-    badge: data.badge || '/favicon.ico',
+    icon: data.icon || '/icons/icon-192.png',
+    badge: data.badge || '/icons/icon-192.png',
     data: { url: data.url || '/' },
     vibrate: [100, 50, 100],
     tag: data.tag || 'agentnexus-notification',

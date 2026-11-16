@@ -22,12 +22,14 @@ import {
   Check,
   Server,
   HardDrive,
-  Info
+  Info,
+  Download
 } from 'lucide-react';
 import { Project, Conversation, UsageData, VersionInfo, SystemMetrics } from '../types.ts';
 import { Theme } from '../services/theme.ts';
 import { fetchUsage, fetchSystemMetrics } from '../services/api.ts';
 import { ServerMetricsModal } from './ServerMetricsModal.tsx';
+import { onInstallPromptChange, promptPwaInstall, isStandalone, isIos } from '../services/pwa.ts';
 
 interface SidebarProps {
   projects: Project[];
@@ -120,6 +122,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (percent >= 85) return { text: 'text-rose-500 dark:text-rose-400', fill: 'bg-rose-500' };
     if (percent >= 65) return { text: 'text-amber-500 dark:text-amber-400', fill: 'bg-amber-500' };
     return { text: 'text-emerald-500 dark:text-emerald-400', fill: 'bg-emerald-500' };
+  };
+
+  // PWA installation state
+  const [canInstallPwa, setCanInstallPwa] = useState(false);
+  const [showIosPwaHint, setShowIosPwaHint] = useState(() => {
+    return isIos() && !isStandalone() && localStorage.getItem('dismiss_ios_pwa') !== 'true';
+  });
+
+  useEffect(() => {
+    const unsubscribe = onInstallPromptChange((canInstall) => {
+      setCanInstallPwa(canInstall && !isStandalone());
+    });
+    return unsubscribe;
+  }, []);
+
+  const handleInstallPwa = async () => {
+    const installed = await promptPwaInstall();
+    if (installed) {
+      setCanInstallPwa(false);
+    }
+  };
+
+  const handleDismissIosHint = () => {
+    setShowIosPwaHint(false);
+    localStorage.setItem('dismiss_ios_pwa', 'true');
   };
   
   // Conversation session inline edit & delete state
@@ -282,12 +309,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       <aside
-        className={`w-72 bg-white dark:bg-zinc-950 border-r border-zinc-200 dark:border-zinc-800 flex flex-col h-full select-none shrink-0 transition-transform duration-200 ease-in-out fixed md:static inset-y-0 left-0 z-50 ${
+        className={`w-72 bg-white dark:bg-zinc-950 border-r border-zinc-200 dark:border-zinc-800 flex flex-col h-full max-h-[100dvh] select-none shrink-0 transition-transform duration-200 ease-in-out fixed md:static inset-y-0 left-0 z-50 ${
           isOpenMobile ? 'translate-x-0 shadow-2xl' : '-translate-x-full md:translate-x-0'
         }`}
       >
         {/* Brand Header */}
-        <div className="p-3.5 sm:p-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-col gap-2.5">
+        <div className="p-3.5 sm:p-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-col gap-2.5 shrink-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-600/20 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
@@ -359,8 +386,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-        {/* Projects List with Quick Search */}
-        <div className="p-3 border-b border-zinc-200 dark:border-zinc-800/80">
+        {/* Scrollable Content Body (Projects, Conversations, PWA, Server Health, Quotas) */}
+        <div
+          data-testid="sidebar-scrollable-content"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col divide-y divide-zinc-200 dark:divide-zinc-800/80"
+        >
+          {/* Projects List with Quick Search */}
+          <div className="p-3">
           <div className="flex items-center justify-between mb-2 px-1">
             <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider flex items-center gap-1.5">
               <Layers className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
@@ -470,7 +502,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {/* Conversations / Sessions for Selected Project */}
-        <div className="flex-1 overflow-y-auto p-3 flex flex-col min-h-[180px]" data-testid="conversations-sidebar-section">
+        <div className="p-3 flex flex-col shrink-0" data-testid="conversations-sidebar-section">
           <div className="flex items-center justify-between mb-2 px-1 shrink-0 gap-1.5">
             <span
               className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider flex items-center gap-1.5 whitespace-nowrap shrink-0"
@@ -669,8 +701,54 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
+        {/* PWA Install Banner */}
+        {canInstallPwa && (
+          <div className="p-2.5 mx-2 my-1 bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-pink-500/10 border border-indigo-200 dark:border-indigo-500/30 rounded-xl flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                <Download className="w-3.5 h-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                  Установить приложение
+                </div>
+                <div className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">
+                  Быстрый доступ и PWA
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={handleInstallPwa}
+              data-testid="pwa-install-btn"
+              className="px-2.5 py-1 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 active:scale-95 rounded-lg transition shadow-xs shrink-0 cursor-pointer"
+            >
+              Установить
+            </button>
+          </div>
+        )}
+
+        {/* iOS PWA Add to Home Screen Hint */}
+        {showIosPwaHint && (
+          <div className="p-2.5 mx-2 my-1 bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-xl text-xs text-amber-900 dark:text-amber-200 shrink-0 relative">
+            <button
+              onClick={handleDismissIosHint}
+              className="absolute top-1.5 right-1.5 p-1 text-amber-600 dark:text-amber-400 hover:opacity-75 cursor-pointer"
+              title="Скрыть подсказку"
+            >
+              <X className="w-3 h-3" />
+            </button>
+            <div className="font-semibold text-[11px] mb-1 flex items-center gap-1">
+              <Download className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+              Установка на iPhone / iPad:
+            </div>
+            <div className="text-[10px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+              Нажмите кнопку «Поделиться» <span className="font-mono">⎋</span> в Safari и выберите <strong>«На экран Домой»</strong>.
+            </div>
+          </div>
+        )}
+
         {/* Server Health & Resources Widget (MobaXterm style - Variant 3) */}
-        <div data-testid="sidebar-server-health-widget" className="p-2.5 border-t border-zinc-200 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/40 text-xs shrink-0">
+        <div data-testid="sidebar-server-health-widget" className="p-2.5 bg-zinc-50/70 dark:bg-zinc-900/40 text-xs shrink-0">
           <div
             onClick={toggleServerExpanded}
             className="flex items-center justify-between cursor-pointer select-none py-0.5"
@@ -795,7 +873,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {/* Dynamic Model Quotas Widget (/usage) */}
-        <div className="p-2.5 border-t border-zinc-200 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/40 text-xs shrink-0">
+        <div className="p-2.5 bg-zinc-50/70 dark:bg-zinc-900/40 text-xs shrink-0">
           <div
             onClick={() => setIsUsageExpanded(!isUsageExpanded)}
             className="flex items-center justify-between cursor-pointer select-none py-0.5"
@@ -847,8 +925,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           )}
         </div>
+      </div>
 
-        {/* Footer / Version, Multiplexer Status & Logout */}
+      {/* Footer / Version, Multiplexer Status & Logout */}
         <div className="p-2.5 border-t border-zinc-200 dark:border-zinc-800/80 bg-zinc-50/50 dark:bg-zinc-950 text-xs text-zinc-500 dark:text-zinc-400 font-mono flex items-center justify-between shrink-0">
           <div className="flex items-center gap-1.5">
             <button
