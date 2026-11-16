@@ -100,9 +100,10 @@ def test_strata_visual_ui():
         if len(assistant_cards) > 0:
             first_assistant = assistant_cards[0]
             expect(first_assistant).to_be_visible()
-            badge = first_assistant.locator('text=Strata AI').first
+            badge = first_assistant.locator('text=AgentNexus AI').first
             if badge.is_visible():
-                print("  ✓ 'Strata AI' badge visible in Assistant card")
+                print("  ✓ 'AgentNexus AI' header visible in Assistant card")
+            assert not first_assistant.locator('text=Strata AI').is_visible(), "Strata AI badge must be removed!"
 
         # Capture Assistant view screenshot
         shot_assistant = SCREENSHOTS_DIR / "strata_messages_view.png"

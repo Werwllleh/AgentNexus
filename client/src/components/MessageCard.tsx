@@ -215,15 +215,15 @@ export const MessageCard: React.FC<MessageCardProps> = ({
   if (isUser) {
     return (
       <div data-testid="user-card" data-message-card="true" data-role="user" className="flex flex-col items-end my-3 w-full">
-        <div className="max-w-[90%] sm:max-w-[80%] bg-gradient-to-br from-indigo-950/90 via-zinc-900 to-purple-950/80 text-zinc-100 px-4 py-3 rounded-2xl rounded-tr-xs shadow-md border border-indigo-500/30 text-sm leading-relaxed whitespace-pre-wrap font-sans break-words overflow-hidden relative group">
-          <div className="flex items-center justify-between gap-3 mb-1.5 text-[10px] font-mono text-indigo-400/80 pb-1 border-b border-indigo-500/15 select-none">
+        <div className="max-w-[90%] sm:max-w-[80%] bg-indigo-600 dark:bg-indigo-600 text-white px-4 py-3 rounded-2xl rounded-tr-xs shadow-md shadow-indigo-600/20 border border-indigo-500/40 text-sm leading-relaxed whitespace-pre-wrap font-sans break-words overflow-hidden relative group">
+          <div className="flex items-center justify-between gap-3 mb-1.5 text-[10px] font-mono text-indigo-200 pb-1 border-b border-indigo-400/25 select-none">
             <span className="flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 shadow-xs shadow-indigo-400" />
+              <span className="w-1.5 h-1.5 rounded-full bg-indigo-200 shadow-xs shadow-indigo-200" />
               Промпт
             </span>
-            {relativeTime && <span className="text-zinc-400">{relativeTime}</span>}
+            {relativeTime && <span className="text-indigo-200">{relativeTime}</span>}
           </div>
-          <div className="text-zinc-100 font-sans">{message.content}</div>
+          <div className="text-white font-sans">{message.content}</div>
         </div>
       </div>
     );
@@ -245,10 +245,7 @@ export const MessageCard: React.FC<MessageCardProps> = ({
               <Sparkles className="w-3 h-3" />
             </div>
             <span className="font-semibold text-zinc-900 dark:text-zinc-200 flex items-center gap-1.5 font-mono text-xs">
-              AgentNexus
-              <span className="text-[9px] font-mono font-medium px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-                Strata AI
-              </span>
+              AgentNexus AI
               {isStreaming && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30">
                   <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400 animate-ping" />
