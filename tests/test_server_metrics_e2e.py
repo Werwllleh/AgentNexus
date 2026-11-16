@@ -101,14 +101,49 @@ def test_server_metrics_ui():
         proj_btn.click()
         time.sleep(0.5)
 
-        # Open Terminal Drawer
+        # -------------------------------------------------------------
+        # Part A: Sidebar Server Health Widget (Variant 3)
+        # -------------------------------------------------------------
+        print("  1.1 Verifying Sidebar Server Health Widget...")
+        sidebar_widget = page.locator('[data-testid="sidebar-server-health-widget"]')
+        expect(sidebar_widget).to_be_visible(timeout=8000)
+        s_box = sidebar_widget.bounding_box()
+        assert s_box is not None, "Sidebar widget box is None"
+        print(f"     ✓ Sidebar Server Health Widget visible ({s_box['width']}x{s_box['height']}px)")
+
+        # Verify panel is expanded by default with CPU, RAM, Disk
+        sidebar_panel = page.locator('[data-testid="sidebar-server-metrics-panel"]')
+        expect(sidebar_panel).to_be_visible(timeout=5000)
+        expect(sidebar_panel.locator('text=CPU')).to_be_visible()
+        expect(sidebar_panel.locator('text=RAM')).to_be_visible()
+        expect(sidebar_panel.locator('text=Диск')).to_be_visible()
+        print("     ✓ CPU, RAM, Disk progress bars visible in Sidebar")
+
+        page.screenshot(path=str(SCREENSHOTS_DIR / "sidebar_server_metrics_desktop.png"))
+        print(f"     📸 Saved screenshot: {SCREENSHOTS_DIR / 'sidebar_server_metrics_desktop.png'}")
+
+        # Open details modal from Sidebar
+        sidebar_details_btn = page.locator('[data-testid="sidebar-server-details-btn"]')
+        expect(sidebar_details_btn).to_be_visible()
+        sidebar_details_btn.click()
+        modal = page.locator('[data-testid="metrics-details-modal"]')
+        expect(modal).to_be_visible(timeout=5000)
+        print("     ✓ Opened Server Diagnostics modal from Sidebar")
+        modal.locator('button[title="Закрыть"]').click()
+        time.sleep(0.3)
+        expect(modal).not_to_be_visible()
+
+        # -------------------------------------------------------------
+        # Part B: Terminal Drawer Server Monitoring Bar (Variant 2/3)
+        # -------------------------------------------------------------
+        print("  1.2 Verifying Terminal Drawer Server Monitoring Bar...")
         term_btn = page.locator('[data-testid="toggle-terminal-btn"]')
         expect(term_btn).to_be_visible()
         term_btn.click()
 
         drawer = page.locator('[data-testid="terminal-drawer"]')
         expect(drawer).to_be_visible(timeout=8000)
-        print("  ✓ Terminal Drawer opened")
+        print("     ✓ Terminal Drawer opened")
 
         # Check MobaXterm Server Metrics Bar
         metrics_bar = page.locator('[data-testid="terminal-server-metrics-bar"]')
@@ -117,7 +152,7 @@ def test_server_metrics_ui():
         assert bar_box is not None, "Metrics bar bounding box is None"
         assert bar_box['height'] >= 24, f"Metrics bar squished: height={bar_box['height']}"
         assert bar_box['width'] >= 500, f"Metrics bar width too small: width={bar_box['width']}"
-        print(f"  ✓ MobaXterm Server Metrics Bar visible ({bar_box['width']}x{bar_box['height']}px)")
+        print(f"     ✓ MobaXterm Server Metrics Bar visible ({bar_box['width']}x{bar_box['height']}px)")
 
         # Verify key metrics elements
         cpu_el = page.locator('[data-testid="metric-cpu"]')
@@ -190,7 +225,28 @@ def test_server_metrics_ui():
         m_page.click('button[type="submit"]')
         m_page.wait_for_selector('header', timeout=10000)
 
-        # Open Terminal on Mobile
+        # 2.1 Verify Mobile Sidebar Server Widget
+        time.sleep(1)
+        hamburger = m_page.locator('button[aria-label="Открыть список проектов"]')
+        if hamburger.is_visible():
+            hamburger.click()
+            time.sleep(0.5)
+            m_sidebar_widget = m_page.locator('[data-testid="sidebar-server-health-widget"]')
+            expect(m_sidebar_widget).to_be_visible(timeout=5000)
+            m_s_box = m_sidebar_widget.bounding_box()
+            assert m_s_box is not None, "Mobile sidebar widget box is None"
+            assert m_s_box['width'] <= 300, f"Mobile sidebar widget too wide: {m_s_box['width']}"
+            print(f"  ✓ Mobile Sidebar Server Widget visible ({m_s_box['width']}x{m_s_box['height']}px)")
+            m_page.screenshot(path=str(SCREENSHOTS_DIR / "sidebar_server_metrics_mobile.png"))
+            print(f"  📸 Saved screenshot: {SCREENSHOTS_DIR / 'sidebar_server_metrics_mobile.png'}")
+
+            # Close mobile sidebar
+            m_close_sidebar = m_page.locator('button[title="Закрыть меню"]')
+            if m_close_sidebar.is_visible():
+                m_close_sidebar.click()
+                time.sleep(0.4)
+
+        # 2.2 Open Terminal on Mobile
         m_term_btn = m_page.locator('[data-testid="toggle-terminal-btn"]')
         expect(m_term_btn).to_be_visible()
         m_term_btn.click()

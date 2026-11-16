@@ -19,11 +19,15 @@ import {
   Search,
   Pencil,
   Trash2,
-  Check
+  Check,
+  Server,
+  HardDrive,
+  Info
 } from 'lucide-react';
-import { Project, Conversation, UsageData, VersionInfo } from '../types.ts';
+import { Project, Conversation, UsageData, VersionInfo, SystemMetrics } from '../types.ts';
 import { Theme } from '../services/theme.ts';
-import { fetchUsage } from '../services/api.ts';
+import { fetchUsage, fetchSystemMetrics } from '../services/api.ts';
+import { ServerMetricsModal } from './ServerMetricsModal.tsx';
 
 interface SidebarProps {
   projects: Project[];
@@ -74,6 +78,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [isUsageLoading, setIsUsageLoading] = useState(false);
   const [isUsageExpanded, setIsUsageExpanded] = useState(true);
   const [projectSearch, setProjectSearch] = useState('');
+
+  // Server Health metrics (Variant 3)
+  const [serverMetrics, setServerMetrics] = useState<SystemMetrics | null>(null);
+  const [isServerLoading, setIsServerLoading] = useState(false);
+  const [isServerExpanded, setIsServerExpanded] = useState<boolean>(() => {
+    return localStorage.getItem('sidebar_server_expanded') !== 'false';
+  });
+  const [showServerModal, setShowServerModal] = useState(false);
+
+  const loadServerMetrics = useCallback(async (force = false) => {
+    setIsServerLoading(true);
+    try {
+      const data = await fetchSystemMetrics(force);
+      if (data) {
+        setServerMetrics(data);
+      }
+    } catch (err) {
+      console.warn('Error fetching server metrics:', err);
+    } finally {
+      setIsServerLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadServerMetrics();
+    // Auto-refresh server metrics every 5 seconds
+    const interval = setInterval(() => loadServerMetrics(), 5000);
+    return () => clearInterval(interval);
+  }, [loadServerMetrics]);
+
+  const toggleServerExpanded = () => {
+    setIsServerExpanded((prev) => {
+      const next = !prev;
+      localStorage.setItem('sidebar_server_expanded', String(next));
+      return next;
+    });
+  };
+
+  const getServerUsageColor = (percent: number) => {
+    if (percent >= 85) return { text: 'text-rose-500 dark:text-rose-400', fill: 'bg-rose-500' };
+    if (percent >= 65) return { text: 'text-amber-500 dark:text-amber-400', fill: 'bg-amber-500' };
+    return { text: 'text-emerald-500 dark:text-emerald-400', fill: 'bg-emerald-500' };
+  };
   
   // Conversation session inline edit & delete state
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
@@ -618,6 +665,131 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
+        {/* Server Health & Resources Widget (MobaXterm style - Variant 3) */}
+        <div data-testid="sidebar-server-health-widget" className="p-2.5 border-t border-zinc-200 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/40 text-xs shrink-0">
+          <div
+            onClick={toggleServerExpanded}
+            className="flex items-center justify-between cursor-pointer select-none py-0.5"
+            title="Свернуть / развернуть показатели сервера"
+          >
+            <div className="flex items-center gap-1.5 font-medium text-zinc-800 dark:text-zinc-200 text-xs">
+              <Server className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="font-semibold">Сервер</span>
+              {serverMetrics && (
+                <span className="text-[10px] font-mono text-zinc-400 truncate max-w-[90px]">
+                  {serverMetrics.os.hostname.split('.')[0]}
+                </span>
+              )}
+              <ChevronDown className={`w-3 h-3 text-zinc-400 transition-transform duration-200 ${isServerExpanded ? 'rotate-180' : ''}`} />
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowServerModal(true);
+                }}
+                data-testid="sidebar-server-details-btn"
+                className="p-1 rounded hover:bg-zinc-200/60 dark:hover:bg-zinc-800 text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer"
+                title="Подробная диагностика сервера"
+              >
+                <Info className="w-3 h-3" />
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  loadServerMetrics(true);
+                }}
+                disabled={isServerLoading}
+                className="p-1 rounded hover:bg-zinc-200/60 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition cursor-pointer"
+                title="Обновить показатели сервера"
+              >
+                <RotateCw className={`w-3 h-3 ${isServerLoading ? 'animate-spin text-indigo-600' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible mini-bars for CPU, RAM, Disk */}
+          {isServerExpanded && serverMetrics && (
+            <div className="mt-1.5 space-y-2 font-mono text-[11px] bg-white dark:bg-zinc-950 p-2 rounded-xl border border-zinc-200/80 dark:border-zinc-800 shadow-xs" data-testid="sidebar-server-metrics-panel">
+              {/* CPU bar */}
+              <div
+                className="space-y-1 cursor-pointer hover:opacity-80 transition"
+                onClick={() => setShowServerModal(true)}
+                title={`CPU: ${serverMetrics.cpu.model} (${serverMetrics.cpu.cores} ядер)`}
+              >
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-zinc-500 dark:text-zinc-400 flex items-center gap-1">
+                    <Cpu className="w-3 h-3 text-indigo-500" />
+                    CPU
+                  </span>
+                  <span className={`font-semibold ${getServerUsageColor(serverMetrics.cpu.usagePercent).text}`}>
+                    {serverMetrics.cpu.usagePercent}%
+                  </span>
+                </div>
+                <div className="w-full h-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${getServerUsageColor(serverMetrics.cpu.usagePercent).fill}`}
+                    style={{ width: `${Math.min(100, serverMetrics.cpu.usagePercent)}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* RAM bar */}
+              <div
+                className="space-y-1 cursor-pointer hover:opacity-80 transition"
+                onClick={() => setShowServerModal(true)}
+                title={`RAM: ${serverMetrics.memory.formattedUsed} / ${serverMetrics.memory.formattedTotal}`}
+              >
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-zinc-500 dark:text-zinc-400 flex items-center gap-1">
+                    <Activity className="w-3 h-3 text-emerald-500" />
+                    RAM
+                  </span>
+                  <span className={`font-semibold ${getServerUsageColor(serverMetrics.memory.usagePercent).text}`}>
+                    {serverMetrics.memory.formattedUsed} ({serverMetrics.memory.usagePercent}%)
+                  </span>
+                </div>
+                <div className="w-full h-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${getServerUsageColor(serverMetrics.memory.usagePercent).fill}`}
+                    style={{ width: `${Math.min(100, serverMetrics.memory.usagePercent)}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Disk bar */}
+              <div
+                className="space-y-1 cursor-pointer hover:opacity-80 transition"
+                onClick={() => setShowServerModal(true)}
+                title={`Диск /: ${serverMetrics.disk.formattedUsed} / ${serverMetrics.disk.formattedTotal}`}
+              >
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-zinc-500 dark:text-zinc-400 flex items-center gap-1">
+                    <HardDrive className="w-3 h-3 text-amber-500" />
+                    Диск (/)
+                  </span>
+                  <span className={`font-semibold ${getServerUsageColor(serverMetrics.disk.usagePercent).text}`}>
+                    {serverMetrics.disk.formattedUsed} ({serverMetrics.disk.usagePercent}%)
+                  </span>
+                </div>
+                <div className="w-full h-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${getServerUsageColor(serverMetrics.disk.usagePercent).fill}`}
+                    style={{ width: `${Math.min(100, serverMetrics.disk.usagePercent)}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Net speed and Uptime footer line */}
+              <div className="pt-1.5 border-t border-zinc-100 dark:border-zinc-800/80 flex items-center justify-between text-[10px] text-zinc-400">
+                <span title="Сетевая скорость">↓ {serverMetrics.network.formattedRxSpeed} ↑ {serverMetrics.network.formattedTxSpeed}</span>
+                <span title="Uptime сервера">Up: {serverMetrics.os.formattedUptime}</span>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Dynamic Model Quotas Widget (/usage) */}
         <div className="p-2.5 border-t border-zinc-200 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/40 text-xs shrink-0">
           <div
@@ -704,6 +876,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
       </aside>
+
+      {/* Server Diagnostics Modal */}
+      <ServerMetricsModal
+        isOpen={showServerModal}
+        onClose={() => setShowServerModal(false)}
+        metrics={serverMetrics}
+        onRefresh={() => loadServerMetrics(true)}
+        isLoading={isServerLoading}
+      />
     </>
   );
 };
