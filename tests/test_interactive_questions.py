@@ -74,16 +74,34 @@ def seed_test_conversation():
         (step_1, asst_msg_1, 1, "tool", "ask_question", tool_params, "User selected option", "done", now + 600)
     )
 
-    # 3. Turn 2: Markdown-based question
+    # 3. Turn 2: List of questions with '?' (should NEVER create interactive options buttons)
     user_msg_2 = f"msg-user-2-{uuid.uuid4().hex[:8]}"
     cur.execute(
         "INSERT INTO messages (id, conversation_id, role, content, created_at, status) VALUES (?, ?, ?, ?, ?, ?)",
-        (user_msg_2, conv_id, "user", "Production", now + 1000, "done")
+        (user_msg_2, conv_id, "user", "Что думаешь по CRM и защите?", now + 1000, "done")
     )
 
     asst_msg_2 = f"msg-asst-2-{uuid.uuid4().hex[:8]}"
     asst_content_2 = (
-        "Конфигурация Production успешно применена.\n\n"
+        "Для специфики строительного бизнеса важно уточнить:\n\n"
+        "1. Зафиксируем переход на amoCRM?\n"
+        "2. Перейдем к реализации защиты форм от ботов (Honeypot + Time-to-Submit + Yandex SmartCaptcha), чтобы в новую CRM поступали только чистые целевые лиды?"
+    )
+    cur.execute(
+        "INSERT INTO messages (id, conversation_id, role, content, created_at, status) VALUES (?, ?, ?, ?, ?, ?)",
+        (asst_msg_2, conv_id, "assistant", asst_content_2, now + 1500, "done")
+    )
+
+    # 4. Turn 3: Legitimate Markdown choice menu (the active latest message)
+    user_msg_3 = f"msg-user-3-{uuid.uuid4().hex[:8]}"
+    cur.execute(
+        "INSERT INTO messages (id, conversation_id, role, content, created_at, status) VALUES (?, ?, ?, ?, ?, ?)",
+        (user_msg_3, conv_id, "user", "Делаем Twenty CRM и Altcha", now + 2000, "done")
+    )
+
+    asst_msg_3 = f"msg-asst-3-{uuid.uuid4().hex[:8]}"
+    asst_content_3 = (
+        "Конфигурация успешно применена.\n\n"
         "Как поступим дальше?\n"
         "1. **Запустить тесты** (рекомендуется) — проверка через Playwright\n"
         "2. **Собрать бандл** — компиляция продакшен сборки\n"
@@ -91,7 +109,7 @@ def seed_test_conversation():
     )
     cur.execute(
         "INSERT INTO messages (id, conversation_id, role, content, created_at, status) VALUES (?, ?, ?, ?, ?, ?)",
-        (asst_msg_2, conv_id, "assistant", asst_content_2, now + 1500, "done")
+        (asst_msg_3, conv_id, "assistant", asst_content_3, now + 2500, "done")
     )
 
     conn.commit()
@@ -161,6 +179,13 @@ def run_tests():
             expect(recommended_badge).to_be_visible()
             print("✅ Recommended badge is visible on Option 1.")
 
+            # 6b. Verify Turn 2: Question list with '?' NEVER produces interactive choice buttons!
+            bug_q_card = page.locator('[data-testid="interactive-question-card"]:has-text("Зафиксируем переход")')
+            expect(bug_q_card).to_have_count(0)
+            bug_opt_btn = page.locator('[data-testid="interactive-option-btn"]:has-text("Зафиксируем переход")')
+            expect(bug_opt_btn).to_have_count(0)
+            print("✅ Verified: Questions list with '?' does NOT generate erroneous question buttons!")
+
             # Take screenshot before click
             screenshot_path = SCREENSHOTS_DIR / "interactive_options_flow.png"
             page.screenshot(path=str(screenshot_path))
@@ -182,8 +207,27 @@ def run_tests():
             page.screenshot(path=str(screenshot_after))
             print(f"📸 Saved clicked screenshot: {screenshot_after}")
 
+            # 9. Validate Mobile Viewport (390x844, iPhone 14)
+            print("📱 Testing Mobile Viewport (390x844)...")
+            page.set_viewport_size({'width': 390, 'height': 844})
+            time.sleep(0.5)
+
+            m_card = page.locator('[data-testid="interactive-question-card"]').first
+            expect(m_card).to_be_visible(timeout=8000)
+            card_box = m_card.bounding_box()
+            assert card_box is not None, "Mobile question card has no bounding box"
+            assert card_box['width'] <= 390, f"Card exceeds mobile width: {card_box['width']}"
+            assert card_box['height'] > 30, f"Card collapsed vertically: {card_box['height']}"
+
+            mobile_screenshot = SCREENSHOTS_DIR / "interactive_options_mobile.png"
+            page.screenshot(path=str(mobile_screenshot))
+            print(f"📸 Saved mobile screenshot: {mobile_screenshot}")
+
+            # Restore desktop viewport
+            page.set_viewport_size({'width': 1280, 'height': 800})
+
             browser.close()
-            print("🎉 ALL INTERACTIVE QUESTIONS TESTS PASSED SUCCESSFULLY!")
+            print("🎉 ALL INTERACTIVE QUESTIONS TESTS (DESKTOP & MOBILE) PASSED SUCCESSFULLY!")
 
     finally:
         cleanup_test_conversation(conv_id)

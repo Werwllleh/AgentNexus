@@ -491,19 +491,24 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </div>
         ) : (
           <div className="max-w-4xl mx-auto w-full space-y-2 min-w-0">
-            {messages.map((msg) => (
-              <MessageCard
-                key={msg.id}
-                message={msg}
-                isStreaming={isRunning && msg.id === activeAssistantMessageId}
-                disabled={isRunning}
-                onSelectOption={(optionText) => {
-                  if (!isRunning) {
-                    onSendPrompt(optionText, 'auto', 'high');
-                  }
-                }}
-              />
-            ))}
+            {messages.map((msg, index) => {
+              const subsequentMessages = messages.slice(index + 1);
+              const isHistoric = subsequentMessages.length > 0;
+              return (
+                <MessageCard
+                  key={msg.id}
+                  message={msg}
+                  isStreaming={isRunning && msg.id === activeAssistantMessageId}
+                  disabled={isRunning}
+                  isHistoric={isHistoric}
+                  onSelectOption={(optionText) => {
+                    if (!isRunning) {
+                      onSendPrompt(optionText, 'auto', 'high');
+                    }
+                  }}
+                />
+              );
+            })}
           </div>
         )}
       </div>

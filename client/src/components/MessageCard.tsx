@@ -12,6 +12,7 @@ interface MessageCardProps {
   message: Message;
   isStreaming?: boolean;
   disabled?: boolean;
+  isHistoric?: boolean;
   onSelectOption?: (optionText: string) => void;
 }
 
@@ -126,6 +127,7 @@ export const MessageCard: React.FC<MessageCardProps> = ({
   message,
   isStreaming,
   disabled,
+  isHistoric = false,
   onSelectOption
 }) => {
   const [copied, setCopied] = useState(false);
@@ -376,6 +378,7 @@ export const MessageCard: React.FC<MessageCardProps> = ({
             questions={interactiveQuestions}
             isStreaming={isStreaming}
             disabled={disabled}
+            isHistoric={isHistoric}
             onSelectOption={onSelectOption}
           />
         )}
