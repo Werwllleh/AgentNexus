@@ -8,6 +8,191 @@ export interface Project {
   conversationCount: number;
   hasRunningSession: boolean;
   conversations: Conversation[];
+  isSystemChat?: boolean;
+}
+
+export interface ProjectMismatchTarget {
+  id: string;
+  name: string;
+  path: string;
+  description?: string;
+}
+
+export interface ProjectMismatchInfo {
+  reason: string;
+  currentProject: ProjectMismatchTarget;
+  suggestedProject: ProjectMismatchTarget;
+  matchedSignals: string[];
+  confidence?: 'high' | 'medium';
+}
+
+export type AppMode = 'projects' | 'chat' | 'admin';
+
+export type AccessScope = 'chat_only' | 'selected_projects' | 'all_projects';
+export type ProjectRole = 'viewer' | 'developer';
+
+export interface ModelPolicy {
+  chatMode: 'hydrogen_default' | 'all' | 'custom';
+  chatModels: string[];
+  projectMode: 'all' | 'custom';
+  projectModels: string[];
+  allowedEngines: string[];
+}
+
+export interface UserUsageCounts {
+  daily: number;
+  weekly: number;
+  monthly: number;
+  total: number;
+}
+
+export interface BotInfo {
+  configured: boolean;
+  running?: boolean;
+  username: string | null;
+  firstName: string | null;
+  lastError?: string | null;
+}
+
+export interface AuthUser {
+  id: string;
+  role: 'superadmin' | 'member';
+  isSuperAdmin: boolean;
+  displayName: string;
+  telegramUsername: string | null;
+  telegramConnected: boolean;
+  status: 'invited' | 'active' | 'blocked' | 'expired';
+  accessScope: AccessScope;
+  allowedProjects: string[];
+  projectRole: ProjectRole;
+  canUseChat: boolean;
+  canUseTerminal: boolean;
+  canUseGitWrite: boolean;
+  canManageProjects: boolean;
+  canViewServerMetrics: boolean;
+  canImportCliSessions: boolean;
+  canUsePreviewProxy: boolean;
+  modelPolicy: ModelPolicy;
+  dailyRequestLimit: number | null;
+  weeklyRequestLimit: number | null;
+  maxConcurrentSessions: number;
+  expiresAt: number | null;
+  telegramNotifications: boolean;
+  rolePreset: string;
+  createdAt: number;
+  lastLoginAt: number | null;
+}
+
+export interface AdminUser extends AuthUser {
+  inviteLink?: string | null;
+  inviteExpiresAt?: number | null;
+  activeSessionsCount: number;
+  usage: UserUsageCounts;
+}
+
+export interface RolePreset {
+  id: string;
+  name: string;
+  description: string;
+  access_scope: AccessScope;
+  allowed_projects: string[];
+  project_role: ProjectRole;
+  can_use_chat: boolean;
+  can_use_terminal: boolean;
+  can_use_git_write: boolean;
+  can_manage_projects: boolean;
+  can_view_server_metrics: boolean;
+  can_import_cli_sessions: boolean;
+  can_use_preview_proxy: boolean;
+  model_policy: ModelPolicy;
+  daily_request_limit: number | null;
+  weekly_request_limit: number | null;
+  max_concurrent_sessions: number;
+}
+
+export interface ActiveWebSession {
+  sessionId: string;
+  userId: string;
+  displayName: string;
+  telegramUsername: string | null;
+  role: string;
+  ip: string;
+  userAgent: string;
+  createdAt: number;
+  lastActiveAt: number;
+  expiresAt: number;
+  isCurrent: boolean;
+}
+
+export interface RunningAgentSession {
+  conversationId: string;
+  projectId: string;
+  projectName: string;
+  userId: string;
+  userDisplayName: string;
+  userTelegramUsername: string | null;
+  engine: string;
+  model: string;
+  startTime: number;
+  lastActivityAt: number;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: number;
+  ip: string;
+  user_id: string | null;
+  prompt_snippet: string;
+  risk_category: string;
+  reason: string;
+}
+
+export interface AdminOverview {
+  usersTotal: number;
+  usersActive: number;
+  usersInvited: number;
+  usersBlocked: number;
+  webSessionsCount: number;
+  runningAgentsCount: number;
+  incidents24h: number;
+  requests24h: number;
+  botInfo: BotInfo;
+}
+
+export interface AdminCatalog {
+  presets: RolePreset[];
+  projects: Array<{ id: string; name: string; path: string; category: string; gitBranch: string | null }>;
+  engines: AIEngine[];
+  defaultChatHydrogenModels: string[];
+  botInfo: BotInfo;
+  settings: {
+    publicUrl: string;
+    defaultDailyLimit: number | null;
+    defaultWeeklyLimit: number | null;
+  };
+}
+
+export interface UsageStatsResponse {
+  range: string;
+  total: number;
+  byUser: Array<{
+    user_id: string;
+    display_name: string | null;
+    telegram_username: string | null;
+    role: string | null;
+    requests: number;
+    last_request_at: number;
+  }>;
+  byModel: Array<{ engine: string; model: string; requests: number }>;
+  byProject: Array<{ project_id: string; requests: number }>;
+}
+
+export interface UserProfileData {
+  user: AuthUser;
+  usage: UserUsageCounts;
+  sessions: ActiveWebSession[];
+  allowedProjectsDetail: Array<{ id: string; name: string }>;
+  botInfo: BotInfo;
 }
 
 export interface Conversation {
@@ -19,8 +204,20 @@ export interface Conversation {
   status: 'idle' | 'running' | 'error';
   last_error?: string | null;
   isRunning?: boolean;
+  queuedCount?: number;
   worktree_path?: string | null;
   worktree_branch?: string | null;
+  engine?: string | null;
+  model?: string | null;
+  planner_model?: string | null;
+  executor_model?: string | null;
+  mode?: string | null;
+  effort?: string | null;
+  projectName?: string | null;
+  projectBranch?: string | null;
+  lastMessagePreview?: string | null;
+  lastMessageRole?: 'user' | 'assistant' | null;
+  lastMessageStatus?: 'done' | 'streaming' | 'stopped' | 'error' | null;
 }
 
 export interface GitInfo {
@@ -32,6 +229,16 @@ export interface GitInfo {
     branch?: string;
     head?: string;
   }>;
+}
+
+export interface UploadedChatFile {
+  id: string;
+  name: string;
+  size: number;
+  type: string;
+  path: string;
+  isText: boolean;
+  preview?: string;
 }
 
 export interface Step {
@@ -52,12 +259,52 @@ export interface Message {
   content: string;
   created_at: number;
   status: 'done' | 'streaming' | 'stopped' | 'error';
+  engine?: string | null;
+  model?: string | null;
   steps?: Step[];
+}
+
+export interface QueuedTurn {
+  id: string;
+  conversationId: string;
+  prompt: string;
+  displayPrompt: string;
+  hasSecret?: boolean;
+  secretLabel?: string;
+  engine?: string;
+  model?: string;
+  plannerModel?: string | null;
+  executorModel?: string | null;
+  mode?: string;
+  effort?: string;
+  createdAt: number;
 }
 
 export interface ConversationDetail extends Conversation {
   activeAssistantMessageId?: string | null;
+  queuedTurns?: QueuedTurn[];
   messages: Message[];
+}
+
+export interface SecretPayload {
+  label?: string;
+  value: string;
+}
+
+export interface TerminalSessionItem {
+  id: string;
+  engine: 'gemini' | 'claude';
+  engineLabel: string;
+  title: string;
+  size: string;
+  modifiedAt: number;
+  modifiedLabel: string;
+  status: string;
+  hasTranscript: boolean;
+  projectMatch?: boolean;
+  projectFolderHint?: string;
+  importedConversationId?: string | null;
+  importedProjectId?: string | null;
 }
 
 export interface UsageBucket {
@@ -85,7 +332,20 @@ export interface EngineModel {
   id: string;
   name: string;
   badge?: string;
+  description?: string;
   default?: boolean;
+  supportsEffort?: boolean;
+  supportsMode?: boolean;
+  isOrchestrator?: boolean;
+  bakedEffort?: string;
+}
+
+export interface OrchestratorDefaults {
+  defaultModel?: string | null;
+  defaultPlanner?: string | null;
+  defaultExecutor?: string | null;
+  defaultPlannerId?: string | null;
+  defaultExecutorId?: string | null;
 }
 
 export interface AIEngine {
@@ -93,6 +353,8 @@ export interface AIEngine {
   name: string;
   provider: string;
   isAvailable: boolean;
+  unavailableReason?: string;
+  orchestratorDefaults?: OrchestratorDefaults;
   models: EngineModel[];
 }
 

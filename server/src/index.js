@@ -1,30 +1,57 @@
+import './envLoader.js';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import util from 'node:util';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { WebSocketServer } from 'ws';
-import { scanProjects, getProjectById } from './projectManager.js';
+import { scanProjects, getProjectById, CHAT_PROJECT_ID } from './projectManager.js';
 import { dbRepo } from './db.js';
 import {
   initAuth,
   attemptLogin,
+  requestTelegramOtp,
+  verifyTelegramOtp,
   requireAuth,
   validateSession,
   refreshSession,
   revokeSession,
+  extractTokenFromRequest,
   getClientIp
 } from './auth.js';
+import {
+  canAccessProject,
+  canAccessConversation,
+  filterEnginesForUser,
+  validateModelAccess,
+  validateOrchestratorSubModels,
+  isPathAllowedForUser,
+  isReadOnlyProjectUser,
+  requireSuperAdmin,
+  serializeUserForClient
+} from './rbac.js';
+import { telegramBot } from './telegramBot.js';
+import { createAdminRouter, createProfileRouter } from './adminRoutes.js';
 import {
   setWss,
   broadcast,
   getActiveSession,
+  isConversationBusy,
   startTurn,
   stopSession,
-  getAllActiveSessionIds
+  getAllActiveSessionIds,
+  getSessionLimits,
+  enqueueTurn,
+  getQueuedTurns,
+  removeQueuedTurn,
+  moveQueuedTurn,
+  clearQueuedTurns,
+  runNextQueuedTurn
 } from './sessionManager.js';
 import { engineRegistry } from './engines/engineRegistry.js';
 import {
@@ -39,8 +66,10 @@ import {
 import { versionManager } from './versionManager.js';
 import { worktreeManager } from './worktreeManager.js';
 import { terminalManager } from './terminalManager.js';
+import { detectProjectMismatch } from './projectScopeGuard.js';
 import { getListeningDevPorts, handlePreviewProxy } from './devPreview.js';
 import { getSystemMetrics } from './systemMetrics.js';
+import { listTerminalSessions, importTerminalSession } from './cliSessionImporter.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,6 +79,11 @@ initAuth();
 
 // Clean up any stale active sessions on server start
 dbRepo.cleanupOrphanedSessions();
+
+// Start Telegram bot (non-blocking)
+telegramBot.init().catch((err) => {
+  console.warn('[TelegramBot] Boot warning:', err.message);
+});
 
 const app = express();
 const server = http.createServer(app);
@@ -69,7 +103,7 @@ app.use((req, res, next) => {
 });
 
 app.use(cors({ origin: true, credentials: true }));
-app.use(express.json());
+app.use(express.json({ limit: '50mb' }));
 
 // Public Health & Auth Endpoints
 app.get('/api/health', (req, res) => {
@@ -103,7 +137,62 @@ app.post('/api/auth/login', (req, res) => {
     httpOnly: true,
     secure: isHttps,
     sameSite: 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
+    maxAge: 30 * 24 * 60 * 60 * 1000
+  });
+
+  res.json({
+    success: true,
+    token: result.token,
+    user: result.user
+  });
+});
+
+// Public Telegram bot status for LoginView
+app.get('/api/auth/telegram/bot-info', (req, res) => {
+  const info = telegramBot.getBotInfo();
+  res.json({
+    configured: info.configured,
+    username: info.username,
+    firstName: info.firstName
+  });
+});
+
+// Telegram OTP Step 1: Request 6-digit code via @agentnexus_helper_bot
+app.post('/api/auth/telegram/request-code', async (req, res) => {
+  const { username } = req.body || {};
+  const ip = getClientIp(req);
+  const userAgent = req.headers['user-agent'] || '';
+
+  const result = await requestTelegramOtp(username, ip, userAgent);
+  if (!result.success) {
+    return res.status(result.statusCode || 400).json({
+      error: result.error,
+      needsBotStart: result.needsBotStart || false,
+      botUsername: result.botUsername || null,
+      retryAfterSec: result.retryAfterSec || null
+    });
+  }
+
+  res.json(result);
+});
+
+// Telegram OTP Step 2: Verify 6-digit code and create session
+app.post('/api/auth/telegram/verify-code', (req, res) => {
+  const { username, code } = req.body || {};
+  const ip = getClientIp(req);
+  const userAgent = req.headers['user-agent'] || '';
+
+  const result = verifyTelegramOtp(username, code, ip, userAgent);
+  if (!result.success) {
+    return res.status(result.statusCode || 401).json({ error: result.error });
+  }
+
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.cookie('pm_session', result.token, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: 'lax',
+    maxAge: 30 * 24 * 60 * 60 * 1000
   });
 
   res.json({
@@ -114,55 +203,32 @@ app.post('/api/auth/login', (req, res) => {
 });
 
 app.get('/api/auth/me', (req, res) => {
-  // Check auth without failing hard
-  let token = null;
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.slice(7).trim();
-  }
-  if (!token && req.headers.cookie) {
-    const cookies = Object.fromEntries(
-      req.headers.cookie.split(';').map((c) => {
-        const [k, ...v] = c.trim().split('=');
-        return [k, decodeURIComponent(v.join('='))];
-      })
-    );
-    token = cookies['pm_session'];
-  }
-  if (!token && req.query?.token) {
-    token = String(req.query.token);
-  }
-
+  const token = extractTokenFromRequest(req);
   const session = validateSession(token);
   if (!session) {
-    return res.json({ authenticated: false });
+    return res.json({ authenticated: false, botInfo: telegramBot.getBotInfo() });
   }
 
   res.json({
     authenticated: true,
-    user: { id: session.userId, role: 'admin' }
+    user: serializeUserForClient(session),
+    usage: dbRepo.getUserUsageCounts(session.id),
+    botInfo: telegramBot.getBotInfo()
   });
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  let token = null;
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.slice(7).trim();
-  }
-  if (!token && req.headers.cookie) {
-    const cookies = Object.fromEntries(
-      req.headers.cookie.split(';').map((c) => {
-        const [k, ...v] = c.trim().split('=');
-        return [k, decodeURIComponent(v.join('='))];
-      })
-    );
-    token = cookies['pm_session'];
-  }
+  const token = extractTokenFromRequest(req);
   if (token) {
     revokeSession(token);
   }
-  res.clearCookie('pm_session');
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.clearCookie('pm_session', {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: 'lax',
+    path: '/'
+  });
   res.json({ success: true });
 });
 
@@ -186,13 +252,131 @@ app.post('/api/auth/refresh', requireAuth, (req, res) => {
   });
 });
 
+// Chat Uploads Directory
+const CHAT_UPLOADS_DIR = path.resolve(__dirname, '../data/chats/uploads');
+
 // All routes below require valid authentication
 app.use('/api', requireAuth);
+
+// Mount User Profile & SuperAdmin Panel APIs
+app.use('/api/profile', createProfileRouter());
+app.use('/api/admin', createAdminRouter());
+
+// Authenticated & ownership-checked chat uploads serving (for <img> and <a> with HttpOnly cookie)
+app.get('/api/chats/uploads/:filename', (req, res) => {
+  try {
+    const filename = path.basename(req.params.filename);
+    const filePath = path.join(CHAT_UPLOADS_DIR, filename);
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).send('Файл не найден');
+    }
+
+    // Ownership check for non-superadmin users
+    if (!req.user.isSuperAdmin) {
+      const record = dbRepo.getChatUpload(filename);
+      if (!record || record.owner_user_id !== req.user.id) {
+        return res.status(403).send('Доступ к файлу запрещён');
+      }
+    }
+
+    if (req.query.download) {
+      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(filename)}"`);
+    }
+
+    const ext = path.extname(filename).toLowerCase();
+    const mimeTypes = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.svg': 'image/svg+xml',
+      '.pdf': 'application/pdf',
+      '.txt': 'text/plain; charset=utf-8',
+      '.json': 'application/json',
+      '.py': 'text/plain; charset=utf-8',
+      '.js': 'text/javascript',
+      '.ts': 'text/plain; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.css': 'text/css'
+    };
+    if (mimeTypes[ext]) {
+      res.setHeader('Content-Type', mimeTypes[ext]);
+    }
+
+    res.sendFile(filePath);
+  } catch (err) {
+    console.error('Error serving chat upload:', err);
+    res.status(500).send(err.message);
+  }
+});
+
+// Personal sandbox files generated by AI in chat_only mode (strictly isolated per authenticated user!)
+const CHAT_USER_FILES_ROOT = path.resolve(__dirname, '../data/chats/users');
+app.get('/api/chats/user-files/:filename', (req, res) => {
+  try {
+    const filename = path.basename(req.params.filename);
+    const safeUserId = String(req.user.id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (!safeUserId) return res.status(403).send('Доступ запрещён');
+
+    const userDir = path.join(CHAT_USER_FILES_ROOT, safeUserId);
+    const filePath = path.join(userDir, filename);
+
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+      return res.status(404).send('Файл не найден');
+    }
+
+    const ext = path.extname(filename).toLowerCase();
+    // Always force attachment download for active web formats (.html/.htm/.svg) to prevent same-origin XSS!
+    const forceAttachment = ['.html', '.htm', '.svg'].includes(ext) || Boolean(req.query.download);
+    if (forceAttachment) {
+      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(filename)}"`);
+    }
+
+    const mimeTypes = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.svg': 'image/svg+xml',
+      '.pdf': 'application/pdf',
+      '.txt': 'text/plain; charset=utf-8',
+      '.md': 'text/markdown; charset=utf-8',
+      '.csv': 'text/csv; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.htm': 'text/html; charset=utf-8'
+    };
+    if (mimeTypes[ext]) {
+      res.setHeader('Content-Type', mimeTypes[ext]);
+    }
+
+    res.sendFile(filePath);
+  } catch (err) {
+    console.error('Error serving user sandbox file:', err);
+    res.status(500).send(err.message);
+  }
+});
+
+// Helper: returns allowed filesystem roots for the current user
+function getAllowedProjectPathsForUser(user) {
+  if (!user) return [];
+  const all = scanProjects();
+  if (user.isSuperAdmin || user.accessScope === 'all_projects') {
+    return all.map((p) => p.path);
+  }
+  if (user.accessScope === 'selected_projects') {
+    return all.filter((p) => user.allowedProjects.includes(p.id)).map((p) => p.path);
+  }
+  return [];
+}
 
 // Protected API Routes
 app.get('/api/projects', (req, res) => {
   try {
-    const projects = scanProjects();
+    const projects = scanProjects().filter((p) => canAccessProject(req.user, p.id));
     res.json(projects);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -200,19 +384,84 @@ app.get('/api/projects', (req, res) => {
 });
 
 app.get('/api/projects/:id', (req, res) => {
+  if (!canAccessProject(req.user, req.params.id)) {
+    return res.status(403).json({ error: 'Нет доступа к этому проекту' });
+  }
   const project = getProjectById(req.params.id);
   if (!project) return res.status(404).json({ error: 'Project not found' });
+  // AI Chat (chat-general) conversations are strictly private to each user (including SuperAdmin!)
+  if (req.params.id === CHAT_PROJECT_ID && Array.isArray(project.conversations)) {
+    project.conversations = project.conversations.filter((c) => c.owner_user_id === req.user.id);
+    project.conversationCount = project.conversations.length;
+  }
   res.json(project);
+});
+
+function buildMessagePreview(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw
+    .replace(/```[\s\S]*?```/g, '[код]')
+    .replace(/[#*_`>~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+}
+
+app.get('/api/conversations', requireAuth, (req, res) => {
+  try {
+    const limit = Math.min(Math.max(parseInt(String(req.query.limit || '150'), 10) || 150, 1), 300);
+    const rows = dbRepo.getAllConversationsWithMeta(limit).filter((c) => canAccessConversation(req.user, c));
+    const activeIds = new Set(getAllActiveSessionIds());
+    const projectsList = scanProjects();
+    const projectMap = new Map(projectsList.map((p) => [p.id, p]));
+
+    const enriched = rows.map((c) => {
+      const proj = projectMap.get(c.project_id);
+      const isChat = c.project_id === CHAT_PROJECT_ID;
+      const isRunning = activeIds.has(c.id);
+      return {
+        ...c,
+        isRunning,
+        status: isRunning ? 'running' : c.status,
+        queuedCount: getQueuedTurns(c.id).length,
+        projectName: isChat ? 'AI Чат' : (proj?.name || c.project_id),
+        projectBranch: isChat ? null : (proj?.gitBranch || null),
+        lastMessagePreview: buildMessagePreview(c.last_message_content),
+        lastMessageRole: c.last_message_role || null,
+        lastMessageStatus: c.last_message_status || null
+      };
+    });
+    res.json(enriched);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.get('/api/projects/:id/conversations', (req, res) => {
   try {
-    const conversations = dbRepo.getConversationsByProject(req.params.id);
-    const activeIds = getAllActiveSessionIds();
-    const enriched = conversations.map((c) => ({
-      ...c,
-      isRunning: activeIds.includes(c.id)
-    }));
+    if (!canAccessProject(req.user, req.params.id)) {
+      return res.status(403).json({ error: 'Нет доступа к этому проекту' });
+    }
+    const conversations = dbRepo
+      .getConversationsByProject(req.params.id)
+      .filter((c) => canAccessConversation(req.user, c));
+    const activeIds = new Set(getAllActiveSessionIds());
+    const proj = getProjectById(req.params.id);
+    const isChat = req.params.id === CHAT_PROJECT_ID;
+    const enriched = conversations.map((c) => {
+      const isRunning = activeIds.has(c.id);
+      return {
+        ...c,
+        isRunning,
+        status: isRunning ? 'running' : c.status,
+        queuedCount: getQueuedTurns(c.id).length,
+        projectName: isChat ? 'AI Чат' : (proj?.name || c.project_id),
+        projectBranch: isChat ? null : (proj?.gitBranch || null),
+        lastMessagePreview: buildMessagePreview(c.last_message_content),
+        lastMessageRole: c.last_message_role || null,
+        lastMessageStatus: c.last_message_status || null
+      };
+    });
     res.json(enriched);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -221,6 +470,9 @@ app.get('/api/projects/:id/conversations', (req, res) => {
 
 app.get('/api/projects/:id/git-info', requireAuth, async (req, res) => {
   try {
+    if (!canAccessProject(req.user, req.params.id)) {
+      return res.status(403).json({ error: 'Нет доступа к этому проекту' });
+    }
     const project = getProjectById(req.params.id);
     if (!project) return res.status(404).json({ error: 'Project not found' });
     const info = await worktreeManager.getGitInfo(project.path);
@@ -232,10 +484,17 @@ app.get('/api/projects/:id/git-info', requireAuth, async (req, res) => {
 
 app.post('/api/projects/:id/conversations', requireAuth, async (req, res) => {
   try {
+    if (!canAccessProject(req.user, req.params.id)) {
+      return res.status(403).json({ error: 'Нет доступа к этому проекту' });
+    }
     const project = getProjectById(req.params.id);
     if (!project) return res.status(404).json({ error: 'Project not found' });
 
     const { title, useWorktree, branchName } = req.body || {};
+    if (useWorktree && (!req.user.canUseGitWrite || isReadOnlyProjectUser(req.user, req.params.id))) {
+      return res.status(403).json({ error: 'Создание git worktree запрещено вашими правами доступа' });
+    }
+
     const conversationId = crypto.randomUUID();
     let worktreePath = null;
     let worktreeBranch = null;
@@ -251,7 +510,7 @@ app.post('/api/projects/:id/conversations', requireAuth, async (req, res) => {
       conversationId,
       req.params.id,
       title || defaultTitle,
-      { worktreePath, worktreeBranch }
+      { worktreePath, worktreeBranch, ownerUserId: req.user.id }
     );
     res.json(conv);
   } catch (err) {
@@ -264,6 +523,9 @@ app.post('/api/conversations/:id/worktree/merge', requireAuth, async (req, res) 
   try {
     const conv = dbRepo.getConversation(req.params.id);
     if (!conv) return res.status(404).json({ error: 'Conversation not found' });
+    if (!canAccessConversation(req.user, conv) || !req.user.canUseGitWrite || isReadOnlyProjectUser(req.user, conv.project_id)) {
+      return res.status(403).json({ error: 'Недостаточно прав для слияния ветки' });
+    }
     if (!conv.worktree_branch) {
       return res.status(400).json({ error: 'У этого диалога нет изолированного worktree' });
     }
@@ -282,6 +544,9 @@ app.post('/api/conversations/:id/worktree/discard', requireAuth, async (req, res
   try {
     const conv = dbRepo.getConversation(req.params.id);
     if (!conv) return res.status(404).json({ error: 'Conversation not found' });
+    if (!canAccessConversation(req.user, conv) || !req.user.canUseGitWrite || isReadOnlyProjectUser(req.user, conv.project_id)) {
+      return res.status(403).json({ error: 'Недостаточно прав для удаления ветки' });
+    }
     if (!conv.worktree_path) {
       return res.status(400).json({ error: 'У этого диалога нет изолированного worktree' });
     }
@@ -301,6 +566,9 @@ app.get('/api/conversations/:id', (req, res) => {
   try {
     const conversation = dbRepo.getConversation(req.params.id);
     if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
+    if (!canAccessConversation(req.user, conversation)) {
+      return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+    }
 
     const messages = dbRepo.getMessagesByConversation(req.params.id);
     const activeSession = getActiveSession(req.params.id);
@@ -309,6 +577,7 @@ app.get('/api/conversations/:id', (req, res) => {
       ...conversation,
       isRunning: !!activeSession,
       activeAssistantMessageId: activeSession ? activeSession.assistantMessageId : null,
+      queuedTurns: getQueuedTurns(req.params.id),
       messages
     });
   } catch (err) {
@@ -324,6 +593,9 @@ app.patch('/api/conversations/:id', requireAuth, (req, res) => {
     }
     const conv = dbRepo.getConversation(req.params.id);
     if (!conv) return res.status(404).json({ error: 'Conversation not found' });
+    if (!canAccessConversation(req.user, conv)) {
+      return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+    }
 
     dbRepo.updateConversation(req.params.id, { title: title.trim() });
     const updated = dbRepo.getConversation(req.params.id);
@@ -335,10 +607,19 @@ app.patch('/api/conversations/:id', requireAuth, (req, res) => {
 
 app.delete('/api/conversations/:id', requireAuth, async (req, res) => {
   try {
+    const conv = dbRepo.getConversation(req.params.id);
+    if (!conv) return res.status(404).json({ error: 'Conversation not found' });
+    if (!canAccessConversation(req.user, conv)) {
+      return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+    }
+    if (!req.user.isSuperAdmin && conv.project_id !== CHAT_PROJECT_ID && conv.owner_user_id !== req.user.id && req.user.projectRole === 'viewer') {
+      return res.status(403).json({ error: 'В режиме наблюдателя нельзя удалять чужие диалоги' });
+    }
+
     if (getActiveSession(req.params.id)) {
       stopSession(req.params.id);
     }
-    const conv = dbRepo.getConversation(req.params.id);
+    clearQueuedTurns(req.params.id);
     if (conv && conv.worktree_path) {
       const project = getProjectById(conv.project_id);
       if (project) {
@@ -355,20 +636,101 @@ app.delete('/api/conversations/:id', requireAuth, async (req, res) => {
   }
 });
 
-// Available AI Engines & Models
-app.get('/api/engines', requireAuth, (req, res) => {
+// Prompt Queue Management Endpoints (remove / reorder / clear / manual run-next)
+app.delete('/api/conversations/:id/queue/:itemId', requireAuth, (req, res) => {
   try {
-    const list = engineRegistry.getAll();
-    res.json(list);
+    const conv = dbRepo.getConversation(req.params.id);
+    if (!conv) return res.status(404).json({ error: 'Conversation not found' });
+    if (!canAccessConversation(req.user, conv)) {
+      return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+    }
+    const result = removeQueuedTurn(req.params.id, req.params.itemId);
+    res.json({ success: true, ...result });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// File System Explorer & Directory Picker
+app.post('/api/conversations/:id/queue/:itemId/move', requireAuth, (req, res) => {
+  try {
+    const conv = dbRepo.getConversation(req.params.id);
+    if (!conv) return res.status(404).json({ error: 'Conversation not found' });
+    if (!canAccessConversation(req.user, conv)) {
+      return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+    }
+    const direction = req.body?.direction || 'up';
+    const result = moveQueuedTurn(req.params.id, req.params.itemId, direction);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/conversations/:id/queue', requireAuth, (req, res) => {
+  try {
+    const conv = dbRepo.getConversation(req.params.id);
+    if (!conv) return res.status(404).json({ error: 'Conversation not found' });
+    if (!canAccessConversation(req.user, conv)) {
+      return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+    }
+    const result = clearQueuedTurns(req.params.id);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/conversations/:id/queue/run-next', requireAuth, async (req, res) => {
+  try {
+    const conv = dbRepo.getConversation(req.params.id);
+    if (!conv) return res.status(404).json({ error: 'Conversation not found' });
+    if (!canAccessConversation(req.user, conv)) {
+      return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+    }
+    if (getActiveSession(req.params.id)) {
+      return res.status(409).json({ error: 'Сессия уже выполняется; следующее задание запустится автоматически.' });
+    }
+    const started = await runNextQueuedTurn(req.params.id);
+    if (!started) {
+      return res.json({ success: true, started: false, queue: getQueuedTurns(req.params.id) });
+    }
+    res.json({ success: true, started: true, ...started, queue: getQueuedTurns(req.params.id) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Available AI Engines & Models (filtered by user's RBAC modelPolicy & context)
+app.get('/api/engines', requireAuth, async (req, res) => {
+  try {
+    const forceRefresh = req.query.refresh === 'true';
+    const context = req.query.context === 'chat' ? 'chat' : 'projects';
+    const list = await engineRegistry.getAllAsync(forceRefresh);
+    const filtered = filterEnginesForUser(req.user, list, context);
+    res.json(filtered);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// File System Explorer & Directory Picker (strictly scoped to user's allowed projects!)
 app.get('/api/fs/browse', requireAuth, (req, res) => {
   try {
+    if (!req.user.isSuperAdmin) {
+      const requested = req.query.path ? String(req.query.path) : '';
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!requested || !isPathAllowedForUser(req.user, requested, allowedRoots)) {
+        return res.status(403).json({ error: 'Доступ к этой директории запрещён вашими правами' });
+      }
+    }
     const data = browseDirectory(req.query.path);
+    if (!req.user.isSuperAdmin && Array.isArray(data.items)) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      data.items = data.items.filter((item) => isPathAllowedForUser(req.user, item.path, allowedRoots));
+      if (data.parentPath && !isPathAllowedForUser(req.user, data.parentPath, allowedRoots)) {
+        data.parentPath = null;
+      }
+    }
     res.json(data);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -377,7 +739,14 @@ app.get('/api/fs/browse', requireAuth, (req, res) => {
 
 app.get('/api/fs/file', requireAuth, (req, res) => {
   try {
-    const data = readFileContent(req.query.path);
+    const requested = req.query.path ? String(req.query.path) : '';
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!requested || !isPathAllowedForUser(req.user, requested, allowedRoots)) {
+        return res.status(403).json({ error: 'Доступ к этому файлу запрещён политикой безопасности' });
+      }
+    }
+    const data = readFileContent(requested);
     res.json(data);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -386,7 +755,14 @@ app.get('/api/fs/file', requireAuth, (req, res) => {
 
 app.get('/api/fs/git-status', requireAuth, (req, res) => {
   try {
-    const data = getGitStatus(req.query.path);
+    const requested = req.query.path ? String(req.query.path) : '';
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!requested || !isPathAllowedForUser(req.user, requested, allowedRoots)) {
+        return res.status(403).json({ error: 'Нет доступа к Git-статусу этого пути' });
+      }
+    }
+    const data = getGitStatus(requested);
     res.json(data);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -399,6 +775,12 @@ app.post('/api/git/commit', requireAuth, async (req, res) => {
     const { path: projPath, message, stageAll } = req.body || {};
     if (!projPath || !message) {
       return res.status(400).json({ error: 'Путь к проекту и сообщение коммита обязательны' });
+    }
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!req.user.canUseGitWrite || !isPathAllowedForUser(req.user, projPath, allowedRoots)) {
+        return res.status(403).json({ error: 'У вас нет прав на запись в Git для этого проекта' });
+      }
     }
     const result = await gitCommit({ projectPath: projPath, message, stageAll });
     res.json(result);
@@ -414,6 +796,12 @@ app.post('/api/git/push', requireAuth, async (req, res) => {
     if (!projPath) {
       return res.status(400).json({ error: 'Путь к проекту обязателен' });
     }
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!req.user.canUseGitWrite || !isPathAllowedForUser(req.user, projPath, allowedRoots)) {
+        return res.status(403).json({ error: 'У вас нет прав на git push для этого проекта' });
+      }
+    }
     const result = await gitPush({ projectPath: projPath, remote });
     res.json(result);
   } catch (err) {
@@ -428,6 +816,12 @@ app.post('/api/git/discard', requireAuth, async (req, res) => {
     if (!projPath) {
       return res.status(400).json({ error: 'Путь к проекту обязателен' });
     }
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!req.user.canUseGitWrite || !isPathAllowedForUser(req.user, projPath, allowedRoots)) {
+        return res.status(403).json({ error: 'У вас нет прав на сброс изменений Git' });
+      }
+    }
     const result = await gitDiscard({ projectPath: projPath });
     res.json(result);
   } catch (err) {
@@ -438,6 +832,9 @@ app.post('/api/git/discard', requireAuth, async (req, res) => {
 
 app.post('/api/projects/add-folder', requireAuth, (req, res) => {
   try {
+    if (!req.user.isSuperAdmin && !req.user.canManageProjects) {
+      return res.status(403).json({ error: 'Добавление новых проектов на сервер запрещено вашими правами' });
+    }
     const { path: folderPath, name, description, category } = req.body;
     if (!folderPath) {
       return res.status(400).json({ error: 'path is required' });
@@ -449,11 +846,95 @@ app.post('/api/projects/add-folder', requireAuth, (req, res) => {
   }
 });
 
+// Terminal CLI Session Discovery & Import (agy / claude -> Web)
+app.get('/api/terminal-sessions', requireAuth, async (req, res) => {
+  try {
+    if (!req.user.isSuperAdmin && !req.user.canImportCliSessions) {
+      return res.status(403).json({ error: 'Импорт локальных CLI-сессий запрещён вашими правами' });
+    }
+    const projectId = req.query.projectId ? String(req.query.projectId) : null;
+    if (projectId && !canAccessProject(req.user, projectId)) {
+      return res.status(403).json({ error: 'Нет доступа к этому проекту' });
+    }
+    const engine = req.query.engine ? String(req.query.engine) : 'all';
+    const limit = Math.min(Math.max(parseInt(String(req.query.limit || '60'), 10) || 60, 1), 150);
+    const project = projectId ? getProjectById(projectId) : null;
+    const sessions = await listTerminalSessions({
+      projectPath: project?.path || null,
+      engine,
+      limit
+    });
+    res.json({ sessions });
+  } catch (err) {
+    console.error('Error listing terminal sessions:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/terminal-sessions/import', requireAuth, (req, res) => {
+  try {
+    if (!req.user.isSuperAdmin && !req.user.canImportCliSessions) {
+      return res.status(403).json({ error: 'Импорт локальных CLI-сессий запрещён вашими правами' });
+    }
+    const { projectId, sessionId, engine, title } = req.body || {};
+    if (!projectId || !sessionId) {
+      return res.status(400).json({ error: 'projectId и sessionId обязательны' });
+    }
+    if (!canAccessProject(req.user, projectId)) {
+      return res.status(403).json({ error: 'Нет доступа к этому проекту' });
+    }
+    const project = getProjectById(projectId);
+    if (!project) {
+      return res.status(404).json({ error: 'Проект не найден' });
+    }
+    const result = importTerminalSession({
+      projectId,
+      sessionId,
+      engine: engine || 'gemini',
+      title: title || null
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    console.error('Error importing terminal session:', err);
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/sessions/limits', requireAuth, (req, res) => {
+  res.json(getSessionLimits());
+});
+
 app.post('/api/prompt', async (req, res) => {
   try {
-    const { projectId, conversationId, prompt, engine, model, mode, effort } = req.body;
-    if (!projectId || !prompt) {
-      return res.status(400).json({ error: 'projectId and prompt are required' });
+    const {
+      projectId,
+      conversationId,
+      prompt,
+      secret,
+      engine,
+      model,
+      plannerModel,
+      executorModel,
+      mode,
+      effort,
+      forceCurrentProject
+    } = req.body;
+    const hasSecret = Boolean(secret && typeof secret.value === 'string' && secret.value.length > 0);
+    if (!projectId || (!prompt && !hasSecret)) {
+      return res.status(400).json({ error: 'projectId and prompt (or secret) are required' });
+    }
+
+    // Strict RBAC project access check
+    if (!canAccessProject(req.user, projectId)) {
+      return res.status(403).json({ error: 'У вас нет прав доступа к этому проекту или режиму' });
+    }
+
+    // Strict RBAC conversation ownership/access check
+    if (conversationId) {
+      const existingConv = dbRepo.getConversation(conversationId);
+      if (existingConv && !canAccessConversation(req.user, existingConv)) {
+        return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+      }
     }
 
     const project = getProjectById(projectId);
@@ -461,23 +942,96 @@ app.post('/api/prompt', async (req, res) => {
       return res.status(404).json({ error: 'Project not found' });
     }
 
-    // Check if session is already running
-    if (conversationId && getActiveSession(conversationId)) {
-      return res.status(409).json({ error: 'This conversation is already running a task' });
+    // Pre-execution Project Scope Guard (Level 1): stop and offer switching project if prompt targets another project
+    const accessibleProjects = projectId !== CHAT_PROJECT_ID
+      ? scanProjects().filter((p) => canAccessProject(req.user, p.id))
+      : [];
+
+    if (projectId !== CHAT_PROJECT_ID && !forceCurrentProject && prompt) {
+      const mismatchCheck = detectProjectMismatch({
+        prompt,
+        currentProject: project,
+        allProjects: accessibleProjects
+      });
+      if (mismatchCheck.mismatch) {
+        return res.status(409).json({
+          error: mismatchCheck.reason,
+          code: 'PROJECT_MISMATCH',
+          isProjectMismatch: true,
+          currentProject: mismatchCheck.currentProject,
+          suggestedProject: mismatchCheck.suggestedProject,
+          matchedSignals: mismatchCheck.matchedSignals,
+          confidence: mismatchCheck.confidence
+        });
+      }
+    }
+
+    // Strict RBAC engine & model policy validation
+    const context = projectId === CHAT_PROJECT_ID ? 'chat' : 'projects';
+    const allEngines = await engineRegistry.getAllAsync(false);
+    const modelCheck = validateModelAccess(req.user, allEngines, engine || 'gemini', model || 'auto', context);
+    if (!modelCheck.allowed) {
+      return res.status(403).json({ error: modelCheck.reason });
+    }
+
+    const subModelCheck = validateOrchestratorSubModels(
+      req.user,
+      allEngines,
+      modelCheck.effectiveEngine,
+      { plannerModel, executorModel },
+      context
+    );
+    if (!subModelCheck.allowed) {
+      return res.status(403).json({ error: subModelCheck.reason });
     }
 
     const clientIp = getClientIp(req);
+    const allowedProjectPaths = getAllowedProjectPathsForUser(req.user);
+
+    // If this conversation is already running (or starting) a task, enqueue the prompt on the server so it runs next!
+    if (conversationId && isConversationBusy(conversationId)) {
+      const queuedResult = enqueueTurn({
+        projectId,
+        projectName: project.name,
+        projectDescription: project.description || '',
+        projectPath: project.path,
+        allProjects: accessibleProjects,
+        forceCurrentProject: Boolean(forceCurrentProject),
+        conversationId,
+        prompt: prompt || '',
+        secret: hasSecret ? { label: secret.label || '', value: secret.value } : null,
+        engine: modelCheck.effectiveEngine,
+        model: modelCheck.effectiveModel,
+        plannerModel: subModelCheck.effectivePlannerModel,
+        executorModel: subModelCheck.effectiveExecutorModel,
+        mode: mode || 'auto',
+        effort: effort || 'high',
+        clientIp,
+        user: req.user,
+        allowedProjectPaths
+      });
+      return res.status(202).json({ success: true, ...queuedResult });
+    }
 
     const result = await startTurn({
       projectId,
+      projectName: project.name,
+      projectDescription: project.description || '',
       projectPath: project.path,
+      allProjects: accessibleProjects,
+      forceCurrentProject: Boolean(forceCurrentProject),
       conversationId: conversationId || null,
-      prompt,
-      engine: engine || 'gemini',
-      model: model || 'auto',
+      prompt: prompt || '',
+      secret: hasSecret ? { label: secret.label || '', value: secret.value } : null,
+      engine: modelCheck.effectiveEngine,
+      model: modelCheck.effectiveModel,
+      plannerModel: subModelCheck.effectivePlannerModel,
+      executorModel: subModelCheck.effectiveExecutorModel,
       mode: mode || 'auto',
       effort: effort || 'high',
-      clientIp
+      clientIp,
+      user: req.user,
+      allowedProjectPaths
     });
 
     res.json({ success: true, ...result });
@@ -489,13 +1043,97 @@ app.post('/api/prompt', async (req, res) => {
         category: err.category
       });
     }
+    if (err.isCapacityLimit) {
+      return res.status(429).json({
+        error: err.message,
+        isCapacityLimit: true,
+        activeSessionsCount: err.activeSessionsCount,
+        maxConcurrentSessions: err.maxConcurrentSessions
+      });
+    }
     console.error('Error starting turn:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// File Upload endpoint for AI Chat Mode (Drag-and-Drop, Paperclip, Clipboard Paste)
+app.post('/api/chats/upload', requireAuth, (req, res) => {
+  try {
+    const { files } = req.body || {};
+    if (!Array.isArray(files) || files.length === 0) {
+      return res.status(400).json({ error: 'Файлы не переданы' });
+    }
+
+    if (!fs.existsSync(CHAT_UPLOADS_DIR)) {
+      fs.mkdirSync(CHAT_UPLOADS_DIR, { recursive: true });
+    }
+
+    const uploaded = [];
+    for (const f of files) {
+      if (!f.name || !f.data) continue;
+      // Sanitize filename to prevent directory traversal
+      const safeName = path.basename(f.name).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const fileId = crypto.randomUUID().slice(0, 8);
+      const targetFilename = `${Date.now()}_${fileId}_${safeName}`;
+      const targetPath = path.join(CHAT_UPLOADS_DIR, targetFilename);
+
+      let buffer;
+      if (typeof f.data === 'string' && f.data.startsWith('data:')) {
+        const commaIdx = f.data.indexOf(',');
+        const base64Data = commaIdx >= 0 ? f.data.slice(commaIdx + 1) : f.data;
+        buffer = Buffer.from(base64Data, 'base64');
+      } else if (typeof f.data === 'string') {
+        buffer = Buffer.from(f.data, 'utf-8');
+      } else {
+        continue;
+      }
+
+      // Check max file size (25MB limit)
+      if (buffer.length > 25 * 1024 * 1024) {
+        return res.status(400).json({ error: `Файл ${f.name} превышает допустимый размер 25MB` });
+      }
+
+      fs.writeFileSync(targetPath, buffer);
+      dbRepo.recordChatUpload({
+        filename: targetFilename,
+        ownerUserId: req.user.id
+      });
+
+      const ext = path.extname(safeName).toLowerCase();
+      const isText = [
+        '.txt', '.md', '.json', '.js', '.ts', '.tsx', '.jsx', '.py', '.html', '.css',
+        '.yml', '.yaml', '.sh', '.bash', '.sql', '.log', '.csv', '.env', '.xml'
+      ].includes(ext) || (typeof f.type === 'string' && f.type.startsWith('text/'));
+
+      let preview = '';
+      if (isText && buffer.length < 100 * 1024) {
+        preview = buffer.toString('utf-8');
+      }
+
+      uploaded.push({
+        id: fileId,
+        name: f.name,
+        size: buffer.length,
+        type: f.type || 'application/octet-stream',
+        path: targetPath,
+        isText,
+        preview
+      });
+    }
+
+    res.json({ success: true, files: uploaded });
+  } catch (err) {
+    console.error('File upload error:', err);
     res.status(500).json({ error: err.message });
   }
 });
 
 app.post('/api/conversations/:id/stop', (req, res) => {
   try {
+    const conv = dbRepo.getConversation(req.params.id);
+    if (conv && !canAccessConversation(req.user, conv)) {
+      return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+    }
     const stopped = stopSession(req.params.id);
     res.json({ success: stopped });
   } catch (err) {
@@ -510,8 +1148,9 @@ let usageCacheTime = 0;
 const USAGE_CACHE_TTL_MS = 60 * 1000; // 60s cache
 
 async function fetchUsageFromCLI() {
+  const geminiBin = engineRegistry.get('gemini')?.binPath || path.join(os.homedir(), '.local', 'bin', 'agy');
   const { stdout } = await execFileAsync(
-    '/home/alex/.local/bin/agy',
+    geminiBin,
     ['-p', '/usage', '--output-format', 'json'],
     { timeout: 15000, env: { ...process.env, TERM: 'dumb' } }
   );
@@ -608,7 +1247,7 @@ setTimeout(() => {
   getUsageData().then(() => console.log('[Usage] Pre-warmed usage quotas cache')).catch((e) => console.warn('[Usage] Pre-warm failed:', e.message));
 }, 2500);
 
-app.get('/api/system/usage', async (req, res) => {
+app.get('/api/system/usage', requireAuth, requireSuperAdmin, async (req, res) => {
   const force = req.query.force === 'true';
   try {
     const data = await getUsageData(force);
@@ -634,7 +1273,7 @@ app.get('/api/system/version', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/system/update', requireAuth, async (req, res) => {
+app.post('/api/system/update', requireAuth, requireSuperAdmin, async (req, res) => {
   try {
     const { branch = 'master', force = false } = req.body || {};
     const result = await versionManager.performUpdate({ branch, force });
@@ -645,13 +1284,16 @@ app.post('/api/system/update', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/system/update-status', requireAuth, (req, res) => {
+app.get('/api/system/update-status', requireAuth, requireSuperAdmin, (req, res) => {
   res.json(versionManager.getUpdateStatus());
 });
 
 // Web Dev Server Detection
 app.get('/api/system/dev-ports', requireAuth, async (req, res) => {
   try {
+    if (!req.user.isSuperAdmin && !req.user.canUsePreviewProxy) {
+      return res.status(403).json({ error: 'Доступ к портам превью запрещён', ports: [] });
+    }
     const ports = await getListeningDevPorts();
     res.json({ success: true, ports });
   } catch (err) {
@@ -662,6 +1304,9 @@ app.get('/api/system/dev-ports', requireAuth, async (req, res) => {
 // System Metrics for Terminal Remote Monitoring (MobaXterm style)
 app.get('/api/system/metrics', requireAuth, (req, res) => {
   try {
+    if (!req.user.isSuperAdmin && !req.user.canViewServerMetrics) {
+      return res.status(403).json({ error: 'Доступ к метрикам сервера запрещён' });
+    }
     const force = req.query.force === 'true';
     const metrics = getSystemMetrics(force);
     res.json({ success: true, metrics });
@@ -672,7 +1317,12 @@ app.get('/api/system/metrics', requireAuth, (req, res) => {
 });
 
 // Dev Preview Transparent Reverse Proxy
-app.use('/api/preview-proxy/:port', requireAuth, handlePreviewProxy);
+app.use('/api/preview-proxy/:port', requireAuth, (req, res, next) => {
+  if (!req.user.isSuperAdmin && !req.user.canUsePreviewProxy) {
+    return res.status(403).send('Доступ к Web Preview запрещён вашими правами');
+  }
+  next();
+}, handlePreviewProxy);
 
 // WebSocket Connection handling with Authentication
 wss.on('connection', (ws, req) => {
@@ -707,10 +1357,16 @@ wss.on('connection', (ws, req) => {
       const msg = JSON.parse(data.toString());
 
       if (msg.type === 'subscribe') {
+        const conv = dbRepo.getConversation(msg.conversationId);
+        if (conv && !canAccessConversation(ws.user, conv)) {
+          ws.send(JSON.stringify({ type: 'error', error: 'Нет доступа к этому диалогу' }));
+          return;
+        }
         ws.subscribedConversationId = msg.conversationId;
 
         // If there's an active session, sync state immediately to this client
         const active = getActiveSession(msg.conversationId);
+        const queuedTurns = getQueuedTurns(msg.conversationId);
         if (active) {
           ws.send(
             JSON.stringify({
@@ -719,7 +1375,8 @@ wss.on('connection', (ws, req) => {
               isRunning: true,
               assistantMessageId: active.assistantMessageId,
               currentContent: active.accumulatedText,
-              currentSteps: Array.from(active.stepMap.values())
+              currentSteps: Array.from(active.stepMap.values()),
+              queue: queuedTurns
             })
           );
         } else {
@@ -727,7 +1384,8 @@ wss.on('connection', (ws, req) => {
             JSON.stringify({
               type: 'sync_state',
               conversationId: msg.conversationId,
-              isRunning: false
+              isRunning: false,
+              queue: queuedTurns
             })
           );
         }
@@ -737,10 +1395,26 @@ wss.on('connection', (ws, req) => {
         ws.subscribedConversationId = null;
       }
 
-      // Terminal PTY Handlers
+      // Terminal PTY Handlers (strictly gated by canUseTerminal + allowed CWD!)
       if (msg.type === 'terminal_init') {
+        if (!ws.user.isSuperAdmin && !ws.user.canUseTerminal) {
+          ws.send(JSON.stringify({ type: 'terminal_output', terminalId: msg.terminalId, data: '\r\n\x1b[31m⛔ Доступ к серверному терминалу запрещён вашими правами.\x1b[0m\r\n' }));
+          ws.send(JSON.stringify({ type: 'terminal_exit', terminalId: msg.terminalId, code: 1 }));
+          return;
+        }
+
         const { terminalId, cwd, cols, rows } = msg;
-        const effectiveCwd = cwd || '/home/alex';
+        let effectiveCwd = cwd || os.homedir();
+        if (!ws.user.isSuperAdmin) {
+          const allowedRoots = getAllowedProjectPathsForUser(ws.user);
+          if (!cwd || !isPathAllowedForUser(ws.user, cwd, allowedRoots)) {
+            effectiveCwd = allowedRoots[0] || '';
+          }
+          if (!effectiveCwd) {
+            ws.send(JSON.stringify({ type: 'terminal_exit', terminalId, code: 1 }));
+            return;
+          }
+        }
         ws.activeTerminalId = terminalId;
 
         terminalManager.createTerminal({
@@ -762,14 +1436,19 @@ wss.on('connection', (ws, req) => {
       }
 
       if (msg.type === 'terminal_input') {
+        if (!ws.user.isSuperAdmin && !ws.user.canUseTerminal) return;
+        if (ws.activeTerminalId !== msg.terminalId) return;
         terminalManager.write(msg.terminalId, msg.data);
       }
 
       if (msg.type === 'terminal_resize') {
+        if (!ws.user.isSuperAdmin && !ws.user.canUseTerminal) return;
+        if (ws.activeTerminalId !== msg.terminalId) return;
         terminalManager.resize(msg.terminalId, msg.cols, msg.rows);
       }
 
       if (msg.type === 'terminal_close') {
+        if (ws.activeTerminalId !== msg.terminalId && !ws.user.isSuperAdmin) return;
         terminalManager.closeTerminal(msg.terminalId);
         if (ws.activeTerminalId === msg.terminalId) {
           ws.activeTerminalId = null;
@@ -802,3 +1481,12 @@ const PORT = process.env.PORT || 3050;
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[Gemini Project Management] Server listening on http://0.0.0.0:${PORT}`);
 });
+
+function gracefulShutdown() {
+  telegramBot.stopPolling();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref?.();
+}
+
+process.on('SIGTERM', gracefulShutdown);
+process.on('SIGINT', gracefulShutdown);

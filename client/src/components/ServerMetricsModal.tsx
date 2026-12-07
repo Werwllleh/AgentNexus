@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   RotateCw,
@@ -42,10 +43,10 @@ export const ServerMetricsModal: React.FC<ServerMetricsModalProps> = ({
     return 'bg-emerald-500';
   };
 
-  return (
+  return createPortal(
     <div
       data-testid="metrics-details-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150"
       onClick={onClose}
     >
       <div
@@ -262,6 +263,7 @@ export const ServerMetricsModal: React.FC<ServerMetricsModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

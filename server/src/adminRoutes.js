@@ -1,0 +1,556 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import { dbRepo } from './db.js';
+import {
+  ROLE_PRESETS,
+  getRolePresetsList,
+  hydrateUser,
+  normalizeTelegramUsername,
+  requireSuperAdmin,
+  serializeUserForClient,
+  getDefaultChatHydrogenModels
+} from './rbac.js';
+import {
+  listActiveSessions,
+  revokeSessionByPrefix,
+  revokeUserSessions,
+  revokeOtherUserSessions
+} from './auth.js';
+import {
+  getAllActiveSessionsSummary,
+  stopSession
+} from './sessionManager.js';
+import { scanProjects } from './projectManager.js';
+import { engineRegistry } from './engines/engineRegistry.js';
+import { telegramBot } from './telegramBot.js';
+import { logSecurityIncident } from './guardrails.js';
+
+const INVITE_TTL_MS = 72 * 60 * 60 * 1000; // 72 hours
+
+function parseOptionalLimit(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const num = Number.parseInt(String(val), 10);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return num;
+}
+
+function parseOptionalExpiresAt(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const num = Number(val);
+  if (Number.isFinite(num) && num > Date.now() - 86400_000) return Math.round(num);
+  const parsed = Date.parse(String(val));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function serializeUserForAdmin(row, sessionCountMap) {
+  const user = hydrateUser(row);
+  if (!user) return null;
+  const usage = dbRepo.getUserUsageCounts(user.id);
+  const inviteLink = user.inviteToken ? telegramBot.buildInviteLink(user.inviteToken) : null;
+  return {
+    ...serializeUserForClient(user),
+    inviteLink,
+    inviteExpiresAt: user.inviteExpiresAt,
+    activeSessionsCount: sessionCountMap.get(user.id) || 0,
+    usage
+  };
+}
+
+export function createProfileRouter() {
+  const router = express.Router();
+
+  // Current user's full profile, quota usage, and own active sessions
+  router.get('/', async (req, res) => {
+    try {
+      const user = req.user;
+      const usage = dbRepo.getUserUsageCounts(user.id);
+      const sessions = listActiveSessions({ userId: user.id, currentToken: user.token });
+      const allProjects = scanProjects();
+      const allowedProjectList = user.isSuperAdmin
+        ? allProjects.map((p) => ({ id: p.id, name: p.name }))
+        : user.accessScope === 'all_projects'
+        ? allProjects.map((p) => ({ id: p.id, name: p.name }))
+        : user.accessScope === 'selected_projects'
+        ? allProjects.filter((p) => user.allowedProjects.includes(p.id)).map((p) => ({ id: p.id, name: p.name }))
+        : [];
+
+      res.json({
+        user: serializeUserForClient(user),
+        usage,
+        sessions,
+        allowedProjectsDetail: allowedProjectList,
+        botInfo: telegramBot.getBotInfo()
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Update own notification preferences
+  router.patch('/preferences', (req, res) => {
+    try {
+      const { telegramNotifications, displayName } = req.body || {};
+      const patch = {};
+      if (typeof telegramNotifications === 'boolean') {
+        patch.telegram_notifications = telegramNotifications;
+      }
+      if (typeof displayName === 'string' && displayName.trim().length >= 2) {
+        patch.display_name = displayName.trim().slice(0, 60);
+      }
+      const updated = dbRepo.updateUser(req.user.id, patch);
+      res.json({ success: true, user: serializeUserForClient(hydrateUser(updated)) });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Revoke one of own sessions
+  router.delete('/sessions/:sessionId', (req, res) => {
+    try {
+      const ok = revokeSessionByPrefix(req.params.sessionId, req.user.id);
+      if (!ok) return res.status(404).json({ error: 'Сессия не найдена' });
+      res.json({ success: true });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Revoke all other own sessions (keep current device)
+  router.post('/sessions/revoke-others', (req, res) => {
+    try {
+      const revokedCount = revokeOtherUserSessions(req.user.id, req.user.token);
+      res.json({ success: true, revokedCount });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Generate Telegram self-bind link for SuperAdmin
+  router.post('/telegram/bind-link', requireSuperAdmin, (req, res) => {
+    try {
+      const botInfo = telegramBot.getBotInfo();
+      if (!botInfo.configured || !botInfo.username) {
+        return res.status(503).json({ error: 'Telegram-бот не настроен или не подключён' });
+      }
+      const token = crypto.randomBytes(16).toString('hex');
+      const expiresAt = Date.now() + 15 * 60 * 1000;
+      dbRepo.setAdminSetting('superadmin_bind_token', { token, expiresAt });
+      const bindLink = telegramBot.buildAdminBindLink(token);
+      res.json({ success: true, bindLink, botUsername: botInfo.username, expiresAt });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  return router;
+}
+
+export function createAdminRouter() {
+  const router = express.Router();
+  router.use(requireSuperAdmin);
+
+  // Dashboard Overview
+  router.get('/overview', async (req, res) => {
+    try {
+      const users = dbRepo.getAllUsers().map((r) => hydrateUser(r));
+      const webSessions = listActiveSessions({ currentToken: req.user.token });
+      const runningAgents = getAllActiveSessionsSummary();
+      const now = Date.now();
+      const incidents24h = dbRepo.getSecurityIncidentCountSince(now - 24 * 60 * 60 * 1000);
+      const stats24h = dbRepo.getUsageStats(now - 24 * 60 * 60 * 1000);
+
+      res.json({
+        usersTotal: users.length,
+        usersActive: users.filter((u) => u.status === 'active').length,
+        usersInvited: users.filter((u) => u.status === 'invited').length,
+        usersBlocked: users.filter((u) => u.status === 'blocked' || u.status === 'expired').length,
+        webSessionsCount: webSessions.length,
+        runningAgentsCount: runningAgents.length,
+        incidents24h,
+        requests24h: stats24h.total,
+        botInfo: telegramBot.getBotInfo()
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Catalog: Role Presets + All Projects + All Models (for Admin UI pickers, zero hardcode)
+  router.get('/catalog', async (req, res) => {
+    try {
+      const engines = await engineRegistry.getAllAsync(false);
+      const projects = scanProjects().map((p) => ({
+        id: p.id,
+        name: p.name,
+        path: p.path,
+        category: p.category,
+        gitBranch: p.gitBranch
+      }));
+      res.json({
+        presets: getRolePresetsList(),
+        projects,
+        engines,
+        defaultChatHydrogenModels: getDefaultChatHydrogenModels(engines),
+        botInfo: telegramBot.getBotInfo(),
+        settings: {
+          publicUrl: dbRepo.getAdminSetting('public_url', process.env.APP_PUBLIC_URL || ''),
+          defaultDailyLimit: dbRepo.getAdminSetting('default_daily_limit', 50),
+          defaultWeeklyLimit: dbRepo.getAdminSetting('default_weekly_limit', 250)
+        }
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // List all users
+  router.get('/users', (req, res) => {
+    try {
+      const sessions = listActiveSessions();
+      const sessionCountMap = new Map();
+      for (const s of sessions) {
+        sessionCountMap.set(s.userId, (sessionCountMap.get(s.userId) || 0) + 1);
+      }
+      const rows = dbRepo.getAllUsers();
+      const users = rows.map((r) => serializeUserForAdmin(r, sessionCountMap));
+      res.json({ users });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Invite a new user by Telegram @username
+  router.post('/users/invite', (req, res) => {
+    try {
+      const body = req.body || {};
+      const tgUsername = normalizeTelegramUsername(body.telegramUsername);
+      if (!tgUsername || !/^[a-z0-9_]{3,32}$/.test(tgUsername)) {
+        return res.status(400).json({ error: 'Укажите корректный Telegram @username (латиница, цифры, _)' });
+      }
+
+      const existing = dbRepo.getUserByTelegramUsername(tgUsername);
+      if (existing) {
+        return res.status(409).json({ error: `Пользователь @${tgUsername} уже существует в системе` });
+      }
+
+      const presetKey = body.rolePreset && ROLE_PRESETS[body.rolePreset] ? body.rolePreset : 'guest_chat';
+      const preset = ROLE_PRESETS[presetKey];
+
+      const id = crypto.randomUUID();
+      const inviteToken = crypto.randomBytes(18).toString('base64url');
+      const inviteExpiresAt = Date.now() + INVITE_TTL_MS;
+
+      const accessScope = ['chat_only', 'selected_projects', 'all_projects'].includes(body.accessScope)
+        ? body.accessScope
+        : preset.access_scope;
+
+      const projectRole = ['viewer', 'developer'].includes(body.projectRole)
+        ? body.projectRole
+        : preset.project_role;
+
+      const allowedProjects = Array.isArray(body.allowedProjects)
+        ? body.allowedProjects.map(String)
+        : preset.allowed_projects;
+
+      const modelPolicy = body.modelPolicy && typeof body.modelPolicy === 'object'
+        ? {
+            chatMode: body.modelPolicy.chatMode || 'hydrogen_default',
+            chatModels: Array.isArray(body.modelPolicy.chatModels) ? body.modelPolicy.chatModels : [],
+            projectMode: body.modelPolicy.projectMode || 'all',
+            projectModels: Array.isArray(body.modelPolicy.projectModels) ? body.modelPolicy.projectModels : [],
+            allowedEngines: Array.isArray(body.modelPolicy.allowedEngines) && body.modelPolicy.allowedEngines.length > 0
+              ? body.modelPolicy.allowedEngines
+              : preset.model_policy.allowedEngines
+          }
+        : preset.model_policy;
+
+      const createdRow = dbRepo.createUser({
+        id,
+        role: 'member',
+        display_name: (body.displayName || '').trim() || `@${tgUsername}`,
+        telegram_username: tgUsername,
+        status: 'invited',
+        invite_token: inviteToken,
+        invite_expires_at: inviteExpiresAt,
+        access_scope: accessScope,
+        allowed_projects: allowedProjects,
+        project_role: projectRole,
+        can_use_chat: body.canUseChat !== undefined ? Boolean(body.canUseChat) : preset.can_use_chat,
+        can_use_terminal: body.canUseTerminal !== undefined ? Boolean(body.canUseTerminal) : preset.can_use_terminal,
+        can_use_git_write: body.canUseGitWrite !== undefined ? Boolean(body.canUseGitWrite) : preset.can_use_git_write,
+        can_manage_projects: body.canManageProjects !== undefined ? Boolean(body.canManageProjects) : preset.can_manage_projects,
+        can_view_server_metrics: body.canViewServerMetrics !== undefined ? Boolean(body.canViewServerMetrics) : preset.can_view_server_metrics,
+        can_import_cli_sessions: body.canImportCliSessions !== undefined ? Boolean(body.canImportCliSessions) : preset.can_import_cli_sessions,
+        can_use_preview_proxy: body.canUsePreviewProxy !== undefined ? Boolean(body.canUsePreviewProxy) : preset.can_use_preview_proxy,
+        model_policy: modelPolicy,
+        daily_request_limit: body.dailyRequestLimit !== undefined ? parseOptionalLimit(body.dailyRequestLimit) : preset.daily_request_limit,
+        weekly_request_limit: body.weeklyRequestLimit !== undefined ? parseOptionalLimit(body.weeklyRequestLimit) : preset.weekly_request_limit,
+        max_concurrent_sessions: Math.min(Math.max(Number.parseInt(String(body.maxConcurrentSessions ?? preset.max_concurrent_sessions), 10) || 1, 1), 10),
+        expires_at: parseOptionalExpiresAt(body.expiresAt),
+        telegram_notifications: body.telegramNotifications !== false,
+        role_preset: presetKey
+      });
+
+      logSecurityIncident({
+        ip: req.ip || 'admin',
+        userId: req.user.id,
+        prompt: `Invited @${tgUsername} (scope=${accessScope}, preset=${presetKey})`,
+        category: 'admin_user_invite',
+        reason: `Приглашён пользователь @${tgUsername}`
+      });
+
+      const inviteLink = telegramBot.buildInviteLink(inviteToken);
+      const userObj = serializeUserForAdmin(createdRow, new Map());
+
+      res.json({
+        success: true,
+        user: userObj,
+        inviteLink,
+        botUsername: telegramBot.getBotInfo().username
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Update user permissions, quotas, status, expiration
+  router.patch('/users/:id', (req, res) => {
+    try {
+      const targetId = req.params.id;
+      const existing = dbRepo.getUserById(targetId);
+      if (!existing) return res.status(404).json({ error: 'Пользователь не найден' });
+      if (existing.role === 'superadmin') {
+        // SuperAdmin can only update display_name or telegram_notifications here
+        const patch = {};
+        if (typeof req.body?.displayName === 'string' && req.body.displayName.trim()) {
+          patch.display_name = req.body.displayName.trim().slice(0, 60);
+        }
+        if (typeof req.body?.telegramNotifications === 'boolean') {
+          patch.telegram_notifications = req.body.telegramNotifications;
+        }
+        const updated = dbRepo.updateUser(targetId, patch);
+        return res.json({ success: true, user: serializeUserForAdmin(updated, new Map()) });
+      }
+
+      const b = req.body || {};
+      const patch = {};
+      if (typeof b.displayName === 'string' && b.displayName.trim()) {
+        patch.display_name = b.displayName.trim().slice(0, 60);
+      }
+      if (b.telegramUsername !== undefined) {
+        const clean = normalizeTelegramUsername(b.telegramUsername);
+        if (!clean || !/^[a-z0-9_]{3,32}$/.test(clean)) {
+          return res.status(400).json({ error: 'Некорректный Telegram @username' });
+        }
+        const clash = dbRepo.getUserByTelegramUsername(clean);
+        if (clash && clash.id !== targetId) {
+          return res.status(409).json({ error: `Username @${clean} уже занят` });
+        }
+        patch.telegram_username = clean;
+      }
+      if (['invited', 'active', 'blocked', 'expired'].includes(b.status)) {
+        patch.status = b.status;
+        if (b.status === 'blocked' || b.status === 'expired') {
+          revokeUserSessions(targetId);
+        }
+      }
+      if (['chat_only', 'selected_projects', 'all_projects'].includes(b.accessScope)) {
+        patch.access_scope = b.accessScope;
+      }
+      if (Array.isArray(b.allowedProjects)) {
+        patch.allowed_projects = b.allowedProjects.map(String);
+      }
+      if (['viewer', 'developer'].includes(b.projectRole)) {
+        patch.project_role = b.projectRole;
+      }
+      if (b.canUseChat !== undefined) patch.can_use_chat = Boolean(b.canUseChat);
+      if (b.canUseTerminal !== undefined) patch.can_use_terminal = Boolean(b.canUseTerminal);
+      if (b.canUseGitWrite !== undefined) patch.can_use_git_write = Boolean(b.canUseGitWrite);
+      if (b.canManageProjects !== undefined) patch.can_manage_projects = Boolean(b.canManageProjects);
+      if (b.canViewServerMetrics !== undefined) patch.can_view_server_metrics = Boolean(b.canViewServerMetrics);
+      if (b.canImportCliSessions !== undefined) patch.can_import_cli_sessions = Boolean(b.canImportCliSessions);
+      if (b.canUsePreviewProxy !== undefined) patch.can_use_preview_proxy = Boolean(b.canUsePreviewProxy);
+      if (b.modelPolicy && typeof b.modelPolicy === 'object') {
+        patch.model_policy = b.modelPolicy;
+      }
+      if (b.dailyRequestLimit !== undefined) {
+        patch.daily_request_limit = parseOptionalLimit(b.dailyRequestLimit);
+      }
+      if (b.weeklyRequestLimit !== undefined) {
+        patch.weekly_request_limit = parseOptionalLimit(b.weeklyRequestLimit);
+      }
+      if (b.maxConcurrentSessions !== undefined) {
+        patch.max_concurrent_sessions = Math.min(Math.max(Number.parseInt(String(b.maxConcurrentSessions), 10) || 1, 1), 10);
+      }
+      if (b.expiresAt !== undefined) {
+        patch.expires_at = parseOptionalExpiresAt(b.expiresAt);
+        // If extending expiration on an expired user, restore active status if TG bound
+        if (existing.status === 'expired' && (!patch.expires_at || patch.expires_at > Date.now())) {
+          patch.status = existing.telegram_chat_id ? 'active' : 'invited';
+        }
+      }
+      if (typeof b.telegramNotifications === 'boolean') {
+        patch.telegram_notifications = b.telegramNotifications;
+      }
+      if (typeof b.rolePreset === 'string') {
+        patch.role_preset = b.rolePreset;
+      }
+
+      const updated = dbRepo.updateUser(targetId, patch);
+      logSecurityIncident({
+        ip: req.ip || 'admin',
+        userId: req.user.id,
+        prompt: `Updated user @${updated.telegram_username || targetId}`,
+        category: 'admin_user_update',
+        reason: `Изменены права/статус пользователя @${updated.telegram_username || targetId}`
+      });
+
+      const sessions = listActiveSessions({ userId: targetId });
+      const countMap = new Map([[targetId, sessions.length]]);
+      res.json({ success: true, user: serializeUserForAdmin(updated, countMap) });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Regenerate invite link
+  router.post('/users/:id/reinvite', (req, res) => {
+    try {
+      const existing = dbRepo.getUserById(req.params.id);
+      if (!existing || existing.role === 'superadmin') {
+        return res.status(404).json({ error: 'Пользователь не найден' });
+      }
+      const inviteToken = crypto.randomBytes(18).toString('base64url');
+      const inviteExpiresAt = Date.now() + INVITE_TTL_MS;
+      const updated = dbRepo.updateUser(existing.id, {
+        invite_token: inviteToken,
+        invite_expires_at: inviteExpiresAt,
+        status: existing.telegram_chat_id ? existing.status : 'invited'
+      });
+      res.json({
+        success: true,
+        inviteLink: telegramBot.buildInviteLink(inviteToken),
+        user: serializeUserForAdmin(updated, new Map())
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Revoke all web sessions of a user
+  router.post('/users/:id/revoke-sessions', (req, res) => {
+    try {
+      const count = revokeUserSessions(req.params.id);
+      res.json({ success: true, revokedCount: count });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Delete user
+  router.delete('/users/:id', (req, res) => {
+    try {
+      const existing = dbRepo.getUserById(req.params.id);
+      if (!existing) return res.status(404).json({ error: 'Пользователь не найден' });
+      if (existing.role === 'superadmin') {
+        return res.status(400).json({ error: 'Нельзя удалить учётную запись суперадминистратора' });
+      }
+      const ok = dbRepo.deleteUser(existing.id);
+      logSecurityIncident({
+        ip: req.ip || 'admin',
+        userId: req.user.id,
+        prompt: `Deleted user @${existing.telegram_username || existing.id}`,
+        category: 'admin_user_delete',
+        reason: `Удалён пользователь @${existing.telegram_username || existing.id}`
+      });
+      res.json({ success: ok });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Active web sessions + running AI sessions
+  router.get('/sessions', (req, res) => {
+    try {
+      res.json({
+        webSessions: listActiveSessions({ currentToken: req.user.token }),
+        runningAgents: getAllActiveSessionsSummary()
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Revoke specific web session
+  router.delete('/sessions/:sessionId', (req, res) => {
+    try {
+      const ok = revokeSessionByPrefix(req.params.sessionId);
+      if (!ok) return res.status(404).json({ error: 'Сессия не найдена' });
+      res.json({ success: true });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Force-stop any running AI agent session
+  router.post('/agent-sessions/:conversationId/stop', (req, res) => {
+    try {
+      const stopped = stopSession(req.params.conversationId);
+      res.json({ success: stopped });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Security & Audit Logs
+  router.get('/audit', (req, res) => {
+    try {
+      const limit = Number.parseInt(String(req.query.limit || '100'), 10) || 100;
+      const userId = req.query.userId ? String(req.query.userId) : null;
+      const category = req.query.category ? String(req.query.category) : null;
+      const logs = dbRepo.getSecurityAuditLogs({ limit, userId, category });
+      res.json({ logs });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Usage Statistics (24h / 7d / 30d)
+  router.get('/stats', (req, res) => {
+    try {
+      const range = String(req.query.range || '7d');
+      const now = Date.now();
+      const msMap = {
+        '24h': 24 * 60 * 60 * 1000,
+        '7d': 7 * 24 * 60 * 60 * 1000,
+        '30d': 30 * 24 * 60 * 60 * 1000
+      };
+      const windowMs = msMap[range] || msMap['7d'];
+      const stats = dbRepo.getUsageStats(now - windowMs);
+      res.json({ range, ...stats });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Global Admin Settings
+  router.patch('/settings', (req, res) => {
+    try {
+      const { publicUrl, defaultDailyLimit, defaultWeeklyLimit } = req.body || {};
+      if (publicUrl !== undefined) {
+        dbRepo.setAdminSetting('public_url', String(publicUrl || '').trim());
+      }
+      if (defaultDailyLimit !== undefined) {
+        dbRepo.setAdminSetting('default_daily_limit', parseOptionalLimit(defaultDailyLimit));
+      }
+      if (defaultWeeklyLimit !== undefined) {
+        dbRepo.setAdminSetting('default_weekly_limit', parseOptionalLimit(defaultWeeklyLimit));
+      }
+      res.json({ success: true, settings: dbRepo.getAllAdminSettings() });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  return router;
+}

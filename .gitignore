@@ -15,6 +15,7 @@ server/data/*.db-wal
 server/data/*.db-shm
 server/data/auth.json
 server/data/backups/
+server/data/chats/
 tests/screenshots/
 __pycache__/
 *.pyc

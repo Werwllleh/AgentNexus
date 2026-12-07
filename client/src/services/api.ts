@@ -10,7 +10,22 @@ import {
   VersionInfo,
   UpdateResult,
   DevPortInfo,
-  SystemMetrics
+  SystemMetrics,
+  UploadedChatFile,
+  SecretPayload,
+  TerminalSessionItem,
+  AuthUser,
+  BotInfo,
+  UserUsageCounts,
+  AdminOverview,
+  AdminCatalog,
+  AdminUser,
+  ActiveWebSession,
+  RunningAgentSession,
+  AuditLogEntry,
+  UsageStatsResponse,
+  UserProfileData,
+  QueuedTurn
 } from '../types.ts';
 
 const BASE_URL = '';
@@ -30,6 +45,45 @@ export function getAuthToken(): string | null {
   return authToken || localStorage.getItem('pm_token');
 }
 
+function isTransientNetworkError(err: any): boolean {
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    err instanceof TypeError ||
+    msg.includes('load failed') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('the internet connection appears to be offline')
+  );
+}
+
+/**
+ * Resilient fetch wrapper that automatically recovers from stale pooled sockets
+ * on iOS Safari / Cloudflare HTTP/3 (e.g. returning to Safari after switching to Telegram for OTP).
+ */
+async function resilientFetch(url: string, options: RequestInit = {}, maxRetries = 2): Promise<Response> {
+  let lastErr: any = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fetch(url, {
+        cache: 'no-store',
+        ...options
+      });
+    } catch (err: any) {
+      lastErr = err;
+      if (attempt < maxRetries && isTransientNetworkError(err)) {
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+        continue;
+      }
+      if (isTransientNetworkError(err)) {
+        throw new Error('Сбой соединения с сервером. Нажмите кнопку ещё раз.');
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 async function request(url: string, options: RequestInit = {}): Promise<any> {
   const headers = new Headers(options.headers || {});
   const token = getAuthToken();
@@ -37,11 +91,11 @@ async function request(url: string, options: RequestInit = {}): Promise<any> {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(`${BASE_URL}${url}`, {
+  const res = await resilientFetch(`${BASE_URL}${url}`, {
     ...options,
     headers,
     credentials: 'include',
-  });
+  }, options.method && options.method !== 'GET' ? 1 : 2);
 
   if (res.status === 401) {
     setAuthToken(null);
@@ -52,8 +106,15 @@ async function request(url: string, options: RequestInit = {}): Promise<any> {
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
     const err: any = new Error(errorData.error || `HTTP error ${res.status}`);
+    err.status = res.status;
+    err.code = errorData.code;
     err.isSecurityBlock = errorData.isSecurityBlock;
     err.category = errorData.category;
+    err.isProjectMismatch = errorData.isProjectMismatch;
+    err.currentProject = errorData.currentProject;
+    err.suggestedProject = errorData.suggestedProject;
+    err.matchedSignals = errorData.matchedSignals;
+    err.confidence = errorData.confidence;
     throw err;
   }
 
@@ -62,7 +123,7 @@ async function request(url: string, options: RequestInit = {}): Promise<any> {
 
 // Auth API
 export async function login(loginInput: string, passwordInput: string): Promise<{ success: boolean; token: string }> {
-  const res = await fetch(`${BASE_URL}/api/auth/login`, {
+  const res = await resilientFetch(`${BASE_URL}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ login: loginInput, password: passwordInput }),
@@ -80,17 +141,77 @@ export async function login(loginInput: string, passwordInput: string): Promise<
   return data;
 }
 
-export async function checkAuth(): Promise<{ authenticated: boolean }> {
+export async function fetchTelegramBotInfo(): Promise<BotInfo> {
+  try {
+    const res = await resilientFetch(`${BASE_URL}/api/auth/telegram/bot-info`, { credentials: 'include' }, 1);
+    if (!res.ok) return { configured: false, username: null, firstName: null };
+    return res.json();
+  } catch {
+    return { configured: false, username: null, firstName: null };
+  }
+}
+
+export async function requestTelegramCode(username: string): Promise<{
+  success: boolean;
+  expiresInSec?: number;
+  cooldownSec?: number;
+  botUsername?: string | null;
+  message?: string;
+}> {
+  const res = await resilientFetch(`${BASE_URL}/api/auth/telegram/request-code`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username }),
+    credentials: 'include'
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err: any = new Error(data.error || 'Не удалось отправить код');
+    err.needsBotStart = data.needsBotStart;
+    err.botUsername = data.botUsername;
+    err.retryAfterSec = data.retryAfterSec;
+    throw err;
+  }
+  return data;
+}
+
+export async function verifyTelegramCode(username: string, code: string): Promise<{
+  success: boolean;
+  token: string;
+  user: AuthUser;
+}> {
+  const res = await resilientFetch(`${BASE_URL}/api/auth/telegram/verify-code`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, code }),
+    credentials: 'include'
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Неверный код');
+  }
+  if (data.token) {
+    setAuthToken(data.token);
+  }
+  return data;
+}
+
+export async function checkAuth(): Promise<{
+  authenticated: boolean;
+  user?: AuthUser;
+  usage?: UserUsageCounts;
+  botInfo?: BotInfo;
+}> {
   try {
     const token = getAuthToken();
     const headers: HeadersInit = {};
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
-    const res = await fetch(`${BASE_URL}/api/auth/me`, {
+    const res = await resilientFetch(`${BASE_URL}/api/auth/me`, {
       headers,
       credentials: 'include',
-    });
+    }, 1);
     if (!res.ok) return { authenticated: false };
     return res.json();
   } catch {
@@ -118,6 +239,14 @@ export async function refreshSession(): Promise<boolean> {
 // Protected App API
 export async function fetchProjects(): Promise<Project[]> {
   return request('/api/projects');
+}
+
+export async function fetchProject(id: string): Promise<Project> {
+  return request(`/api/projects/${id}`);
+}
+
+export async function fetchAllConversations(limit = 150): Promise<Conversation[]> {
+  return request(`/api/conversations?limit=${limit}`);
 }
 
 export async function fetchConversations(projectId: string): Promise<Conversation[]> {
@@ -176,23 +305,77 @@ export async function sendPrompt({
   projectId,
   conversationId,
   prompt,
+  secret,
   engine,
   model,
+  plannerModel,
+  executorModel,
   mode,
   effort,
+  forceCurrentProject,
 }: {
   projectId: string;
   conversationId?: string | null;
   prompt: string;
+  secret?: SecretPayload | null;
   engine?: string;
   model?: string;
+  plannerModel?: string | null;
+  executorModel?: string | null;
   mode?: string;
   effort?: string;
+  forceCurrentProject?: boolean;
 }): Promise<any> {
   return request('/api/prompt', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ projectId, conversationId, prompt, engine, model, mode, effort }),
+    body: JSON.stringify({
+      projectId,
+      conversationId,
+      prompt,
+      ...(secret && secret.value ? { secret } : {}),
+      engine,
+      model,
+      ...(plannerModel && plannerModel !== 'auto' ? { plannerModel } : {}),
+      ...(executorModel && executorModel !== 'auto' ? { executorModel } : {}),
+      mode,
+      effort,
+      ...(forceCurrentProject ? { forceCurrentProject: true } : {})
+    }),
+  });
+}
+
+export async function fetchTerminalSessions(
+  projectId?: string | null,
+  engine: 'all' | 'gemini' | 'claude' = 'all'
+): Promise<{ sessions: TerminalSessionItem[] }> {
+  const params = new URLSearchParams();
+  if (projectId) params.set('projectId', projectId);
+  if (engine && engine !== 'all') params.set('engine', engine);
+  const qs = params.toString();
+  return request(`/api/terminal-sessions${qs ? `?${qs}` : ''}`);
+}
+
+export async function importTerminalSession({
+  projectId,
+  sessionId,
+  engine,
+  title
+}: {
+  projectId: string;
+  sessionId: string;
+  engine: 'gemini' | 'claude';
+  title?: string;
+}): Promise<{
+  success: boolean;
+  conversation: Conversation;
+  importedMessagesCount: number;
+  alreadyExisted: boolean;
+}> {
+  return request('/api/terminal-sessions/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId, sessionId, engine, title })
   });
 }
 
@@ -202,13 +385,53 @@ export async function stopConversation(conversationId: string): Promise<{ succes
   });
 }
 
+export async function removeQueuedTurn(
+  conversationId: string,
+  itemId: string
+): Promise<{ success: boolean; removed: boolean; removedItem?: QueuedTurn; queue: QueuedTurn[] }> {
+  return request(`/api/conversations/${conversationId}/queue/${itemId}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function moveQueuedTurn(
+  conversationId: string,
+  itemId: string,
+  direction: 'up' | 'down' | 'top' = 'up'
+): Promise<{ success: boolean; moved: boolean; queue: QueuedTurn[] }> {
+  return request(`/api/conversations/${conversationId}/queue/${itemId}/move`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ direction }),
+  });
+}
+
+export async function clearQueuedTurns(
+  conversationId: string
+): Promise<{ success: boolean; cleared: boolean; queue: QueuedTurn[] }> {
+  return request(`/api/conversations/${conversationId}/queue`, {
+    method: 'DELETE',
+  });
+}
+
+export async function runNextQueuedTurn(
+  conversationId: string
+): Promise<any> {
+  return request(`/api/conversations/${conversationId}/queue/run-next`, {
+    method: 'POST',
+  });
+}
+
 export async function fetchUsage(force = false): Promise<any> {
   return request(`/api/system/usage${force ? '?force=true' : ''}`);
 }
 
 // AI Engines API
-export async function fetchEngines(): Promise<AIEngine[]> {
-  return request('/api/engines');
+export async function fetchEngines(refresh = false, context: 'chat' | 'projects' = 'projects'): Promise<AIEngine[]> {
+  const params = new URLSearchParams();
+  if (refresh) params.set('refresh', 'true');
+  params.set('context', context);
+  return request(`/api/engines?${params.toString()}`);
 }
 
 // File Explorer & Project Picker API
@@ -309,4 +532,149 @@ export async function fetchSystemMetrics(force = false): Promise<SystemMetrics |
     console.warn('Failed to fetch system metrics:', err);
     return null;
   }
+}
+
+export async function uploadChatFiles(
+  files: Array<{ name: string; type: string; size: number; data: string }>
+): Promise<{ success: boolean; files: UploadedChatFile[] }> {
+  return request('/api/chats/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ files })
+  });
+}
+
+// ==================== User Self-Profile API ====================
+export async function fetchUserProfile(): Promise<UserProfileData> {
+  return request('/api/profile');
+}
+
+export async function updateUserPreferences(patch: {
+  telegramNotifications?: boolean;
+  displayName?: string;
+}): Promise<{ success: boolean; user: AuthUser }> {
+  return request('/api/profile/preferences', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  });
+}
+
+export async function revokeOwnSession(sessionId: string): Promise<{ success: boolean }> {
+  return request(`/api/profile/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE'
+  });
+}
+
+export async function revokeOtherOwnSessions(): Promise<{ success: boolean; revokedCount: number }> {
+  return request('/api/profile/sessions/revoke-others', {
+    method: 'POST'
+  });
+}
+
+export async function createSuperAdminTelegramBindLink(): Promise<{
+  success: boolean;
+  bindLink: string;
+  botUsername: string;
+  expiresAt: number;
+}> {
+  return request('/api/profile/telegram/bind-link', { method: 'POST' });
+}
+
+// ==================== SuperAdmin Panel API ====================
+export async function fetchAdminOverview(): Promise<AdminOverview> {
+  return request('/api/admin/overview');
+}
+
+export async function fetchAdminCatalog(): Promise<AdminCatalog> {
+  return request('/api/admin/catalog');
+}
+
+export async function fetchAdminUsers(): Promise<{ users: AdminUser[] }> {
+  return request('/api/admin/users');
+}
+
+export async function inviteAdminUser(payload: Record<string, any>): Promise<{
+  success: boolean;
+  user: AdminUser;
+  inviteLink: string | null;
+  botUsername: string | null;
+}> {
+  return request('/api/admin/users/invite', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateAdminUser(userId: string, payload: Record<string, any>): Promise<{
+  success: boolean;
+  user: AdminUser;
+}> {
+  return request(`/api/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function reinviteAdminUser(userId: string): Promise<{
+  success: boolean;
+  inviteLink: string | null;
+  user: AdminUser;
+}> {
+  return request(`/api/admin/users/${encodeURIComponent(userId)}/reinvite`, { method: 'POST' });
+}
+
+export async function revokeAdminUserSessions(userId: string): Promise<{
+  success: boolean;
+  revokedCount: number;
+}> {
+  return request(`/api/admin/users/${encodeURIComponent(userId)}/revoke-sessions`, { method: 'POST' });
+}
+
+export async function deleteAdminUser(userId: string): Promise<{ success: boolean }> {
+  return request(`/api/admin/users/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+}
+
+export async function fetchAdminSessions(): Promise<{
+  webSessions: ActiveWebSession[];
+  runningAgents: RunningAgentSession[];
+}> {
+  return request('/api/admin/sessions');
+}
+
+export async function revokeAdminSession(sessionId: string): Promise<{ success: boolean }> {
+  return request(`/api/admin/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+}
+
+export async function stopAdminAgentSession(conversationId: string): Promise<{ success: boolean }> {
+  return request(`/api/admin/agent-sessions/${encodeURIComponent(conversationId)}/stop`, { method: 'POST' });
+}
+
+export async function fetchAdminAudit(params?: { limit?: number; userId?: string; category?: string }): Promise<{
+  logs: AuditLogEntry[];
+}> {
+  const qs = new URLSearchParams();
+  if (params?.limit) qs.set('limit', String(params.limit));
+  if (params?.userId) qs.set('userId', params.userId);
+  if (params?.category) qs.set('category', params.category);
+  const str = qs.toString();
+  return request(`/api/admin/audit${str ? `?${str}` : ''}`);
+}
+
+export async function fetchAdminStats(range: '24h' | '7d' | '30d' = '7d'): Promise<UsageStatsResponse> {
+  return request(`/api/admin/stats?range=${range}`);
+}
+
+export async function updateAdminSettings(payload: {
+  publicUrl?: string;
+  defaultDailyLimit?: number | null;
+  defaultWeeklyLimit?: number | null;
+}): Promise<{ success: boolean; settings: Record<string, any> }> {
+  return request('/api/admin/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
 }

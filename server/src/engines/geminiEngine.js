@@ -1,17 +1,50 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { BaseEngine } from './baseEngine.js';
+
+function resolveBinary(envVar, binaryName) {
+  if (envVar && fs.existsSync(envVar)) return envVar;
+  try {
+    const found = execFileSync('which', [binaryName], {
+      encoding: 'utf-8',
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim();
+    if (found && fs.existsSync(found)) return found;
+  } catch {
+    // ignore
+  }
+  const homeCandidate = path.join(os.homedir(), '.local', 'bin', binaryName);
+  return homeCandidate;
+}
+
+function stripAnsiAndSpinners(str) {
+  // Remove ANSI escape sequences
+  let cleaned = str.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+  // Handle carriage return overwrites (spinner lines) by keeping text after last \r on each line
+  cleaned = cleaned
+    .split('\n')
+    .map((line) => {
+      const idx = line.lastIndexOf('\r');
+      return idx >= 0 ? line.slice(idx + 1) : line;
+    })
+    .join('\n');
+  return cleaned;
+}
 
 export class GeminiEngine extends BaseEngine {
   constructor() {
     super('gemini', 'Gemini Antigravity', 'google');
-    this.binPath = process.env.AGY_BIN_PATH || '/home/alex/.local/bin/agy';
+    this.binPath = resolveBinary(process.env.AGY_BIN_PATH, 'agy');
     this.cachedModels = null;
+    this.hasLiveModels = false;
     this.lastFetchTime = 0;
-    this.cacheTtlMs = 10 * 60 * 1000; // 10 минут кеша
-    this.isFetching = false;
+    this.cacheTtlMs = 10 * 60 * 1000; // 10 min for live models
+    this.fallbackTtlMs = 15 * 1000; // 15 sec retry for fallback
+    this.fetchPromise = null;
 
-    // Фоновая инициализация кеша при запуске
     if (this.isAvailable()) {
       this.refreshModels().catch((err) => {
         console.warn('[GeminiEngine] Не удалось предварительно загрузить модели:', err.message);
@@ -23,36 +56,122 @@ export class GeminiEngine extends BaseEngine {
     return fs.existsSync(this.binPath);
   }
 
+  getUnavailableReason() {
+    return this.isAvailable() ? undefined : 'CLI-утилита agy не найдена в системе';
+  }
+
+  readCliSettings() {
+    try {
+      const settingsPath = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json');
+      if (!fs.existsSync(settingsPath)) return {};
+      const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
+      return raw && typeof raw === 'object' ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+
+  readDefaultCliModelHint() {
+    const raw = this.readCliSettings();
+    if (typeof raw?.model === 'string' && raw.model.trim()) {
+      return raw.model.trim();
+    }
+    return null;
+  }
+
+  isOrchestratorModelIdOrName(val) {
+    return Boolean(val && /orchestrator/i.test(String(val)));
+  }
+
+  getOrchestratorDefaults() {
+    const settings = this.readCliSettings();
+    const orch = settings?.orchestrator && typeof settings.orchestrator === 'object'
+      ? settings.orchestrator
+      : {};
+    const defaultModel = typeof settings?.model === 'string' && settings.model.trim()
+      ? settings.model.trim()
+      : null;
+    const defaultPlanner = typeof orch.planner === 'string' && orch.planner.trim()
+      ? orch.planner.trim()
+      : null;
+    const defaultExecutor = typeof orch.executor === 'string' && orch.executor.trim()
+      ? orch.executor.trim()
+      : null;
+
+    const findMatchingId = (rawNameOrId) => {
+      if (!rawNameOrId || !Array.isArray(this.cachedModels)) return null;
+      const lower = rawNameOrId.toLowerCase();
+      const found = this.cachedModels.find(
+        (m) => !m.isOrchestrator && m.id !== 'auto' && (m.id === rawNameOrId || m.name.toLowerCase() === lower)
+      );
+      return found ? found.id : null;
+    };
+
+    return {
+      defaultModel,
+      defaultPlanner,
+      defaultExecutor,
+      defaultPlannerId: findMatchingId(defaultPlanner),
+      defaultExecutorId: findMatchingId(defaultExecutor)
+    };
+  }
+
+  buildAutoModelEntry() {
+    const settings = this.readCliSettings();
+    const hint = typeof settings?.model === 'string' && settings.model.trim() ? settings.model.trim() : null;
+    const isOrch = this.isOrchestratorModelIdOrName(hint);
+    return {
+      id: 'auto',
+      name: 'Auto (CLI по умолчанию)',
+      badge: 'Рекомендуется',
+      description: hint ? `Профиль CLI: ${hint}` : 'Автоматический выбор модели agy',
+      default: true,
+      ...(isOrch ? { isOrchestrator: true } : {}),
+      supportsEffort: true,
+      supportsMode: true
+    };
+  }
+
   getFallbackModels() {
-    return [
-      { id: 'auto', name: 'Gemini Auto (Flash)', badge: 'Рекомендуется', default: true },
-      { id: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash (High)', badge: 'Глубокий анализ' },
-      { id: 'gemini-3.8-flash-medium', name: 'Gemini 3.8 Flash (Medium)', badge: 'Баланс' },
-      { id: 'gemini-3.8-flash-low', name: 'Gemini 3.8 Flash (Low)', badge: 'Быстрый' }
-    ];
+    return [this.buildAutoModelEntry()];
   }
 
   parseModelsOutput(stdout) {
     if (!stdout || typeof stdout !== 'string') return [];
-    const lines = stdout.split('\n');
+    const cleaned = stripAnsiAndSpinners(stdout);
+    const lines = cleaned.split('\n');
     const list = [];
+    const seen = new Set();
 
     for (const rawLine of lines) {
       const line = rawLine.trim();
       if (!line) continue;
-      const match = line.match(/^(\S+)\s+(.+)$/);
+      if (/^fetching available models/i.test(line)) continue;
+      if (/^(usage|flags|error):/i.test(line)) continue;
+
+      const match = line.match(/^([a-zA-Z0-9._:-]+)\s+(.+)$/);
       if (!match) continue;
 
       const id = match[1].trim();
       const name = match[2].trim();
+      if (!id || !name || seen.has(id)) continue;
+      seen.add(id);
+
+      const lowerId = id.toLowerCase();
+      const isOrchestrator = this.isOrchestratorModelIdOrName(id) || this.isOrchestratorModelIdOrName(name);
+      const effortMatch = lowerId.match(/-(low|medium|high|xhigh|max)$/);
+      const bakedEffort = effortMatch ? effortMatch[1] : undefined;
 
       let badge;
-      const lowerId = id.toLowerCase();
-      if (lowerId.includes('high') || lowerId.includes('opus')) {
+      if (isOrchestrator) {
+        badge = 'Оркестратор';
+      } else if (lowerId.includes('xhigh') || lowerId.includes('max')) {
+        badge = 'Максимум';
+      } else if (lowerId.includes('high') || lowerId.includes('opus')) {
         badge = 'Глубокий анализ';
       } else if (lowerId.includes('medium')) {
         badge = 'Баланс';
-      } else if (lowerId.includes('low') || lowerId.includes('flash')) {
+      } else if (lowerId.includes('low') || lowerId.includes('flash') || lowerId.includes('lite')) {
         badge = 'Быстрый';
       } else if (lowerId.startsWith('claude')) {
         badge = 'Anthropic';
@@ -60,118 +179,231 @@ export class GeminiEngine extends BaseEngine {
         badge = 'Open-Source';
       }
 
-      list.push({ id, name, ...(badge ? { badge } : {}) });
+      list.push({
+        id,
+        name,
+        ...(badge ? { badge } : {}),
+        ...(isOrchestrator ? { isOrchestrator: true } : {}),
+        ...(bakedEffort ? { bakedEffort } : {}),
+        supportsEffort: false,
+        supportsMode: true
+      });
     }
 
     return list;
   }
 
-  async refreshModels() {
+  async refreshModels(force = false) {
     if (!this.isAvailable()) {
       this.cachedModels = this.getFallbackModels();
+      this.hasLiveModels = false;
       this.lastFetchTime = Date.now();
       return this.cachedModels;
     }
 
-    return new Promise((resolve) => {
-      execFile(this.binPath, ['models'], { timeout: 8000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
-        if (err) {
-          console.warn(`[GeminiEngine] Ошибка при вызове ${this.binPath} models:`, err.message);
-          if (!this.cachedModels) {
-            this.cachedModels = this.getFallbackModels();
+    const now = Date.now();
+    const ttl = this.hasLiveModels ? this.cacheTtlMs : this.fallbackTtlMs;
+    if (!force && this.cachedModels && now - this.lastFetchTime < ttl) {
+      return this.cachedModels;
+    }
+
+    if (this.fetchPromise) {
+      return this.fetchPromise;
+    }
+
+    this.fetchPromise = new Promise((resolve) => {
+      execFile(
+        this.binPath,
+        ['models'],
+        { timeout: 10000, maxBuffer: 1024 * 1024, env: { ...process.env, TERM: 'dumb' } },
+        (err, stdout) => {
+          this.fetchPromise = null;
+          if (err) {
+            console.warn(`[GeminiEngine] Ошибка при вызове ${this.binPath} models:`, err.message);
+            if (!this.cachedModels) {
+              this.cachedModels = this.getFallbackModels();
+              this.hasLiveModels = false;
+            }
+            this.lastFetchTime = Date.now();
+            resolve(this.cachedModels);
+            return;
+          }
+
+          const parsed = this.parseModelsOutput(stdout);
+          if (parsed.length > 0) {
+            this.cachedModels = [this.buildAutoModelEntry(), ...parsed];
+            this.hasLiveModels = true;
+            this.lastFetchTime = Date.now();
+            console.log(`[GeminiEngine] Успешно загружено моделей из agy: ${parsed.length}`);
+          } else {
+            if (!this.cachedModels) {
+              this.cachedModels = this.getFallbackModels();
+            }
+            this.hasLiveModels = false;
+            this.lastFetchTime = Date.now();
           }
           resolve(this.cachedModels);
-          return;
         }
-
-        const parsed = this.parseModelsOutput(stdout);
-        if (parsed.length > 0) {
-          this.cachedModels = [
-            { id: 'auto', name: 'Gemini Auto (Flash)', badge: 'Рекомендуется', default: true },
-            ...parsed
-          ];
-          this.lastFetchTime = Date.now();
-          console.log(`[GeminiEngine] Успешно загружено моделей из agy: ${parsed.length}`);
-        } else if (!this.cachedModels) {
-          this.cachedModels = this.getFallbackModels();
-        }
-        resolve(this.cachedModels);
-      });
+      );
     });
+
+    return this.fetchPromise;
   }
 
   getModels() {
     const now = Date.now();
-    const isExpired = !this.lastFetchTime || (now - this.lastFetchTime > this.cacheTtlMs);
+    const ttl = this.hasLiveModels ? this.cacheTtlMs : this.fallbackTtlMs;
+    const isExpired = !this.lastFetchTime || now - this.lastFetchTime > ttl;
 
-    // Если данные есть и кеш свежий
     if (this.cachedModels && !isExpired) {
       return this.cachedModels;
     }
 
-    // Если данные есть, но устарели — возвращаем текущие и запускаем обновление в фоне
     if (this.cachedModels && isExpired) {
-      if (!this.isFetching) {
-        this.isFetching = true;
-        this.refreshModels().finally(() => {
-          this.isFetching = false;
-        });
-      }
+      this.refreshModels().catch(() => {});
       return this.cachedModels;
     }
 
-    // Первоначальный запрос при холодном старте
-    if (this.isAvailable()) {
-      try {
-        const stdout = execFileSync(this.binPath, ['models'], {
-          encoding: 'utf-8',
-          timeout: 6000,
-          stdio: ['ignore', 'pipe', 'ignore']
-        });
-        const parsed = this.parseModelsOutput(stdout);
-        if (parsed.length > 0) {
-          this.cachedModels = [
-            { id: 'auto', name: 'Gemini Auto (Flash)', badge: 'Рекомендуется', default: true },
-            ...parsed
-          ];
-          this.lastFetchTime = Date.now();
-          return this.cachedModels;
+    // Non-blocking warm-up if not yet cached
+    this.refreshModels().catch(() => {});
+    return this.getFallbackModels();
+  }
+
+  resolveEffectiveModel(requestedModel) {
+    if (!requestedModel || requestedModel === 'auto') {
+      return 'auto';
+    }
+    if (this.hasLiveModels && Array.isArray(this.cachedModels)) {
+      const exists = this.cachedModels.some((m) => m.id === requestedModel);
+      if (!exists) {
+        console.warn(
+          `[GeminiEngine] Модель "${requestedModel}" отсутствует в списке доступных моделей agy — используется auto`
+        );
+        return 'auto';
+      }
+    }
+    return requestedModel;
+  }
+
+  resolveSubModel(requestedModel) {
+    if (!requestedModel || requestedModel === 'auto') {
+      return null;
+    }
+    const raw = String(requestedModel).trim();
+    if (!raw || raw === 'auto') return null;
+
+    if (Array.isArray(this.cachedModels) && this.cachedModels.length > 0) {
+      const lower = raw.toLowerCase();
+      const found = this.cachedModels.find((m) => m.id === raw || m.name.toLowerCase() === lower);
+      if (found) {
+        if (found.id === 'auto' || found.isOrchestrator) {
+          return null;
         }
-      } catch (err) {
-        console.warn('[GeminiEngine] Синхронный вызов agy models не удался, используется fallback:', err.message);
+        return { id: found.id, name: found.name };
+      }
+      if (this.hasLiveModels) {
+        return null;
       }
     }
 
-    this.cachedModels = this.getFallbackModels();
-    this.lastFetchTime = Date.now();
-    return this.cachedModels;
+    if (this.isOrchestratorModelIdOrName(raw)) {
+      return null;
+    }
+    return { id: raw, name: raw };
   }
 
-  spawnProcess({ projectPath, prompt, mode = 'auto', effort = 'high', resumeId = null, model = 'auto' }) {
-    const args = [
-      '--output-format', 'stream-json',
-      '--dangerously-skip-permissions',
-    ];
+  buildSpawnArgs({
+    prompt,
+    mode = 'auto',
+    effort = 'high',
+    resumeId = null,
+    model = 'auto',
+    plannerModel = null,
+    executorModel = null,
+    chatSandboxed = false,
+    readOnlyMode = false
+  }) {
+    const effectiveModel = this.resolveEffectiveModel(model);
+    const args = ['--output-format', 'stream-json'];
+
+    if (chatSandboxed) {
+      // Sandboxed AI chat (Option B): allow read_file (own uploads) & write_file (own sandbox dir)
+      // via --sandbox + --mode accept-edits, NO --dangerously-skip-permissions, NO slash commands
+      args.push('--sandbox', '--disable-slash-commands', '--mode', 'accept-edits');
+    } else if (readOnlyMode) {
+      // Observer / Plan-only mode on a project: NO --dangerously-skip-permissions, force sandbox + plan mode
+      args.push('--sandbox', '--disable-slash-commands', '--mode', 'plan');
+    } else {
+      args.push('--dangerously-skip-permissions');
+      if (mode && mode !== 'auto' && mode !== 'default') {
+        args.push('--mode', mode);
+      }
+    }
 
     if (resumeId) {
       args.push('--conversation', resumeId);
     }
 
-    if (model && model !== 'auto') {
-      args.push('--model', model);
+    if (effectiveModel && effectiveModel !== 'auto') {
+      args.push('--model', effectiveModel);
     }
 
-    if (mode && mode !== 'auto' && mode !== 'default') {
-      args.push('--mode', mode);
-    }
-
-    if (effort) {
+    // IMPORTANT: agy rejects --effort when a specific model is passed (baked effort or unsupported).
+    // Only pass --effort when using 'auto'.
+    if (effort && effectiveModel === 'auto') {
       args.push('--effort', effort);
     }
 
-    args.push('-p', prompt);
+    const isOrchestratorSession =
+      (effectiveModel !== 'auto' && this.isOrchestratorModelIdOrName(effectiveModel)) ||
+      (effectiveModel === 'auto' && this.isOrchestratorModelIdOrName(this.readDefaultCliModelHint()));
 
-    console.log(`[GeminiEngine] Spawning ${this.binPath} with args:`, args.join(' '));
+    let resolvedPlanner = null;
+    let resolvedExecutor = null;
+    if (isOrchestratorSession) {
+      resolvedPlanner = this.resolveSubModel(plannerModel);
+      resolvedExecutor = this.resolveSubModel(executorModel);
+      if (resolvedPlanner || resolvedExecutor) {
+        const orchestratorOverride = {};
+        if (resolvedPlanner) orchestratorOverride.planner = resolvedPlanner.name;
+        if (resolvedExecutor) orchestratorOverride.executor = resolvedExecutor.name;
+        args.push('--settings', JSON.stringify({ orchestrator: orchestratorOverride }));
+      }
+    }
+
+    args.push('-p', prompt);
+    return { args, effectiveModel, resolvedPlanner, resolvedExecutor };
+  }
+
+  spawnProcess({
+    projectPath,
+    prompt,
+    mode = 'auto',
+    effort = 'high',
+    resumeId = null,
+    model = 'auto',
+    plannerModel = null,
+    executorModel = null,
+    redactLogs = false,
+    chatSandboxed = false,
+    readOnlyMode = false
+  }) {
+    const { args } = this.buildSpawnArgs({
+      prompt,
+      mode,
+      effort,
+      resumeId,
+      model,
+      plannerModel,
+      executorModel,
+      chatSandboxed,
+      readOnlyMode
+    });
+    if (redactLogs) {
+      console.log(`[GeminiEngine] Spawning ${this.binPath} (prompt redacted — contains secret)`);
+    } else {
+      console.log(`[GeminiEngine] Spawning ${this.binPath} with args:`, args.join(' '));
+    }
 
     return spawn(this.binPath, args, {
       cwd: projectPath,
@@ -187,7 +419,6 @@ export class GeminiEngine extends BaseEngine {
     if (!raw) return null;
     const event = typeof raw === 'string' ? JSON.parse(raw) : raw;
 
-    // 1. Init event
     if (event.event === 'init') {
       return {
         type: 'init',
@@ -196,7 +427,6 @@ export class GeminiEngine extends BaseEngine {
       };
     }
 
-    // 2. Step update
     if (event.event === 'step_update' && event.step_update) {
       const su = event.step_update;
 
@@ -225,7 +455,6 @@ export class GeminiEngine extends BaseEngine {
       }
     }
 
-    // 3. Result event
     if (event.event === 'result') {
       return {
         type: 'result',

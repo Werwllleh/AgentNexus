@@ -75,6 +75,67 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
   });
   const [showDetails, setShowDetails] = useState(false);
 
+  // Dynamic visual viewport & virtual keyboard tracking (prevents mobile keyboard overlap)
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setKeyboardHeight(0);
+      setViewportHeight(null);
+      return;
+    }
+
+    const handleViewportChange = () => {
+      if (window.visualViewport) {
+        const vv = window.visualViewport;
+        const kb = Math.max(0, window.innerHeight - vv.height - (vv.offsetTop || 0));
+        setKeyboardHeight(kb);
+        setViewportHeight(vv.height);
+
+        // Immediate fit when virtual keyboard opens/closes
+        requestAnimationFrame(() => {
+          if (fitAddonRef.current && termInstanceRef.current) {
+            try {
+              fitAddonRef.current.fit();
+              const cols = termInstanceRef.current.cols;
+              const rows = termInstanceRef.current.rows;
+              wsClient.send({
+                type: 'terminal_resize',
+                terminalId,
+                cols,
+                rows
+              });
+              termInstanceRef.current.scrollToBottom();
+            } catch {}
+          }
+        });
+      }
+    };
+
+    handleViewportChange();
+    window.visualViewport?.addEventListener('resize', handleViewportChange);
+    window.visualViewport?.addEventListener('scroll', handleViewportChange);
+    window.addEventListener('resize', handleViewportChange);
+
+    return () => {
+      window.visualViewport?.removeEventListener('resize', handleViewportChange);
+      window.visualViewport?.removeEventListener('scroll', handleViewportChange);
+      window.removeEventListener('resize', handleViewportChange);
+    };
+  }, [isOpen, terminalId]);
+
+  const sendKey = (key: string) => {
+    if (termInstanceRef.current) {
+      termInstanceRef.current.focus();
+      wsClient.send({
+        type: 'terminal_input',
+        terminalId,
+        data: key
+      });
+    }
+  };
+
   const loadMetrics = useCallback(async (force = false) => {
     setIsMetricsLoading(true);
     try {
@@ -171,7 +232,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
     wsClient.send({
       type: 'terminal_init',
       terminalId,
-      cwd: cwd || '/home/alex',
+      cwd: cwd || undefined,
       cols,
       rows
     });
@@ -263,8 +324,21 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
   return (
     <div
       data-testid="terminal-drawer"
-      className={`fixed bottom-0 left-0 md:left-72 right-0 z-40 bg-white dark:bg-zinc-950 border-t border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col transition-all duration-200 ${
-        isMaximized ? 'h-[75vh]' : 'h-[340px] sm:h-[380px]'
+      style={{
+        bottom: `${keyboardHeight}px`,
+        ...(keyboardHeight > 0 && {
+          height: isMaximized
+            ? `${Math.floor((viewportHeight || window.innerHeight) * 0.85)}px`
+            : `${Math.min(300, Math.floor((viewportHeight || window.innerHeight) * 0.58))}px`,
+          maxHeight: `${Math.floor((viewportHeight || window.innerHeight) - 20)}px`
+        })
+      }}
+      className={`fixed left-0 md:left-72 right-0 z-40 bg-white dark:bg-zinc-950 border-t border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col transition-[bottom,height] duration-150 ${
+        keyboardHeight > 0
+          ? ''
+          : isMaximized
+          ? 'h-[75vh]'
+          : 'h-[340px] sm:h-[380px]'
       }`}
     >
       {/* Header bar */}
@@ -341,6 +415,89 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
+      </div>
+
+      {/* Mobile Accessory Toolbar (ESC, TAB, Ctrl+C, arrows for mobile keyboards) */}
+      <div
+        data-testid="terminal-mobile-keys"
+        className="flex items-center gap-1.5 px-2 py-1 bg-zinc-100/95 dark:bg-zinc-900/95 border-b border-zinc-200 dark:border-zinc-800/80 overflow-x-auto shrink-0 select-none sm:hidden"
+      >
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => sendKey('\x1b')}
+          className="px-2 py-0.5 text-[11px] font-mono font-medium bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded active:scale-95 transition cursor-pointer"
+        >
+          ESC
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => sendKey('\t')}
+          className="px-2 py-0.5 text-[11px] font-mono font-medium bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded active:scale-95 transition cursor-pointer"
+        >
+          TAB
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => sendKey('\x03')}
+          className="px-2 py-0.5 text-[11px] font-mono font-medium bg-rose-500/10 dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 rounded active:scale-95 transition cursor-pointer"
+          title="SIGINT (Ctrl+C)"
+        >
+          ^C
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => sendKey('\x04')}
+          className="px-2 py-0.5 text-[11px] font-mono font-medium bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded active:scale-95 transition cursor-pointer"
+          title="EOF (Ctrl+D)"
+        >
+          ^D
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => sendKey('\x1b[A')}
+          className="px-2.5 py-0.5 text-[11px] font-mono font-medium bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded active:scale-95 transition cursor-pointer"
+          title="Стрелка вверх"
+        >
+          ↑
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => sendKey('\x1b[B')}
+          className="px-2.5 py-0.5 text-[11px] font-mono font-medium bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded active:scale-95 transition cursor-pointer"
+          title="Стрелка вниз"
+        >
+          ↓
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => sendKey('|')}
+          className="px-2 py-0.5 text-[11px] font-mono font-medium bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded active:scale-95 transition cursor-pointer"
+        >
+          |
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => sendKey('~')}
+          className="px-2 py-0.5 text-[11px] font-mono font-medium bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded active:scale-95 transition cursor-pointer"
+        >
+          ~
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => sendKey('/')}
+          className="px-2 py-0.5 text-[11px] font-mono font-medium bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded active:scale-95 transition cursor-pointer"
+        >
+          /
+        </button>
       </div>
 
       {/* Terminal Screen Container */}

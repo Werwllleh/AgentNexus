@@ -7,6 +7,7 @@ class WebSocketClient {
   private listeners: Map<string, Set<Listener>> = new Map();
   private reconnectTimer: any = null;
   private currentConversationId: string | null = null;
+  private lastActivityAt: number = 0;
 
   connect() {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
@@ -28,6 +29,7 @@ class WebSocketClient {
 
     this.ws.onopen = () => {
       console.log('[WS] Connected to server');
+      this.lastActivityAt = Date.now();
       if (this.currentConversationId) {
         this.subscribe(this.currentConversationId);
       }
@@ -35,6 +37,7 @@ class WebSocketClient {
     };
 
     this.ws.onmessage = (event) => {
+      this.lastActivityAt = Date.now();
       try {
         const data = JSON.parse(event.data);
         if (data.type) {
@@ -80,6 +83,33 @@ class WebSocketClient {
       this.reconnectTimer = null;
       this.connect();
     }, 2000);
+  }
+
+  ensureConnected() {
+    if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.connect();
+      return;
+    }
+    if (this.ws.readyState === WebSocket.OPEN) {
+      // If socket was idle for > 45s (e.g. mobile sleep), force a clean reconnect to avoid zombie TCP sockets
+      if (this.lastActivityAt && Date.now() - this.lastActivityAt > 45_000) {
+        try {
+          this.ws.close();
+        } catch {
+          // ignore
+        }
+        this.ws = null;
+        this.connect();
+        return;
+      }
+      if (this.currentConversationId) {
+        this.subscribe(this.currentConversationId);
+      }
+    }
   }
 
   subscribe(conversationId: string) {

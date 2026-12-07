@@ -12,10 +12,21 @@ export interface InteractiveOption {
 
 export interface ExtractedQuestion {
   id: string;
+  shortTitle?: string;
   question: string;
   options: InteractiveOption[];
   isMultiSelect: boolean;
+  allowCustomInput: boolean;
   source: 'tool' | 'markdown';
+}
+
+function stripMarkdown(str: string): string {
+  return str
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .trim();
 }
 
 /**
@@ -30,48 +41,27 @@ export function parseOptionItem(optionStr: string): InteractiveOption {
     .trim();
 
   // Strip leading list bullet if present: "- ", "* ", "- [ ] "
-  clean = clean.replace(/^[-*]\s+(?:\[[\sx]\]\s*)?/, '').trim();
+  clean = clean.replace(/^[-*•]\s+(?:\[[\sx]\]\s*)?/, '').trim();
 
-  // Check if starts with a number like "1. " or "1) "
-  const numMatch = clean.match(/^(\d+)[\.\)]\s*(.+)$/);
+  // Check if starts with a number or letter like "1. ", "1) ", "a) "
+  const numMatch = clean.match(/^(\d+|[a-zа-я])[\.\)]\s*(.+)$/i);
   const number = numMatch ? numMatch[1] : null;
   const contentAfterNum = numMatch ? numMatch[2].trim() : clean;
 
-  // Split title and description if separated by " — " or " : " or " - "
+  // Split title and description if separated by " — " or " : "
   let title = contentAfterNum;
   let description: string | null = null;
 
-  const sepMatch = contentAfterNum.match(/^([^\:\—\-]+)(?:\s*[\:\—\-]\s*)(.+)$/);
-  if (sepMatch && sepMatch[1].length < 60) {
+  const sepMatch = contentAfterNum.match(/^([^\:\—]+)(?:\s*[\:\—]\s*)(.+)$/);
+  if (sepMatch && sepMatch[1].length < 65) {
     title = sepMatch[1].trim();
     description = sepMatch[2].trim();
   }
 
-  // Strip markdown formatting from title & description
-  let cleanTitle = title
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .trim();
+  let cleanTitle = stripMarkdown(title).replace(/[\?:.]+$/, '').trim();
+  let cleanDescription = description ? stripMarkdown(description).replace(/[\?:.]+$/, '').trim() : null;
 
-  // Clean trailing punctuation like '?' or ':' if any remained
-  cleanTitle = cleanTitle.replace(/[\?:.]+$/, '').trim();
-
-  let cleanDescription = description
-    ? description
-        .replace(/\*\*([^*]+)\*\*/g, '$1')
-        .replace(/\*([^*]+)\*/g, '$1')
-        .replace(/`([^`]+)`/g, '$1')
-        .trim()
-    : null;
-
-  if (cleanDescription) {
-    cleanDescription = cleanDescription.replace(/[\?:.]+$/, '').trim();
-  }
-
-  const sendValue = number
-    ? `${number}. ${cleanTitle}${cleanDescription ? ` — ${cleanDescription}` : ''}`
-    : `${cleanTitle}${cleanDescription ? ` — ${cleanDescription}` : ''}`;
+  const sendValue = cleanDescription ? `${cleanTitle} — ${cleanDescription}` : cleanTitle;
 
   return {
     raw: optionStr,
@@ -89,24 +79,55 @@ export function parseOptionItem(optionStr: string): InteractiveOption {
  */
 export function isChoiceHeader(line: string): boolean {
   const clean = line.replace(/^[#*>\-\s]+/, '').trim();
-  if (clean.length > 120) return false;
+  if (clean.length > 160) return false;
   return /(?:выберите|вариант|варианты|как поступим|что делаем|что выберем|какой вариант|куда дальше|как продолжить|хотите ли|подтвердите выбор|дальнейшие действия|choose|select|which option|what should we|how should we proceed|next step)/i.test(clean);
 }
 
 /**
- * Checks whether a list item is an interrogative sentence (a question rather than an action/option).
+ * Strips quoted examples («...», "...", `...`) so quoted questions inside
+ * changelog/documentation bullets never false-trigger the Question Wizard.
+ */
+function stripQuotedExamples(str: string): string {
+  return str
+    .replace(/`[^`]*`/g, '')
+    .replace(/«[^»]*»/g, '')
+    .replace(/"[^"]*"/g, '')
+    .replace(/'[^']*'/g, '');
+}
+
+/**
+ * Checks whether a line looks like a real user-prompting questions section header
+ * (and NOT a changelog/report heading like "Улучшен визуальный проход по вопросам").
+ */
+export function isQuestionSectionHeader(line: string): boolean {
+  const clean = stripMarkdown(line).replace(/^[#*>\-\d.)\s]+/, '').trim();
+  if (!clean || clean.length > 160) return false;
+  // Reject report / changelog / past-tense summary headings
+  if (/(?:улучшен|реализован|добавлен|исправлен|обновл[её]н|убран|скрыт|исправлена|добавлена|выполнено|что сделано|почему раньше)/i.test(clean)) {
+    return false;
+  }
+  return /(?:вопросы\s+(?:для|к|перед|на)|уточни|уточнения|согласован|ответь\s+на|нужно\s+(?:решить|уточнить|согласовать)|перед\s+стартом|questions|clarif|please\s+(?:specify|confirm))/i.test(clean);
+}
+
+/**
+ * Checks whether a list item is genuinely an interrogative question directed at the user
+ * (NOT a statement containing a quoted example with '?').
  */
 export function isItemAQuestion(text: string): boolean {
-  const clean = text.trim();
-  if (clean.endsWith('?')) return true;
-  if (/^(?:что|как|где|когда|почему|зачем|какой|какая|какие|зафиксируем ли|перейдем ли|стоит ли|нужно ли|хотите ли)\b/i.test(clean)) {
-    return true;
-  }
+  const withoutQuotes = stripQuotedExamples(stripMarkdown(text))
+    .replace(/\([^)]*\)\s*$/, '') // ignore trailing parenthetical side note after '?'
+    .trim();
+  if (!withoutQuotes) return false;
+  // Strong signal: sentence genuinely ends with '?' outside of quotes
+  if (withoutQuotes.endsWith('?')) return true;
+  // Or contains an unquoted '?' followed only by a short parenthetical/clarification
+  const qIdx = withoutQuotes.lastIndexOf('?');
+  if (qIdx >= 6 && withoutQuotes.length - qIdx <= 45) return true;
   return false;
 }
 
 /**
- * Checks whether a list item looks like a file path or terminal command rather than an action choice.
+ * Checks whether a list item looks like a file path or terminal command rather than a choice/question.
  */
 export function isPathOrCommand(text: string): boolean {
   const clean = text.replace(/[`*]/g, '').trim();
@@ -116,8 +137,385 @@ export function isPathOrCommand(text: string): boolean {
 }
 
 /**
- * Extracts interactive questions either from tool executions (e.g. `ask_question`)
- * or from markdown choice blocks at the end of assistant messages.
+ * Splits a string by a top-level delimiter (ignoring occurrences inside parentheses).
+ */
+function splitOutsideParens(text: string, delimiterRegex: RegExp): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let lastIdx = 0;
+  const globalRe = new RegExp(
+    delimiterRegex.source,
+    delimiterRegex.flags.includes('g') ? delimiterRegex.flags : delimiterRegex.flags + 'g'
+  );
+
+  const depths = new Int32Array(text.length);
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    depths[i] = depth;
+    if (text[i] === ')' && depth > 0) depth--;
+  }
+
+  let match: RegExpExecArray | null;
+  while ((match = globalRe.exec(text)) !== null) {
+    if (depths[match.index] === 0) {
+      parts.push(text.slice(lastIdx, match.index).trim());
+      lastIdx = match.index + match[0].length;
+    }
+  }
+  parts.push(text.slice(lastIdx).trim());
+  return parts.filter(Boolean);
+}
+
+function findFirstTopLevelComma(text: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')' && depth > 0) depth--;
+    else if (text[i] === ',' && depth === 0) return i;
+  }
+  return -1;
+}
+
+/**
+ * Finds named option definitions earlier in the message (e.g. "- **Вариант А (описание):** ...").
+ */
+function findNamedVariantDefinitions(fullContent: string): InteractiveOption[] {
+  const found: InteractiveOption[] = [];
+  const seen = new Set<string>();
+  const lines = fullContent.split('\n');
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const m = line.match(/^[-*•]?\s*\*\*(Вариант\s+[А-ЯA-Z0-9]+(?:\s*\([^)]+\))?)\s*[:\—\-]?\*\*\s*[:\—\-]?\s*(.*)$/i);
+    if (m) {
+      const fullLabel = m[1].trim();
+      const extraDesc = stripMarkdown(m[2] || '').trim();
+      const parenMatch = fullLabel.match(/^(Вариант\s+[А-ЯA-Z0-9]+)\s*\(([^)]+)\)$/i);
+      const title = parenMatch ? parenMatch[1].trim() : fullLabel;
+      const desc = parenMatch ? parenMatch[2].trim() : (extraDesc || null);
+      const key = title.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        found.push({
+          raw: line,
+          cleanText: title,
+          number: null,
+          title,
+          description: desc,
+          isRecommended: /рекомендуется|recommended/i.test(line),
+          sendValue: desc ? `${title} (${desc})` : title
+        });
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * Smartly infers clickable options from a natural-language question item
+ * when no explicit sub-options were provided.
+ */
+function inferOptionsFromQuestionText(
+  questionBody: string,
+  fullRawText = '',
+  fullMessageContent = ''
+): {
+  options: InteractiveOption[];
+  isMultiSelect: boolean;
+} {
+  const cleaned = stripMarkdown(questionBody)
+    .replace(/\*\([^)]*\)\*/g, '')
+    .replace(/\([^)]*в любом случае[^)]*\)/gi, '')
+    .trim();
+  const fullCleaned = stripMarkdown(fullRawText || questionBody).trim();
+
+  // Case 0: Question references "Вариант А или Б" / "А или Б" defined earlier in the message!
+  if (
+    fullMessageContent &&
+    /(?:какой\s+вариант|вариант\w*\s+[аa]\s+или\s+[бb]|[«"]?[аa][»"]?\s+или\s+[«"]?[бb][»"]?)/i.test(fullCleaned)
+  ) {
+    const namedVariants = findNamedVariantDefinitions(fullMessageContent);
+    if (namedVariants.length >= 2) {
+      return { options: namedVariants, isMultiSelect: false };
+    }
+  }
+
+  // Case 1: "Какие из ... (например: A, B, C, D)?" -> multi-select from parenthetical list
+  const exampleListMatch = fullCleaned.match(/\((?:например|включая|e\.g\.|for example)[\s:]+([^)]+)\)/i);
+  if (
+    exampleListMatch &&
+    /(?:какие|выбери|выберем|включим|бер[её]м|нужны|which|what features)/i.test(fullCleaned)
+  ) {
+    const rawItems = exampleListMatch[1]
+      .split(/,|;/)
+      .map((s) => s.trim().replace(/^и\s+/i, '').replace(/\.$/, ''))
+      .filter((s) => s.length >= 3 && s.length <= 75);
+    if (rawItems.length >= 2) {
+      const opts = [
+        parseOptionItem('Всё перечисленное'),
+        ...rawItems.map((item) => parseOptionItem(item.charAt(0).toUpperCase() + item.slice(1)))
+      ];
+      return { options: opts, isMultiSelect: true };
+    }
+  }
+
+  // Case 2: Binary / multi alternative separated by top-level " или " / " or "
+  const mainSentence = cleaned.split('?')[0].trim();
+  const orParts = splitOutsideParens(mainSentence, /\s+(?:или|or)\s+/i);
+  if (orParts.length >= 2 && orParts.length <= 3) {
+    const formattedParts = orParts.map((part, idx) => {
+      let p = part.trim();
+      if (idx === 0) {
+        // Trim framing prefix before ":" like "Какой вариант вам удобнее: сделать через ..."
+        const colonIdx = p.indexOf(':');
+        if (colonIdx > 5 && colonIdx < p.length - 8) {
+          p = p.slice(colonIdx + 1).trim();
+        }
+        // Trim framing prefix before " — " like "Какой вариант делаем — А"
+        const dashMatch = p.match(/^.+?\s+[—–-]\s+(.+)$/);
+        if (dashMatch && dashMatch[1].trim().length >= 1) {
+          p = dashMatch[1].trim();
+        }
+        // Only trim leading condition clause at a TOP-LEVEL comma (never inside parentheses!)
+        const commaIdx = findFirstTopLevelComma(p);
+        if (commaIdx > 10 && commaIdx < p.length - 12) {
+          const afterComma = p.slice(commaIdx + 1).trim();
+          if (afterComma.length >= 8) {
+            p = afterComma;
+          }
+        }
+        p = p.replace(/^(?:должны ли они|нужно ли|стоит ли|хотите ли|разрешить|выбрать|использовать)\s+/i, '');
+      }
+      p = p.replace(/^[«"'–—-]+|[»"'.,;:!?]+$/g, '').trim();
+      if (p.length > 0) {
+        p = p.charAt(0).toUpperCase() + p.slice(1);
+      }
+      return p;
+    });
+
+    if (formattedParts.every((p) => p.length >= 1 && p.length <= 140)) {
+      return {
+        options: formattedParts.map((p) => parseOptionItem(p)),
+        isMultiSelect: false
+      };
+    }
+  }
+
+  // Case 3: Parenthetical choice list like "формат (настенный, настольный) нужен календарь?"
+  const parenChoicesMatch = mainSentence.match(/\(([^()]{4,100})\)/);
+  if (parenChoicesMatch) {
+    const rawChoices = parenChoicesMatch[1]
+      .split(/,|\/|;|\s+или\s+/i)
+      .map((s) => s.trim().replace(/^(?:например|и)[:\s]+/i, ''))
+      .filter((s) => s.length >= 2 && s.length <= 45);
+    if (rawChoices.length >= 2 && rawChoices.length <= 5) {
+      return {
+        options: rawChoices.map((c) => parseOptionItem(c.charAt(0).toUpperCase() + c.slice(1))),
+        isMultiSelect: false
+      };
+    }
+  }
+
+  // Case 4: Yes / No question (only when phrasing actually invites Yes/No, NOT open-ended "на какой год?")
+  const isOpenEnded = /^(?:на\s+какой|какой|какая|какие|сколько|где|когда|куда|почему|зачем|как\s+назвать|what|which|when|where|how\s+many)/i.test(mainSentence);
+  if (
+    !isOpenEnded &&
+    /(?:верно ли|нужно ли|стоит ли|хотите ли|можно ли|должн\w*\s+ли|оставить|добавить|включить|подключить|подтвердить|согласн|is it|should we|do you want|would you like)/i.test(mainSentence)
+  ) {
+    return {
+      options: [parseOptionItem('Да'), parseOptionItem('Нет')],
+      isMultiSelect: false
+    };
+  }
+
+  return { options: [], isMultiSelect: false };
+}
+
+/**
+ * Extracts structured questions from a Markdown message containing a numbered/bulleted
+ * list of questions (e.g. "Вопросы для согласования: 1. ...? 2. ...?").
+ */
+function extractMarkdownQuestionWizard(content: string): ExtractedQuestion[] {
+  const rawLines = content.trim().split('\n');
+
+  interface ParsedQItem {
+    num: string | null;
+    rawText: string;
+    subOptions: string[];
+  }
+
+  // Scan from bottom, allowing up to 3 trailing closing sentences (like "Как только согласуем...")
+  let endIdx = rawLines.length - 1;
+  let skippedNonList = 0;
+  while (endIdx >= 0) {
+    const line = rawLines[endIdx].trim();
+    if (!line) {
+      endIdx--;
+      continue;
+    }
+    const isListLine = /^(\d+)[\.\)]\s+.+$/.test(line) || /^[\-\*•]\s+.+$/.test(line);
+    if (isListLine) break;
+    skippedNonList++;
+    if (skippedNonList > 3) return [];
+    endIdx--;
+  }
+
+  if (endIdx < 0) return [];
+
+  const blockLines: { indent: number; raw: string; trimmed: string }[] = [];
+  let headerLine = '';
+
+  for (let i = endIdx; i >= 0; i--) {
+    const raw = rawLines[i];
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      if (blockLines.length > 0) continue;
+      continue;
+    }
+    const indent = raw.length - raw.trimStart().length;
+    const isNumbered = /^(\d+)[\.\)]\s+(.+)$/.test(trimmed);
+    const isBullet = /^[\-\*•]\s+(?:\[[\sx]\]\s*)?(.+)$/.test(trimmed);
+
+    if (isNumbered || isBullet) {
+      blockLines.unshift({ indent, raw, trimmed });
+    } else {
+      headerLine = trimmed;
+      break;
+    }
+  }
+
+  if (blockLines.length < 2) return [];
+
+  const hasNumbered = blockLines.some((l) => /^\d+[\.\)]\s+/.test(l.trimmed));
+  const items: ParsedQItem[] = [];
+
+  for (const bl of blockLines) {
+    const numMatch = bl.trimmed.match(/^(\d+)[\.\)]\s+(.+)$/);
+    const bulletMatch = bl.trimmed.match(/^[\-\*•]\s+(?:\[[\sx]\]\s*)?(.+)$/);
+
+    if (hasNumbered && bulletMatch && items.length > 0 && bl.indent >= 2) {
+      items[items.length - 1].subOptions.push(bulletMatch[1].trim());
+    } else if (numMatch) {
+      items.push({ num: numMatch[1], rawText: numMatch[2].trim(), subOptions: [] });
+    } else if (bulletMatch && !hasNumbered) {
+      items.push({ num: null, rawText: bulletMatch[1].trim(), subOptions: [] });
+    }
+  }
+
+  if (items.length < 2 || items.length > 12) return [];
+  if (items.some((it) => isPathOrCommand(it.rawText))) return [];
+
+  const questionItems = items.filter((it) => isItemAQuestion(it.rawText));
+  const questionCount = questionItems.length;
+  const hasQHeader = isQuestionSectionHeader(headerLine);
+
+  // Strict threshold: at least 2 real questions (and >= 75% of the list), or explicit question header with >= 60% real questions
+  const isQuestionList =
+    (questionCount >= 2 && questionCount >= Math.ceil(items.length * 0.75)) ||
+    (hasQHeader && questionCount >= 2 && questionCount >= Math.ceil(items.length * 0.6));
+
+  if (!isQuestionList) return [];
+
+  // Only include actual questions (never sweep unrelated changelog bullets into the wizard)
+  return questionItems.map((it, idx) => {
+    let shortTitle: string | undefined;
+    let body = it.rawText;
+
+    const boldTitleMatch = it.rawText.match(/^\*\*([^*]{2,70})\*\*[:\—\-]?\s*(.+)$/);
+    if (boldTitleMatch) {
+      shortTitle = stripMarkdown(boldTitleMatch[1]).replace(/[:\—\-]+$/, '').trim();
+      body = boldTitleMatch[2].trim();
+    } else {
+      const colonMatch = it.rawText.match(/^([^:?]{3,55}):\s+(.+)$/);
+      if (colonMatch) {
+        shortTitle = stripMarkdown(colonMatch[1]).trim();
+        body = colonMatch[2].trim();
+      }
+    }
+
+    const cleanBody = stripMarkdown(body);
+
+    let options: InteractiveOption[] = [];
+    let isMultiSelect = false;
+
+    if (it.subOptions.length >= 2) {
+      options = it.subOptions.map((s) => parseOptionItem(s)).filter((o) => o.title.length > 0);
+    } else {
+      const inferred = inferOptionsFromQuestionText(body, it.rawText, content);
+      options = inferred.options;
+      isMultiSelect = inferred.isMultiSelect;
+    }
+
+    return {
+      id: `md-q-${idx + 1}`,
+      shortTitle,
+      question: cleanBody,
+      options,
+      isMultiSelect,
+      allowCustomInput: true,
+      source: 'markdown' as const
+    };
+  });
+}
+
+/**
+ * Extracts standalone trailing question(s) from the final paragraph of an assistant message
+ * (e.g. "Какой вариант делаем — А или Б?" or "Какой вариант вам удобнее...? И на какой год...?").
+ */
+function extractTrailingParagraphQuestions(content: string): ExtractedQuestion[] {
+  // Ignore code fences at the end
+  const withoutTrailingFences = content.trim();
+  if (withoutTrailingFences.endsWith('```')) return [];
+
+  // Split into non-empty paragraphs separated by blank lines
+  const paragraphs = withoutTrailingFences
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (paragraphs.length === 0) return [];
+
+  const lastPara = paragraphs[paragraphs.length - 1];
+  // Skip headings, code blocks, tables, or bullet/numbered report lists
+  if (/^(?:#{1,6}\s|```|\||[-*•]\s|\d+[.)]\s)/.test(lastPara)) return [];
+
+  // Join soft line breaks inside last paragraph
+  const joined = lastPara.replace(/\n+/g, ' ').trim();
+  const unquotedJoined = stripQuotedExamples(stripMarkdown(joined));
+  if (!unquotedJoined.includes('?')) return [];
+
+  // Split into sentences ending with '?' (on unquoted text so quoted examples like «А или Б?» don't false-trigger!)
+  const questionMatches = Array.from(unquotedJoined.matchAll(/([^?.!\n]{6,260}\?)/g))
+    .map((m) => m[1].trim())
+    .filter((q) => {
+      if (q.length < 8 || q.length > 260) return false;
+      if (/https?:\/\/\S*\?/.test(q) || /\/api\/\S*\?/.test(q)) return false;
+      return true;
+    });
+
+  if (questionMatches.length === 0 || questionMatches.length > 5) return [];
+
+  // Ensure the last question is genuinely at the tail of the message (not followed by a long explanation answering it)
+  const lastQIdx = unquotedJoined.lastIndexOf('?');
+  const tailAfterLastQ = unquotedJoined.slice(lastQIdx + 1).trim();
+  if (tailAfterLastQ.length > 140) return [];
+
+  return questionMatches.map((qText, idx) => {
+    const inferred = inferOptionsFromQuestionText(qText, qText, content);
+    return {
+      id: `md-tail-q-${idx + 1}`,
+      question: qText,
+      options: inferred.options,
+      isMultiSelect: inferred.isMultiSelect,
+      allowCustomInput: true,
+      source: 'markdown' as const
+    };
+  });
+}
+
+/**
+ * Extracts interactive questions either from tool executions (e.g. `ask_question`),
+ * from Markdown multi-question lists (Claude-style wizard),
+ * from Markdown choice blocks, or from standalone trailing question(s) at the end of a message.
  */
 export function extractInteractiveQuestions(
   content: string,
@@ -137,6 +535,7 @@ export function extractInteractiveQuestions(
               .map((o: any) => parseOptionItem(String(o)))
               .filter((o: InteractiveOption) => o.title.length > 0),
             isMultiSelect: !!q.is_multi_select,
+            allowCustomInput: true,
             source: 'tool' as const
           }));
         }
@@ -148,6 +547,7 @@ export function extractInteractiveQuestions(
               .map((o: any) => parseOptionItem(String(o)))
               .filter((o: InteractiveOption) => o.title.length > 0),
             isMultiSelect: !!params.is_multi_select,
+            allowCustomInput: true,
             source: 'tool' as const
           }];
         }
@@ -155,9 +555,15 @@ export function extractInteractiveQuestions(
     }
   }
 
-  // 2. Markdown text based questions
   if (!content || typeof content !== 'string') return [];
 
+  // 2. Markdown multi-question wizard (e.g. numbered 1..N questions to confirm)
+  const wizardQuestions = extractMarkdownQuestionWizard(content);
+  if (wizardQuestions.length > 0) {
+    return wizardQuestions;
+  }
+
+  // 3. Classic Markdown single choice block (explicit decision header + non-question options)
   const lines = content.trim().split('\n');
   const listItems: { num: string | null; rawText: string; fullLine: string }[] = [];
   let questionHeader = '';
@@ -167,14 +573,12 @@ export function extractInteractiveQuestions(
     const rawLine = lines[i];
     const line = rawLine.trim();
     if (!line) {
-      if (inList) continue; // Allow blank lines between items or before header
+      if (inList) continue;
       continue;
     }
 
-    // Match numbered item (e.g., "1. ...", "1) ...")
     const numMatch = line.match(/^(\d+)[\.\)]\s+(.+)$/);
-    // Match bullet or checkbox (e.g., "- ...", "* ...", "- [ ] ...")
-    const bulletMatch = line.match(/^[\-\*]\s+(?:\[[\sx]\]\s*)?(.+)$/);
+    const bulletMatch = line.match(/^[\-\*•]\s+(?:\[[\sx]\]\s*)?(.+)$/);
 
     if (numMatch || bulletMatch) {
       const text = numMatch ? numMatch[2].trim() : bulletMatch![1].trim();
@@ -189,43 +593,32 @@ export function extractInteractiveQuestions(
     }
   }
 
-  // Only convert markdown list to choices if:
-  // - Between 2 and 6 items
-  // - NONE of the items are questions (ending with '?' or interrogative phrasing)
-  // - NONE of the items are file paths or shell commands
-  // - There is an explicit choice/decision header directly above the list
   if (listItems.length >= 2 && listItems.length <= 6) {
-    // If any item is a question, this is a question list (not a choice menu)!
-    if (listItems.some((item) => isItemAQuestion(item.rawText))) {
-      return [];
-    }
+    if (!listItems.some((item) => isItemAQuestion(item.rawText)) && !listItems.some((item) => isPathOrCommand(item.rawText)) && questionHeader) {
+      const options = listItems
+        .map((item) => {
+          const optionStr = item.num ? `${item.num}. ${item.rawText}` : item.rawText;
+          return parseOptionItem(optionStr);
+        })
+        .filter((o) => o.title.length > 0);
 
-    // If any item is a file path or shell command, this is an informational list
-    if (listItems.some((item) => isPathOrCommand(item.rawText))) {
-      return [];
+      if (options.length >= 2) {
+        return [{
+          id: 'md-question',
+          question: questionHeader,
+          options,
+          isMultiSelect: false,
+          allowCustomInput: true,
+          source: 'markdown' as const
+        }];
+      }
     }
+  }
 
-    // In markdown text, an explicit decision header is strictly required
-    if (!questionHeader) {
-      return [];
-    }
-
-    const options = listItems
-      .map((item) => {
-        const optionStr = item.num ? `${item.num}. ${item.rawText}` : item.rawText;
-        return parseOptionItem(optionStr);
-      })
-      .filter((o) => o.title.length > 0);
-
-    if (options.length >= 2) {
-      return [{
-        id: 'md-question',
-        question: questionHeader,
-        options,
-        isMultiSelect: false,
-        source: 'markdown' as const
-      }];
-    }
+  // 4. Standalone trailing question(s) in the last paragraph (e.g. "Какой вариант делаем — А или Б?" or multi-question paragraph)
+  const trailingQuestions = extractTrailingParagraphQuestions(content);
+  if (trailingQuestions.length > 0) {
+    return trailingQuestions;
   }
 
   return [];

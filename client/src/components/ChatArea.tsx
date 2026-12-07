@@ -1,10 +1,9 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react';
 import {
   FolderGit2,
   GitBranch,
   Terminal,
   Globe,
-  ShieldCheck,
   ShieldAlert,
   Sparkles,
   Loader2,
@@ -13,15 +12,18 @@ import {
   Menu,
   Files,
   ChevronDown,
+  ChevronLeft,
   Play,
   FileSearch,
   CheckCircle2,
   GitMerge,
-  Trash2
+  Trash2,
+  Plus,
+  MessageSquarePlus
 } from 'lucide-react';
-import { Project, ConversationDetail, Message } from '../types.ts';
+import { Project, ConversationDetail, AIEngine, SecretPayload, QueuedTurn } from '../types.ts';
 import { MessageCard } from './MessageCard.tsx';
-import { PromptInput } from './PromptInput.tsx';
+import { PromptInput, RunningStatusInfo } from './PromptInput.tsx';
 
 interface ChatAreaProps {
   project: Project | null;
@@ -29,12 +31,22 @@ interface ChatAreaProps {
   onSelectProject?: (id: string) => void;
   conversation: ConversationDetail | null;
   isRunning: boolean;
-  onSendPrompt: (prompt: string, mode: string, effort: string, engine?: string, model?: string) => void;
+  onSendPrompt: (
+    prompt: string,
+    mode?: string,
+    effort?: string,
+    engine?: string,
+    model?: string,
+    secret?: SecretPayload | null
+  ) => void | Promise<boolean | void>;
   onStop: () => void;
+  onNewConversation?: () => void;
+  onOpenChatMode?: () => void;
   activeAssistantMessageId?: string | null;
   securityError?: string | null;
   onDismissSecurityError?: () => void;
   onOpenMobile?: () => void;
+  onBackToSessions?: () => void;
   onOpenProjectFiles?: () => void;
   onMergeWorktree?: () => Promise<void>;
   onDiscardWorktree?: () => Promise<void>;
@@ -42,6 +54,33 @@ interface ChatAreaProps {
   isTerminalOpen?: boolean;
   onTogglePreview?: () => void;
   isPreviewOpen?: boolean;
+  isChatMode?: boolean;
+  isReadOnlyMode?: boolean;
+  scrollTrigger?: string;
+  availableEngines?: AIEngine[];
+  selectedEngine?: string;
+  selectedModel?: string;
+  selectedPlannerModel?: string;
+  selectedExecutorModel?: string;
+  selectedMode?: string;
+  selectedEffort?: string;
+  onEngineChange?: (engineId: string) => void;
+  onModelChange?: (modelId: string) => void;
+  onPlannerModelChange?: (modelId: string) => void;
+  onExecutorModelChange?: (modelId: string) => void;
+  onModeChange?: (mode: string) => void;
+  onEffortChange?: (effort: string) => void;
+  onRefreshEngines?: () => void;
+  isRefreshingEngines?: boolean;
+  restoredDraft?: { id: number; text: string } | null;
+  queuedTurns?: QueuedTurn[];
+  onRemoveQueuedTurn?: (itemId: string) => void;
+  onEditQueuedTurn?: (item: QueuedTurn) => void;
+  onMoveQueuedTurn?: (itemId: string, direction: 'up' | 'down' | 'top') => void;
+  onClearQueue?: () => void;
+  onRunNextQueuedTurn?: () => void;
+  composerNotice?: { id: number; type: 'info' | 'success' | 'error'; text: string } | null;
+  onDismissComposerNotice?: () => void;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
@@ -52,19 +91,50 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   isRunning,
   onSendPrompt,
   onStop,
+  onNewConversation,
+  onOpenChatMode,
   activeAssistantMessageId,
   securityError,
   onDismissSecurityError,
   onOpenMobile,
+  onBackToSessions,
   onOpenProjectFiles,
   onMergeWorktree,
   onDiscardWorktree,
   onToggleTerminal,
   isTerminalOpen,
   onTogglePreview,
-  isPreviewOpen
+  isPreviewOpen,
+  isChatMode,
+  isReadOnlyMode = false,
+  scrollTrigger = 'chat',
+  availableEngines = [],
+  selectedEngine = 'gemini',
+  selectedModel = 'auto',
+  selectedPlannerModel = 'auto',
+  selectedExecutorModel = 'auto',
+  selectedMode = 'auto',
+  selectedEffort = 'high',
+  onEngineChange,
+  onModelChange,
+  onPlannerModelChange,
+  onExecutorModelChange,
+  onModeChange,
+  onEffortChange,
+  onRefreshEngines,
+  isRefreshingEngines = false,
+  restoredDraft = null,
+  queuedTurns = [],
+  onRemoveQueuedTurn,
+  onEditQueuedTurn,
+  onMoveQueuedTurn,
+  onClearQueue,
+  onRunNextQueuedTurn,
+  composerNotice = null,
+  onDismissComposerNotice
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const messagesContentRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [hasNewWhileScrolled, setHasNewWhileScrolled] = useState(false);
@@ -72,10 +142,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [isDiscarding, setIsDiscarding] = useState(false);
   const [worktreeNotice, setWorktreeNotice] = useState<string | null>(null);
 
+  const snapToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || el.clientHeight === 0) return;
+    el.scrollTop = el.scrollHeight;
+  }, []);
+
   // Track if user is reading previous messages so we don't yank their view
   const handleScroll = () => {
-    if (!scrollRef.current) return;
-    const { scrollTop, scrollHeight, clientHeight } = scrollRef.current;
+    const el = scrollRef.current;
+    if (!el || el.clientHeight === 0) return;
+    const { scrollTop, scrollHeight, clientHeight } = el;
     const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
     const isNear = distanceFromBottom < 120;
     isNearBottomRef.current = isNear;
@@ -85,20 +162,57 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
-  // Smooth jitter-free auto scroll to bottom only when user is near bottom
+  // Always reset to bottom when entering a session or becoming visible (e.g. mobile inbox -> dialog)
+  useLayoutEffect(() => {
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    setHasNewWhileScrolled(false);
+
+    snapToBottom();
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      snapToBottom();
+      raf2 = requestAnimationFrame(() => {
+        snapToBottom();
+      });
+    });
+
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [conversation?.id, project?.id, scrollTrigger, snapToBottom]);
+
+  // Smooth jitter-free auto scroll to bottom when new messages arrive and user is near bottom
   useEffect(() => {
     if (!scrollRef.current) return;
 
     if (isNearBottomRef.current) {
-      requestAnimationFrame(() => {
-        if (scrollRef.current && isNearBottomRef.current) {
-          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      const raf = requestAnimationFrame(() => {
+        if (isNearBottomRef.current) {
+          snapToBottom();
         }
       });
+      return () => cancelAnimationFrame(raf);
     } else if (isRunning) {
       setHasNewWhileScrolled(true);
     }
-  }, [conversation?.messages, isRunning, securityError]);
+  }, [conversation?.messages, isRunning, securityError, snapToBottom]);
+
+  // Keep pinned to bottom when async content (images, markdown, code blocks) expands layout right after entering
+  const hasMessages = Boolean(conversation?.messages?.length);
+  useEffect(() => {
+    const contentEl = messagesContentRef.current;
+    if (!contentEl || typeof ResizeObserver === 'undefined') return;
+
+    const observer = new ResizeObserver(() => {
+      if (isNearBottomRef.current) {
+        snapToBottom();
+      }
+    });
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [conversation?.id, scrollTrigger, hasMessages, snapToBottom]);
 
   const scrollToBottom = () => {
     if (scrollRef.current) {
@@ -109,50 +223,70 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
+  const activeEngineObj = availableEngines.find((e) => e.id === selectedEngine) || availableEngines[0];
+  const activeModelObj =
+    activeEngineObj?.models.find((m) => m.id === selectedModel) ||
+    activeEngineObj?.models.find((m) => m.default) ||
+    activeEngineObj?.models[0];
+  const activeModelDisplayName = activeModelObj?.name || (selectedModel === 'auto' ? 'Auto' : selectedModel);
+
   if (!project) {
     return (
       <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-50 dark:bg-zinc-950 overflow-y-auto">
         {/* Top Header */}
-        <header className="h-14 border-b border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-950/95 px-4 flex items-center justify-between shrink-0">
+        <header className="h-14 border-b border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-950/95 px-3 sm:px-4 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <button
               onClick={onOpenMobile}
               data-testid="open-mobile-menu-btn"
-              className="p-1.5 -ml-1 rounded-lg text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer md:hidden"
+              className="p-2 -ml-1 rounded-xl text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer md:hidden"
               title="Открыть меню проектов"
+              aria-label="Открыть список проектов"
             >
               <Menu className="w-5 h-5" />
             </button>
             <span className="font-semibold text-xs text-zinc-800 dark:text-zinc-200 font-mono">AgentNexus Studio</span>
           </div>
-          <span className="text-[11px] font-mono text-zinc-400">Проект не выбран</span>
+          {onOpenChatMode ? (
+            <button
+              type="button"
+              onClick={onOpenChatMode}
+              data-testid="empty-state-chat-btn"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 text-xs font-medium transition cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
+              <span>AI Чат</span>
+            </button>
+          ) : (
+            <span className="text-[11px] font-mono text-zinc-400">Проект не выбран</span>
+          )}
         </header>
 
         {/* Hero Card & Project Grid */}
-        <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 max-w-4xl mx-auto w-full text-center">
-          <div className="w-16 h-16 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 mb-5 shadow-lg shadow-indigo-500/10">
-            <FolderGit2 className="w-8 h-8" />
+        <div className="flex-1 flex flex-col items-center justify-center p-4 sm:p-10 max-w-4xl mx-auto w-full text-center">
+          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400 mb-4 sm:mb-5 shadow-lg shadow-indigo-500/10">
+            <FolderGit2 className="w-7 h-7 sm:w-8 sm:h-8" />
           </div>
 
-          <h1 className="text-2xl sm:text-3xl font-bold text-zinc-900 dark:text-zinc-100 mb-2 font-mono" data-testid="empty-project-heading">
+          <h1 className="text-xl sm:text-3xl font-bold text-zinc-900 dark:text-zinc-100 mb-2 font-mono" data-testid="empty-project-heading">
             Выберите проект
           </h1>
-          <p className="text-sm text-zinc-500 dark:text-zinc-400 max-w-lg mb-8 font-sans">
-            Выберите проект из списка слева или кликните по одной из карточек ниже, чтобы начать диалог с AI-ассистентом.
+          <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-lg mb-6 sm:mb-8 font-sans">
+            Выберите проект из списка или откройте свободный AI Чат, чтобы начать работу с выбранной моделью.
           </p>
 
           {/* Quick Select Projects Grid */}
           {projects && projects.length > 0 && (
-            <div className="w-full max-w-2xl grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
+            <div className="w-full max-w-2xl grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 text-left">
               {projects.map((p) => (
                 <button
                   key={p.id}
                   onClick={() => onSelectProject?.(p.id)}
                   data-testid={`select-project-${p.id}`}
-                  className="p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-indigo-400 dark:hover:border-indigo-500/50 hover:shadow-md transition-all group cursor-pointer flex flex-col justify-between"
+                  className="p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-indigo-400 dark:hover:border-indigo-500/50 hover:shadow-md transition-all group cursor-pointer flex flex-col justify-between active:scale-[0.99]"
                 >
                   <div className="flex items-start gap-2.5 mb-2">
-                    <div className="w-7 h-7 rounded-lg bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-zinc-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 shrink-0 mt-0.5">
+                    <div className="w-8 h-8 rounded-lg bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-zinc-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 shrink-0 mt-0.5">
                       <FolderGit2 className="w-4 h-4" />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -180,7 +314,68 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     );
   }
 
+  const isChat = isChatMode || !!project?.isSystemChat;
   const messages = conversation?.messages || [];
+
+  // Derive live running activity for the sticky status bar strictly above the prompt input
+  const runningStatus: RunningStatusInfo | null = (() => {
+    if (!isRunning) return null;
+    const activeMsg =
+      (activeAssistantMessageId
+        ? messages.find((m) => m.id === activeAssistantMessageId)
+        : null) ||
+      [...messages].reverse().find((m) => m.role === 'assistant' && m.status === 'streaming') ||
+      null;
+
+    const steps = activeMsg?.steps || [];
+    const activeStep = [...steps].reverse().find((s) => s.status === 'active');
+    const rawContent = activeMsg?.content || '';
+    const hasThinking = /<(?:thought|thinking)>/i.test(rawContent);
+    const cleanText = rawContent
+      .replace(/<(?:thought|thinking)>[\s\S]*?(?:<\/(?:thought|thinking)>|$)/gi, '')
+      .trim();
+
+    let label = 'Агент выполняет задачу...';
+    let detail: string | undefined;
+
+    if (activeStep) {
+      label = `Выполняет: ${activeStep.toolName || 'действие'}`;
+      const params = activeStep.toolParams;
+      if (params && typeof params === 'object') {
+        const hint =
+          params.toolSummary ||
+          params.CommandLine ||
+          params.command ||
+          params.Path ||
+          params.path ||
+          params.file_path ||
+          params.query ||
+          '';
+        if (typeof hint === 'string' && hint.trim()) {
+          detail = hint.trim().slice(0, 120);
+        }
+      }
+    } else if (cleanText.length > 0) {
+      label = 'Генерирует ответ...';
+    } else if (hasThinking) {
+      label = 'Размышляет над задачей...';
+    }
+
+    const parsedStart =
+      typeof activeMsg?.created_at === 'number'
+        ? activeMsg.created_at
+        : activeMsg?.created_at
+        ? new Date(activeMsg.created_at).getTime()
+        : null;
+
+    return {
+      label,
+      detail,
+      stepsCount: steps.length,
+      startedAt: parsedStart && Number.isFinite(parsedStart) ? parsedStart : null,
+      modelLabel: activeMsg?.model || activeModelDisplayName
+    };
+  })();
 
   const starterPrompts = [
     {
@@ -209,39 +404,82 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   ];
 
+  const chatStarterPrompts = [
+    {
+      title: '⚡ Быстрый ответ и идеи',
+      description: 'Мгновенный ответ на вопрос, брейншторминг или черновик текста',
+      prompt: 'Помоги структурировать идеи и составь краткий план действий по моей задаче',
+      icon: <Sparkles className="w-4 h-4 text-indigo-500" />
+    },
+    {
+      title: '🧠 Глубокий анализ',
+      description: 'Проработка архитектуры, алгоритмов и многошаговых решений',
+      prompt: 'Спроектируй надежную архитектуру распределенной очереди сообщений с защитой от дубликатов (idempotency)',
+      icon: <FileSearch className="w-4 h-4 text-emerald-500" />
+    },
+    {
+      title: '💡 Оптимизация и алгоритмы',
+      description: 'Советы по ускорению работы, чистоте кода и снижению задержек',
+      prompt: 'Какие паттерны и практики позволяют снизить задержку стриминга в real-time веб-приложениях?',
+      icon: <Play className="w-4 h-4 text-amber-500" />
+    },
+    {
+      title: '📝 Спецификация и документация',
+      description: 'Создание понятных руководств, API-спецификаций и README',
+      prompt: 'Составь понятную структуру документации для REST и WebSocket API сервиса',
+      icon: <CheckCircle2 className="w-4 h-4 text-purple-500" />
+    }
+  ];
+
+  const activeStarters = isChat ? chatStarterPrompts : starterPrompts;
+
   return (
-    <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-50/60 dark:bg-[#090a10] min-w-0 transition-colors duration-200 overflow-hidden relative">
-      {/* Top Header - Fixed / Sticky */}
-      <header className="h-14 border-b border-zinc-200 dark:border-white/10 bg-white/95 dark:bg-[#0c0d14]/95 backdrop-blur px-3 sm:px-6 flex items-center justify-between shrink-0 z-20 sticky top-0">
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 mr-2 sm:mr-4">
-          {/* Mobile hamburger menu toggle */}
-          <button
-            onClick={onOpenMobile}
-            data-testid="open-mobile-menu-btn"
-            className="md:hidden p-1.5 -ml-1 rounded-lg text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition shrink-0 cursor-pointer"
-            title="Открыть список проектов"
-            aria-label="Открыть список проектов"
+    <div className="flex-1 flex flex-col h-full min-h-0 bg-white dark:bg-[#090a10] min-w-0 transition-colors duration-200 overflow-hidden relative">
+      {/* Sub-Header: Shown ONLY in Projects mode (AI Chat uses the clean single TopBar without duplicate headers!) */}
+      {!isChat && (
+      <header className="h-12 border-b border-zinc-200/80 dark:border-white/10 bg-white/95 dark:bg-[#090a10]/95 backdrop-blur px-3.5 sm:px-5 flex items-center justify-between shrink-0 z-20 sticky top-0 gap-2.5">
+        <div className="flex items-center gap-2 min-w-0 flex-1 text-[13px]">
+          {/* Mobile Back to Sessions Inbox button (matches Screenshot 2) */}
+          {onBackToSessions && (
+            <button
+              type="button"
+              data-testid="mobile-back-to-sessions-btn"
+              onClick={onBackToSessions}
+              className="md:hidden p-1.5 -ml-1 rounded-xl text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer shrink-0"
+              title="Назад к списку сессий"
+              aria-label="Назад к сессиям"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+          )}
+          {/* Project / Chat pill */}
+          <span
+            className="inline-flex items-center gap-1.5 font-semibold text-zinc-900 dark:text-zinc-100 shrink-0"
+            title={isChat ? 'Свободный AI Чат' : project.path}
           >
-            <Menu className="w-5 h-5" />
-          </button>
+            {isChat ? (
+              <Sparkles className="w-4 h-4 text-indigo-500 shrink-0" />
+            ) : (
+              <FolderGit2 className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+            )}
+            <span className="truncate max-w-[140px] sm:max-w-[210px]">
+              {isChat ? 'AI Чат' : project.name}
+            </span>
+          </span>
 
-          <div className="w-8 h-8 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
-            <FolderGit2 className="w-4 h-4" />
-          </div>
-
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 sm:gap-2">
-              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate font-mono">
-                {project.name}
-              </h2>
+          {/* Branch or Model badge */}
+          {isChat ? (
+            <span
+              data-testid="chat-mode-model-badge"
+              className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-mono text-[11.5px] shrink-0 max-w-[180px] truncate"
+            >
+              {activeModelDisplayName}
+            </span>
+          ) : (
+            <>
               {project.gitBranch && (
-                <span
-                  title={`Ветка: ${project.gitBranch}`}
-                  className={`items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 font-mono shrink-0 max-w-[90px] sm:max-w-[140px] ${
-                    conversation?.worktree_branch ? 'hidden sm:inline-flex' : 'inline-flex'
-                  }`}
-                >
-                  <GitBranch className="w-2.5 h-2.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-400 font-mono text-[11.5px] shrink-0 max-w-[140px]">
+                  <GitBranch className="w-3 h-3 shrink-0" />
                   <span className="truncate">{project.gitBranch}</span>
                 </span>
               )}
@@ -249,22 +487,29 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 <span
                   data-testid="worktree-header-badge"
                   title={`Изолированный Git Worktree: ${conversation.worktree_branch}`}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-mono shrink-0 max-w-[100px] sm:max-w-[160px]"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-mono text-[11.5px] shrink-0 max-w-[160px]"
                 >
-                  <GitBranch className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <GitBranch className="w-3 h-3 shrink-0" />
                   <span className="truncate">wt: {conversation.worktree_branch}</span>
                 </span>
               )}
-            </div>
-            <p className="text-[10px] sm:text-[11px] text-zinc-500 dark:text-zinc-400 font-mono truncate hidden xs:block">
-              {project.path}
-            </p>
-          </div>
+            </>
+          )}
+
+          {/* Conversation title breadcrumb */}
+          {conversation?.title && (
+            <>
+              <span className="text-zinc-300 dark:text-zinc-700 hidden md:inline">/</span>
+              <span className="text-zinc-600 dark:text-zinc-300 truncate hidden md:inline font-medium">
+                {conversation.title}
+              </span>
+            </>
+          )}
         </div>
 
-        {/* Status, Worktree Actions, File Explorer & Stop button */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-          {conversation?.worktree_branch && onMergeWorktree && (
+        {/* Right: Minimal ghost workspace actions */}
+        <div className="flex items-center gap-1 shrink-0">
+          {!isChat && conversation?.worktree_branch && onMergeWorktree && (
             <button
               type="button"
               data-testid="merge-worktree-btn"
@@ -282,7 +527,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   setIsMerging(false);
                 }
               }}
-              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300 transition cursor-pointer disabled:opacity-50 shrink-0"
+              className="flex items-center gap-1 p-1.5 sm:px-2 sm:py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300 transition cursor-pointer disabled:opacity-50 shrink-0"
               title="Слить изменения из этого Worktree в основную ветку"
             >
               <GitMerge className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -290,7 +535,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </button>
           )}
 
-          {conversation?.worktree_branch && onDiscardWorktree && (
+          {!isChat && conversation?.worktree_branch && onDiscardWorktree && (
             <button
               type="button"
               data-testid="discard-worktree-btn"
@@ -308,7 +553,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   setIsDiscarding(false);
                 }
               }}
-              className="flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs text-rose-600 dark:text-rose-400 transition cursor-pointer disabled:opacity-50 shrink-0"
+              className="flex items-center gap-1 p-1.5 sm:px-1.5 sm:py-1 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs text-rose-600 dark:text-rose-400 transition cursor-pointer disabled:opacity-50 shrink-0"
               title="Удалить изолированный Worktree"
             >
               <Trash2 className="w-3.5 h-3.5 shrink-0" />
@@ -316,80 +561,89 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </button>
           )}
 
-          {onToggleTerminal && (
+          {!isChat && (onOpenProjectFiles || onToggleTerminal || onTogglePreview) && (
+            <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-zinc-100/80 dark:bg-zinc-900/80 border border-zinc-200/70 dark:border-white/5 shrink-0">
+              {onOpenProjectFiles && (
+                <button
+                  type="button"
+                  data-testid="open-files-btn"
+                  onClick={onOpenProjectFiles}
+                  className="flex items-center justify-center gap-1.5 p-1.5 sm:px-2 sm:py-1 rounded-lg hover:bg-white dark:hover:bg-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300 transition cursor-pointer shrink-0 active:scale-95"
+                  title="Файлы проекта и Git Diff"
+                  aria-label="Файлы и Git"
+                >
+                  <Files className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-indigo-500" />
+                  <span className="hidden lg:inline">Файлы</span>
+                </button>
+              )}
+
+              {onToggleTerminal && (
+                <button
+                  type="button"
+                  data-testid="toggle-terminal-btn"
+                  onClick={onToggleTerminal}
+                  className={`flex items-center justify-center gap-1.5 p-1.5 sm:px-2 sm:py-1 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 active:scale-95 ${
+                    isTerminalOpen
+                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-2xs'
+                      : 'hover:bg-white dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                  }`}
+                  title="Встроенный терминал PTY (Ctrl+`)"
+                  aria-label="Терминал"
+                >
+                  <Terminal className={`w-4 h-4 sm:w-3.5 sm:h-3.5 ${isTerminalOpen ? 'text-white' : 'text-emerald-500'}`} />
+                  <span className="hidden lg:inline">Терминал</span>
+                </button>
+              )}
+
+              {onTogglePreview && (
+                <button
+                  type="button"
+                  data-testid="toggle-preview-btn"
+                  onClick={onTogglePreview}
+                  className={`flex items-center justify-center gap-1.5 p-1.5 sm:px-2 sm:py-1 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 active:scale-95 ${
+                    isPreviewOpen
+                      ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-2xs'
+                      : 'hover:bg-white dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                  }`}
+                  title="Live Preview веб-приложения (Alt+P)"
+                  aria-label="Предпросмотр"
+                >
+                  <Globe className={`w-4 h-4 sm:w-3.5 sm:h-3.5 ${isPreviewOpen ? 'text-white' : 'text-blue-500'}`} />
+                  <span className="hidden lg:inline">Превью</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {onNewConversation && (
             <button
               type="button"
-              data-testid="toggle-terminal-btn"
-              onClick={onToggleTerminal}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 ${
-                isTerminalOpen
-                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs'
-                  : 'bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
-              }`}
-              title="Открыть встроенный веб-терминал PTY"
+              data-testid="header-new-chat-btn"
+              onClick={onNewConversation}
+              className="flex items-center justify-center p-2 sm:p-1.5 rounded-lg text-zinc-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition cursor-pointer shrink-0 active:scale-95"
+              title="Начать новый диалог (Ctrl+N)"
+              aria-label="Новый диалог"
             >
-              <Terminal className={`w-3.5 h-3.5 ${isTerminalOpen ? 'text-white' : 'text-emerald-500'}`} />
-              <span className="hidden sm:inline">Терминал</span>
+              <MessageSquarePlus className="w-4 h-4" />
             </button>
           )}
 
-          {onTogglePreview && (
-            <button
-              type="button"
-              data-testid="toggle-preview-btn"
-              onClick={onTogglePreview}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 ${
-                isPreviewOpen
-                  ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-xs'
-                  : 'bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
-              }`}
-              title="Открыть встроенный Live Preview веб-приложения"
-            >
-              <Globe className={`w-3.5 h-3.5 ${isPreviewOpen ? 'text-white' : 'text-blue-500'}`} />
-              <span className="hidden sm:inline">Предпросмотр</span>
-            </button>
-          )}
-
-          {onOpenProjectFiles && (
-            <button
-              type="button"
-              data-testid="open-files-btn"
-              onClick={onOpenProjectFiles}
-              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-300 transition cursor-pointer shrink-0"
-              title="Просмотр файлов проекта и Git Diff"
-            >
-              <Files className="w-3.5 h-3.5 text-indigo-500" />
-              <span>Файлы и Git</span>
-            </button>
-          )}
-
-          {isRunning ? (
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <div className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-xs bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/20 font-mono">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400" />
-                <span className="hidden sm:inline">Выполняется в фоне</span>
-                <span className="sm:hidden text-[11px]">В фоне</span>
-              </div>
+          {isRunning && (
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 onClick={onStop}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition shadow-sm cursor-pointer"
+                className="flex items-center gap-1.5 p-2 sm:px-2.5 sm:py-1 rounded-xl sm:rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition shadow-sm cursor-pointer"
                 title="Прервать выполнение"
               >
-                <Square className="w-3 h-3 fill-current" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin sm:hidden" />
+                <Square className="w-3 h-3 fill-current hidden sm:inline" />
                 <span className="hidden sm:inline">Прервать</span>
               </button>
-            </div>
-          ) : (
-            <div className={`items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-xs bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border border-zinc-200 dark:border-zinc-800 font-mono shrink-0 ${
-              conversation?.worktree_branch ? 'hidden xs:flex' : 'flex'
-            }`}>
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              <span className="hidden sm:inline">Ожидание задач</span>
-              <span className="sm:hidden text-[11px]">Готов</span>
             </div>
           )}
         </div>
       </header>
+      )}
 
       {/* Worktree Action Feedback Banner */}
       {worktreeNotice && (
@@ -407,18 +661,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       )}
 
-      {/* Security & Resilience Banner */}
-      <div className="px-3 sm:px-6 py-1 bg-zinc-100/60 dark:bg-[#0c0d14]/60 border-b border-zinc-200 dark:border-white/5 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0 truncate">
-          <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-          <span className="truncate">Сессия в фоне: вкладку браузера можно закрывать в любой момент.</span>
-        </div>
-      </div>
-
       {/* Messages Scroll Area - Scrollable middle */}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        data-testid="messages-scroll-area"
         className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3 sm:p-6 space-y-4 overscroll-contain relative"
       >
         {/* Security Warning Banner if Blocked */}
@@ -447,37 +694,39 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         )}
 
         {messages.length === 0 ? (
-          <div className="max-w-2xl mx-auto my-8 sm:my-12 text-center space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-600/10 border border-indigo-200 dark:border-indigo-500/20 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto shadow-xs">
-              <Sparkles className="w-6 h-6" />
+          <div className="max-w-2xl mx-auto my-10 sm:my-14 text-center space-y-4 px-2">
+            <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-600/15 border border-indigo-200 dark:border-indigo-500/25 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto shadow-xs">
+              <Sparkles className="w-7 h-7" />
             </div>
-            <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-200">
-              Рабочее пространство проекта {project.name}
+            <h3 className="text-xl sm:text-2xl font-semibold text-zinc-900 dark:text-zinc-100 tracking-[-0.01em]" data-testid="chat-welcome-title">
+              {isChat ? 'Чем могу помочь?' : `Рабочее пространство проекта ${project.name}`}
             </h3>
-            <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed max-w-md mx-auto">
-              Задайте мульти-агентам задачу: выберите быстрый сценарий ниже или введите собственный промпт в поле ввода.
+            <p className="text-sm text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-md mx-auto">
+              {isChat
+                ? `Модель: ${activeModelDisplayName}. Задайте вопрос или прикрепите файлы.`
+                : 'Задайте мульти-агентам задачу: выберите быстрый сценарий ниже или введите собственный промпт.'}
             </p>
 
             {/* Smart Starter Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left pt-2 max-w-xl mx-auto">
-              {starterPrompts.map((card, i) => (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left pt-3 max-w-xl mx-auto">
+              {activeStarters.map((card, i) => (
                 <button
                   key={i}
                   type="button"
                   data-testid={`starter-prompt-card-${i}`}
-                  onClick={() => !isRunning && onSendPrompt(card.prompt, 'auto', 'high')}
+                  onClick={() => !isRunning && onSendPrompt(card.prompt)}
                   disabled={isRunning}
-                  className="p-3 bg-white dark:bg-[#0e1019] hover:bg-zinc-50 dark:hover:bg-[#131624] border border-zinc-200 dark:border-white/10 hover:border-indigo-400 dark:hover:border-indigo-500/50 rounded-xl text-xs transition-all group cursor-pointer shadow-xs text-left flex items-start gap-2.5"
+                  className="p-3.5 bg-white dark:bg-[#111420] hover:bg-zinc-50/90 dark:hover:bg-[#161a2a] border border-zinc-200/90 dark:border-white/10 hover:border-indigo-400 dark:hover:border-indigo-500/50 rounded-2xl text-sm transition-all group cursor-pointer shadow-xs hover:shadow-md hover:-translate-y-0.5 text-left flex items-start gap-3 active:scale-[0.99] disabled:opacity-50 disabled:pointer-events-none"
                 >
-                  <div className="p-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 shrink-0 mt-0.5">
+                  <div className="p-2 rounded-xl bg-zinc-100/90 dark:bg-white/[0.06] border border-zinc-200/60 dark:border-white/[0.06] shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
                     {card.icon}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-zinc-900 dark:text-zinc-200 mb-0.5 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 flex items-center justify-between">
+                    <div className="font-semibold text-zinc-900 dark:text-zinc-100 mb-0.5 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 flex items-center justify-between text-[14px]">
                       <span>{card.title}</span>
-                      <span className="text-[10px] text-indigo-500 opacity-0 group-hover:opacity-100 transition-opacity">Запустить →</span>
+                      <span className="text-xs text-indigo-500 opacity-0 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all">→</span>
                     </div>
-                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug font-sans">
+                    <div className="text-[12.5px] text-zinc-500 dark:text-zinc-400 leading-snug font-sans">
                       {card.description}
                     </div>
                   </div>
@@ -485,12 +734,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               ))}
             </div>
 
-            <div className="pt-3 max-w-md mx-auto text-[11px] text-zinc-400 dark:text-zinc-500 font-mono">
-              Директория проекта: <code className="text-indigo-600 dark:text-indigo-400 font-semibold">{project.path}</code>
-            </div>
+            {!isChat && (
+              <div className="pt-3 max-w-lg mx-auto space-y-2">
+                <div className="text-[11px] text-zinc-400 dark:text-zinc-500 font-mono truncate">
+                  Директория: <code className="text-indigo-600 dark:text-indigo-400 font-semibold">{project.path}</code>
+                </div>
+                <div className="hidden sm:flex items-center justify-center gap-3 text-[11px] text-zinc-400 dark:text-zinc-500">
+                  <span className="inline-flex items-center gap-1"><kbd className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 font-mono text-[10px]">Ctrl+K</kbd> поиск</span>
+                  <span className="inline-flex items-center gap-1"><kbd className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 font-mono text-[10px]">Ctrl+N</kbd> новый диалог</span>
+                  <span className="inline-flex items-center gap-1"><kbd className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 font-mono text-[10px]">Ctrl+`</kbd> терминал</span>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
-          <div className="max-w-4xl mx-auto w-full space-y-2 min-w-0">
+          <div ref={messagesContentRef} className="max-w-3xl mx-auto w-full space-y-2 min-w-0" data-testid="messages-column">
             {messages.map((msg, index) => {
               const subsequentMessages = messages.slice(index + 1);
               const isHistoric = subsequentMessages.length > 0;
@@ -501,9 +759,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   isStreaming={isRunning && msg.id === activeAssistantMessageId}
                   disabled={isRunning}
                   isHistoric={isHistoric}
+                  projects={projects}
+                  currentProjectId={project?.id || null}
+                  onSwitchProject={onSelectProject}
                   onSelectOption={(optionText) => {
                     if (!isRunning) {
-                      onSendPrompt(optionText, 'auto', 'high');
+                      onSendPrompt(optionText);
                     }
                   }}
                 />
@@ -513,29 +774,63 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         )}
       </div>
 
-      {/* Floating Scroll to Bottom Button */}
-      {showScrollBottom && (
-        <button
-          type="button"
-          onClick={scrollToBottom}
-          data-testid="scroll-bottom-btn"
-          className="absolute bottom-28 right-4 sm:right-8 z-30 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200 border border-zinc-300 dark:border-zinc-700 shadow-xl hover:shadow-2xl text-xs font-medium hover:border-indigo-500 transition-all cursor-pointer animate-in fade-in duration-150"
-          title="Прокрутить к последнему сообщению"
-        >
-          <ChevronDown className="w-3.5 h-3.5" />
-          <span>Вниз</span>
-          {hasNewWhileScrolled && (
-            <span className="w-2 h-2 rounded-full bg-indigo-500 animate-ping" />
-          )}
-        </button>
-      )}
-
-      {/* Input area - Fixed / Sticky Bottom */}
-      <div className="shrink-0 sticky bottom-0 z-30 w-full min-w-0">
+      {/* Input area - Fixed / Sticky Bottom with smooth top fade & Scroll-to-Bottom button */}
+      <div className="shrink-0 sticky bottom-0 z-30 w-full min-w-0 relative">
+        <div
+          className="pointer-events-none absolute -top-6 inset-x-0 h-6 bg-gradient-to-t from-white/95 dark:from-[#090a10]/95 to-transparent"
+          aria-hidden="true"
+        />
+        {showScrollBottom && (
+          <button
+            type="button"
+            onClick={scrollToBottom}
+            data-testid="scroll-bottom-btn"
+            className="absolute -top-12 right-4 sm:right-8 z-40 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md text-zinc-800 dark:text-zinc-100 border border-zinc-200/90 dark:border-white/15 shadow-lg hover:shadow-xl text-xs font-medium hover:border-indigo-500 transition-all cursor-pointer animate-in fade-in duration-150"
+            title="Прокрутить к последнему сообщению"
+          >
+            <ChevronDown className="w-4 h-4" />
+            <span>Вниз</span>
+            {hasNewWhileScrolled && (
+              <span className="w-2 h-2 rounded-full bg-indigo-500 animate-ping" />
+            )}
+          </button>
+        )}
         <PromptInput
           onSend={onSendPrompt}
           onStop={onStop}
           isRunning={isRunning}
+          runningStatus={runningStatus}
+          isChatMode={isChat}
+          isReadOnlyMode={isReadOnlyMode}
+          projectName={!isChat ? project?.name : undefined}
+          projectPath={!isChat ? project?.path : undefined}
+          projects={!isChat ? projects : []}
+          selectedProjectId={!isChat ? project?.id : null}
+          onSelectProject={!isChat ? onSelectProject : undefined}
+          restoredDraft={restoredDraft}
+          queuedTurns={queuedTurns}
+          onRemoveQueuedTurn={onRemoveQueuedTurn}
+          onEditQueuedTurn={onEditQueuedTurn}
+          onMoveQueuedTurn={onMoveQueuedTurn}
+          onClearQueue={onClearQueue}
+          onRunNextQueuedTurn={onRunNextQueuedTurn}
+          composerNotice={composerNotice}
+          onDismissComposerNotice={onDismissComposerNotice}
+          availableEngines={availableEngines}
+          engine={selectedEngine}
+          model={selectedModel}
+          plannerModel={selectedPlannerModel}
+          executorModel={selectedExecutorModel}
+          mode={selectedMode}
+          effort={selectedEffort}
+          onEngineChange={onEngineChange}
+          onModelChange={onModelChange}
+          onPlannerModelChange={onPlannerModelChange}
+          onExecutorModelChange={onExecutorModelChange}
+          onModeChange={onModeChange}
+          onEffortChange={onEffortChange}
+          onRefreshEngines={onRefreshEngines}
+          isRefreshingEngines={isRefreshingEngines}
         />
       </div>
     </div>

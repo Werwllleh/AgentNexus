@@ -10,20 +10,50 @@ export class OpenAIEngine extends BaseEngine {
     return !!process.env.OPENAI_API_KEY;
   }
 
+  getUnavailableReason() {
+    return this.isAvailable() ? undefined : 'Не задан OPENAI_API_KEY в .env';
+  }
+
   getModels() {
     return [
-      { id: 'gpt-4o', name: 'GPT-4o (Omni)', badge: 'Рекомендуется', default: true },
-      { id: 'o3-mini', name: 'o3-mini (Reasoning)', badge: 'Глубокие вычисления' },
-      { id: 'gpt-4o-mini', name: 'GPT-4o Mini', badge: 'Быстрый' }
+      {
+        id: 'gpt-4o',
+        name: 'GPT-4o (Omni)',
+        badge: 'Рекомендуется',
+        default: true,
+        supportsEffort: false,
+        supportsMode: false
+      },
+      {
+        id: 'o3-mini',
+        name: 'o3-mini (Reasoning)',
+        badge: 'Глубокие вычисления',
+        supportsEffort: true,
+        supportsMode: false
+      },
+      {
+        id: 'gpt-4o-mini',
+        name: 'GPT-4o Mini',
+        badge: 'Быстрый',
+        supportsEffort: false,
+        supportsMode: false
+      }
     ];
+  }
+
+  resolveEffectiveModel(requestedModel) {
+    if (!requestedModel || requestedModel === 'auto') return 'gpt-4o';
+    const validIds = new Set(this.getModels().map((m) => m.id));
+    return validIds.has(requestedModel) ? requestedModel : 'gpt-4o';
   }
 
   /**
    * Spawns or initiates a streaming turn for OpenAI API.
    * Returns a mockable child process interface with stdout and event emitter.
    */
-  spawnProcess({ projectPath, prompt, model = 'gpt-4o' }) {
+  spawnProcess({ projectPath, prompt, model = 'gpt-4o', effort = 'high', history = [] }) {
     const apiKey = process.env.OPENAI_API_KEY;
+    const effectiveModel = this.resolveEffectiveModel(model);
     const abortController = new AbortController();
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -44,7 +74,30 @@ export class OpenAIEngine extends BaseEngine {
       return child;
     }
 
-    // Native fetch stream from OpenAI API
+    const mappedHistory = Array.isArray(history)
+      ? history
+          .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+          .slice(-16)
+          .map((m) => ({ role: m.role, content: m.content }))
+      : [];
+
+    const requestBody = {
+      model: effectiveModel,
+      messages: [
+        {
+          role: 'system',
+          content: `You are an expert software engineer assistant working inside project directory ${projectPath}.`
+        },
+        ...mappedHistory,
+        { role: 'user', content: prompt }
+      ],
+      stream: true
+    };
+
+    if (effectiveModel.startsWith('o') && ['low', 'medium', 'high'].includes(effort)) {
+      requestBody.reasoning_effort = effort;
+    }
+
     (async () => {
       try {
         const res = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -54,17 +107,7 @@ export class OpenAIEngine extends BaseEngine {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${apiKey}`
           },
-          body: JSON.stringify({
-            model: model || 'gpt-4o',
-            messages: [
-              {
-                role: 'system',
-                content: `You are an expert software engineer assistant working inside project directory ${projectPath}.`
-              },
-              { role: 'user', content: prompt }
-            ],
-            stream: true
-          })
+          body: JSON.stringify(requestBody)
         });
 
         if (!res.ok) {
@@ -96,23 +139,25 @@ export class OpenAIEngine extends BaseEngine {
               const parsed = JSON.parse(dataStr);
               const delta = parsed.choices?.[0]?.delta?.content;
               if (delta) {
-                const eventPayload = JSON.stringify({
-                  event: 'step_update',
-                  step_update: {
-                    step_type: 'agent_response',
-                    text_delta: delta
-                  }
-                }) + '\n';
+                const eventPayload =
+                  JSON.stringify({
+                    event: 'step_update',
+                    step_update: {
+                      step_type: 'agent_response',
+                      text_delta: delta
+                    }
+                  }) + '\n';
                 child.stdout.emit('data', Buffer.from(eventPayload));
               }
-            } catch { /* ignore parse error */ }
+            } catch {
+              /* ignore parse error */
+            }
           }
         }
 
         child.emit('close', 0);
       } catch (err) {
         if (err.name === 'AbortError') {
-          // Process was killed intentionally
           return;
         }
         child.stderr.emit('data', Buffer.from(`OpenAI connection error: ${err.message}\n`));

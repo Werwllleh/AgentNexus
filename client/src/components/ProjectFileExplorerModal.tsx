@@ -11,6 +11,7 @@ import {
   FileDiff,
   Loader2,
   ArrowUp,
+  ArrowLeft,
   ChevronRight,
   GitCommit,
   UploadCloud,
@@ -156,7 +157,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
       data-testid="project-files-modal"
       className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-200"
     >
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden flex flex-col h-[85vh]">
+      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden flex flex-col h-[90dvh] sm:h-[85vh]">
         {/* Header toolbar */}
         <div className="px-3 sm:px-5 py-2.5 sm:py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between shrink-0 bg-zinc-50/50 dark:bg-zinc-950/40 gap-2">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -210,8 +211,8 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                     : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
-                <span className="hidden sm:inline">Git Manager & Diff</span>
-                <span className="sm:hidden">Git</span>
+                <span className="hidden sm:inline">Git Diff</span>
+                <span className="sm:hidden">Git Diff</span>
                 {gitStatus && !gitStatus.isClean && (
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
                 )}
@@ -229,16 +230,20 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
           </div>
         </div>
 
-        {/* Tab 1: File Explorer and Code Preview */}
+        {/* Tab 1: File Explorer and Code Preview (Master-Detail on mobile, Split Pane on md+) */}
         {activeTab === 'files' && (
           <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
-            {/* Left Column: Directory items */}
-            <div className="w-full md:w-72 border-r border-zinc-200 dark:border-zinc-800 flex flex-col bg-zinc-50/60 dark:bg-zinc-950/40 shrink-0">
-              <div className="p-2 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs">
+            {/* Left Column: Directory items (hidden on mobile while viewing a file) */}
+            <div
+              className={`${
+                selectedFile ? 'hidden md:flex' : 'flex flex-1 md:flex-none'
+              } w-full md:w-72 md:border-r border-zinc-200 dark:border-zinc-800 flex-col bg-zinc-50/60 dark:bg-zinc-950/40 min-h-0 shrink-0`}
+            >
+              <div className="p-2 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs shrink-0">
                 <button
                   onClick={() => browseData?.parentPath && loadFolder(browseData.parentPath)}
                   disabled={!browseData?.parentPath || !browseData.parentPath.startsWith(project.path)}
-                  className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 disabled:opacity-30 cursor-pointer"
+                  className="p-1.5 sm:p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 disabled:opacity-30 cursor-pointer"
                   title="На уровень выше"
                 >
                   <ArrowUp className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-400" />
@@ -248,7 +253,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                 </span>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-2 space-y-0.5 font-mono text-xs">
+              <div className="flex-1 overflow-y-auto p-2 space-y-0.5 font-mono text-xs overscroll-contain">
                 {isLoading && !selectedFile && (
                   <div className="p-4 text-center text-xs text-zinc-400">
                     <Loader2 className="w-4 h-4 animate-spin mx-auto mb-1 text-indigo-500" />
@@ -260,7 +265,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                   <button
                     key={item.path}
                     onClick={() => item.isDirectory ? loadFolder(item.path) : handleOpenFile(item.path)}
-                    className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition flex items-center gap-2 group cursor-pointer"
+                    className="w-full text-left px-2.5 py-2 sm:px-2 sm:py-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition flex items-center gap-2 group cursor-pointer"
                   >
                     {item.isDirectory ? (
                       <Folder className="w-4 h-4 text-amber-500 shrink-0" />
@@ -271,24 +276,39 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                       {item.name}
                     </span>
                     {item.isDirectory && (
-                      <ChevronRight className="w-3 h-3 text-zinc-400 opacity-0 group-hover:opacity-100 shrink-0" />
+                      <ChevronRight className="w-3.5 h-3.5 text-zinc-400 md:opacity-0 md:group-hover:opacity-100 shrink-0" />
                     )}
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Right Column: File Content Viewer */}
-            <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-zinc-950 overflow-hidden">
+            {/* Right Column: File Content Viewer (full height on mobile when a file is open) */}
+            <div
+              className={`${
+                selectedFile ? 'flex' : 'hidden md:flex'
+              } flex-1 flex-col min-h-0 bg-white dark:bg-zinc-950 overflow-hidden`}
+            >
               {selectedFile ? (
                 <>
-                  <div className="px-4 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 flex items-center justify-between text-xs font-mono text-zinc-600 dark:text-zinc-400 shrink-0">
-                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                      {selectedFile.name}
-                    </span>
-                    <span>{(selectedFile.size / 1024).toFixed(1)} KB</span>
+                  <div className="px-3 sm:px-4 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 flex items-center justify-between gap-2 text-xs font-mono text-zinc-600 dark:text-zinc-400 shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <button
+                        type="button"
+                        data-testid="mobile-back-to-files-btn"
+                        onClick={() => setSelectedFile(null)}
+                        className="md:hidden flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-200/80 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-[11px] font-sans font-medium cursor-pointer shrink-0"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Файлы</span>
+                      </button>
+                      <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                        {selectedFile.name}
+                      </span>
+                    </div>
+                    <span className="shrink-0">{(selectedFile.size / 1024).toFixed(1)} KB</span>
                   </div>
-                  <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-wrap select-text bg-white dark:bg-zinc-950">
+                  <pre className="flex-1 overflow-auto p-3 sm:p-4 text-xs font-mono text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-wrap select-text bg-white dark:bg-zinc-950">
                     {selectedFile.content}
                   </pre>
                 </>
@@ -316,6 +336,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                   <div className="flex items-center gap-2">
                     <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-mono font-semibold bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200">
                       <GitBranch className="w-3.5 h-3.5 text-indigo-500" />
+                      <span className="text-zinc-400 font-normal">Ветка:</span>
                       <span>{gitStatus.branch || 'HEAD'}</span>
                     </span>
                     <span

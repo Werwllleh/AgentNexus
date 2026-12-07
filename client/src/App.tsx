@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Project, Conversation, ConversationDetail, Message, Step, VersionInfo } from './types.ts';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Project, Conversation, ConversationDetail, Message, Step, VersionInfo, AppMode, AIEngine, SecretPayload, AuthUser, UserUsageCounts, ProjectMismatchInfo, QueuedTurn } from './types.ts';
 import {
   fetchProjects,
+  fetchProject,
+  fetchAllConversations,
   fetchConversations,
   fetchConversation,
   createConversation,
@@ -9,16 +11,23 @@ import {
   deleteConversation,
   sendPrompt,
   stopConversation,
+  removeQueuedTurn,
+  moveQueuedTurn,
+  clearQueuedTurns,
+  runNextQueuedTurn,
   checkAuth,
   refreshSession,
   logout,
   fetchVersionInfo,
+  fetchEngines,
   mergeWorktree,
   discardWorktree
 } from './services/api.ts';
 import { wsClient } from './services/websocket.ts';
 import { Theme, getInitialTheme, applyTheme } from './services/theme.ts';
 import { Sidebar } from './components/Sidebar.tsx';
+import { SessionsInbox } from './components/SessionsInbox.tsx';
+import { TopBar } from './components/TopBar.tsx';
 import { ChatArea } from './components/ChatArea.tsx';
 import { LoginView } from './components/LoginView.tsx';
 import { DirectoryPickerModal } from './components/DirectoryPickerModal.tsx';
@@ -28,6 +37,10 @@ import { TerminalDrawer } from './components/TerminalDrawer.tsx';
 import { WebPreviewDrawer } from './components/WebPreviewDrawer.tsx';
 import { NotificationSettingsModal } from './components/NotificationSettingsModal.tsx';
 import { UpdateModal } from './components/UpdateModal.tsx';
+import { ImportSessionModal } from './components/ImportSessionModal.tsx';
+import { AdminPanel } from './components/AdminPanel.tsx';
+import { ProfileModal } from './components/ProfileModal.tsx';
+import { ProjectMismatchModal } from './components/ProjectMismatchModal.tsx';
 import {
   initServiceWorker,
   notifyAgentTurnDone,
@@ -37,20 +50,84 @@ import {
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [userUsage, setUserUsage] = useState<UserUsageCounts | null>(null);
+  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [appMode, setAppMode] = useState<AppMode>('projects');
+  const [lastUserProjectId, setLastUserProjectId] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [chatProject, setChatProject] = useState<Project | null>(null);
   const [isProjectsLoaded, setIsProjectsLoaded] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     return new URLSearchParams(window.location.search).get('project');
   });
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [allSessions, setAllSessions] = useState<Conversation[]>([]);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
+  const [mobileView, setMobileView] = useState<'sessions' | 'chat'>('sessions');
+  const pendingConversationIdRef = useRef<string | null>(null);
   const [conversationDetail, setConversationDetail] = useState<ConversationDetail | null>(null);
+  const conversationDetailRef = useRef<ConversationDetail | null>(null);
+  conversationDetailRef.current = conversationDetail;
+  const sendingConvIdRef = useRef<string | null>(null);
+  const lastPromptSentRef = useRef<{ convId: string; ts: number } | null>(null);
+  const detailFetchSeqRef = useRef<number>(0);
   const [isRunning, setIsRunning] = useState(false);
+  const isRunningRef = useRef(false);
+  isRunningRef.current = isRunning;
   const [activeAssistantMsgId, setActiveAssistantMsgId] = useState<string | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [securityError, setSecurityError] = useState<string | null>(null);
+  const [projectMismatchState, setProjectMismatchState] = useState<{
+    info: ProjectMismatchInfo;
+    pendingSend: {
+      promptText: string;
+      mode?: string;
+      effort?: string;
+      engine?: string;
+      model?: string;
+      plannerModel?: string;
+      executorModel?: string;
+      secret?: SecretPayload | null;
+    };
+  } | null>(null);
+  const [restoredDraft, setRestoredDraft] = useState<{ id: number; text: string } | null>(null);
+  const [queuedTurns, setQueuedTurns] = useState<QueuedTurn[]>([]);
+  const [composerNotice, setComposerNotice] = useState<{
+    id: number;
+    type: 'info' | 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const composerNoticeTimerRef = useRef<number | null>(null);
+
+  const showComposerNotice = useCallback(
+    (type: 'info' | 'success' | 'error', text: string, durationMs = 3500) => {
+      if (composerNoticeTimerRef.current) {
+        window.clearTimeout(composerNoticeTimerRef.current);
+      }
+      setComposerNotice({ id: Date.now(), type, text });
+      if (durationMs > 0) {
+        composerNoticeTimerRef.current = window.setTimeout(() => {
+          setComposerNotice(null);
+          composerNoticeTimerRef.current = null;
+        }, durationMs);
+      }
+    },
+    []
+  );
+
+  const syncConversationQueueCount = useCallback((convId: string | null | undefined, count: number) => {
+    if (!convId) return;
+    setConversations((prev) =>
+      prev.map((c) => (c.id === convId ? { ...c, queuedCount: count } : c))
+    );
+    setAllSessions((prev) =>
+      prev.map((c) => (c.id === convId ? { ...c, queuedCount: count } : c))
+    );
+  }, []);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isDirectoryPickerOpen, setIsDirectoryPickerOpen] = useState(false);
   const [isProjectFilesOpen, setIsProjectFilesOpen] = useState(false);
   const [isCreateWorktreeOpen, setIsCreateWorktreeOpen] = useState(false);
@@ -58,7 +135,116 @@ export const App: React.FC = () => {
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
+  const [isImportSessionOpen, setIsImportSessionOpen] = useState(false);
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
+
+  // Unified AI Engine / Model / Mode / Effort state (lifted from PromptInput so Starter Cards,
+  // Interactive Question 1-click replies, Chat Mode, and Projects Mode stay 100% consistent)
+  const [availableEngines, setAvailableEngines] = useState<AIEngine[]>([]);
+  const [isRefreshingEngines, setIsRefreshingEngines] = useState(false);
+  const [selectedEngine, setSelectedEngine] = useState<string>(() => {
+    const saved = localStorage.getItem('nexus_engine');
+    if (saved === 'gemini-chat') return 'gemini';
+    return saved || 'gemini';
+  });
+  const [selectedModel, setSelectedModel] = useState<string>(() => {
+    return localStorage.getItem('nexus_model') || 'auto';
+  });
+  const [selectedPlannerModel, setSelectedPlannerModel] = useState<string>(() => {
+    return localStorage.getItem('nexus_planner_model') || 'auto';
+  });
+  const [selectedExecutorModel, setSelectedExecutorModel] = useState<string>(() => {
+    return localStorage.getItem('nexus_executor_model') || 'auto';
+  });
+  const [selectedMode, setSelectedMode] = useState<string>(() => {
+    return localStorage.getItem('nexus_mode') || 'auto';
+  });
+  const [selectedEffort, setSelectedEffort] = useState<string>(() => {
+    return localStorage.getItem('nexus_effort') || 'high';
+  });
+
+  // Persist selections in localStorage
+  useEffect(() => {
+    localStorage.setItem('nexus_engine', selectedEngine);
+  }, [selectedEngine]);
+
+  useEffect(() => {
+    localStorage.setItem('nexus_model', selectedModel);
+  }, [selectedModel]);
+
+  useEffect(() => {
+    localStorage.setItem('nexus_planner_model', selectedPlannerModel);
+  }, [selectedPlannerModel]);
+
+  useEffect(() => {
+    localStorage.setItem('nexus_executor_model', selectedExecutorModel);
+  }, [selectedExecutorModel]);
+
+  useEffect(() => {
+    localStorage.setItem('nexus_mode', selectedMode);
+  }, [selectedMode]);
+
+  useEffect(() => {
+    localStorage.setItem('nexus_effort', selectedEffort);
+  }, [selectedEffort]);
+
+  // Load AI engines & validate saved selection for the active context ('chat' | 'projects')
+  const loadEngines = useCallback(async (forceRefresh = false, contextOverride?: 'chat' | 'projects') => {
+    setIsRefreshingEngines(true);
+    try {
+      const ctx = contextOverride || (appMode === 'chat' ? 'chat' : 'projects');
+      const engines = await fetchEngines(forceRefresh, ctx);
+      setAvailableEngines(engines);
+
+      setSelectedEngine((prevEng) => {
+        let cur = engines.find((e) => e.id === prevEng && e.isAvailable !== false);
+        if (!cur) {
+          cur = engines.find((e) => e.isAvailable !== false) || engines[0];
+        }
+        const nextEngId = cur?.id || 'gemini';
+
+        if (cur && cur.models.length > 0) {
+          setSelectedModel((prevMod) => {
+            if (cur!.models.some((m) => m.id === prevMod)) return prevMod;
+            const def = cur!.models.find((m) => m.default) || cur!.models[0];
+            return def.id;
+          });
+        }
+
+        const geminiEng = engines.find((e) => e.id === 'gemini');
+        if (geminiEng && geminiEng.models.length > 0) {
+          const validSub = (id: string) =>
+            id === 'auto' || geminiEng.models.some((m) => m.id === id && m.id !== 'auto' && !m.isOrchestrator);
+          setSelectedPlannerModel((prev) => (validSub(prev) ? prev : 'auto'));
+          setSelectedExecutorModel((prev) => (validSub(prev) ? prev : 'auto'));
+        }
+        return nextEngId;
+      });
+    } catch (err) {
+      console.warn('Failed to fetch engines:', err);
+    } finally {
+      setIsRefreshingEngines(false);
+    }
+  }, [appMode]);
+
+  const handleEngineChange = useCallback(
+    (newEngineId: string) => {
+      const target = availableEngines.find((e) => e.id === newEngineId);
+      if (target && target.isAvailable === false) return;
+      setSelectedEngine(newEngineId);
+      if (target && target.models.length > 0) {
+        const def = target.models.find((m) => m.default) || target.models[0];
+        setSelectedModel(def.id);
+      }
+    },
+    [availableEngines]
+  );
+
+  const activeModelDisplayName = useMemo(() => {
+    const eng = availableEngines.find((e) => e.id === selectedEngine) || availableEngines[0];
+    const mod = eng?.models.find((m) => m.id === selectedModel);
+    return mod?.name || (selectedModel === 'auto' ? 'Auto' : selectedModel);
+  }, [availableEngines, selectedEngine, selectedModel]);
 
   // Theme sync
   useEffect(() => {
@@ -73,6 +259,16 @@ export const App: React.FC = () => {
   const verifyAuth = useCallback(async () => {
     const res = await checkAuth();
     setIsAuthenticated(res.authenticated);
+    const u = res.user || null;
+    setCurrentUser(u);
+    setUserUsage(res.usage || null);
+    if (u && !u.isSuperAdmin && u.accessScope === 'chat_only') {
+      setAppMode('chat');
+      setSelectedProjectId('chat-general');
+      setMobileView('chat');
+    } else if (u && !u.isSuperAdmin && !u.canUseChat) {
+      setAppMode('projects');
+    }
   }, []);
 
   useEffect(() => {
@@ -103,36 +299,46 @@ export const App: React.FC = () => {
       refreshSession();
     }, 6 * 60 * 60 * 1000);
 
-    window.addEventListener('focus', handleActive);
-    document.addEventListener('visibilitychange', () => {
+    const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         refreshSession();
       }
-    });
+    };
+
+    window.addEventListener('focus', handleActive);
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       clearInterval(refreshTimer);
       window.removeEventListener('focus', handleActive);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [isAuthenticated]);
 
-  // Load version info once authenticated
+  // Load version info & AI engines once authenticated or when switching between Chat and Projects
   useEffect(() => {
     if (isAuthenticated) {
-      fetchVersionInfo().then(setVersionInfo).catch(() => {});
+      if (currentUser?.isSuperAdmin) {
+        fetchVersionInfo().then(setVersionInfo).catch(() => {});
+      }
+      if (appMode !== 'admin') {
+        loadEngines(false, appMode === 'chat' ? 'chat' : 'projects');
+      }
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, currentUser?.isSuperAdmin, appMode, loadEngines]);
 
-  // Global hotkeys (Terminal Ctrl+`, Preview Alt+P, Escape)
+  // Global hotkeys (Terminal Ctrl+`, Preview Alt+P, Escape) — gated by RBAC permissions
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Toggle terminal: Ctrl+` or Cmd+`
       if ((e.ctrlKey || e.metaKey) && e.key === '`') {
+        if (currentUser && !currentUser.isSuperAdmin && !currentUser.canUseTerminal) return;
         e.preventDefault();
         setIsTerminalOpen((prev) => !prev);
       }
       // Toggle preview: Alt+P
       if (e.altKey && (e.key === 'p' || e.key === 'P' || e.key === 'з' || e.key === 'З')) {
+        if (currentUser && !currentUser.isSuperAdmin && !currentUser.canUsePreviewProxy) return;
         e.preventDefault();
         setIsPreviewOpen((prev) => !prev);
       }
@@ -143,7 +349,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isPreviewOpen]);
+  }, [isPreviewOpen, currentUser]);
 
   // Helper to read project from URL
   const getUrlProject = (): string | null => {
@@ -198,9 +404,9 @@ export const App: React.FC = () => {
       if (urlProj && data.some((p) => p.id === urlProj)) {
         setSelectedProjectId(urlProj);
       } else {
-        // If no parameter in URL, or project not found, keep null so "Выберите проект" is shown
-        setSelectedProjectId(null);
-        if (urlProj) {
+        // Preserve chat-general for chat_only / AI Chat mode!
+        setSelectedProjectId((prev) => (prev === 'chat-general' ? prev : null));
+        if (urlProj && urlProj !== 'chat-general') {
           const params = new URLSearchParams(window.location.search);
           params.delete('project');
           const qs = params.toString();
@@ -211,6 +417,18 @@ export const App: React.FC = () => {
     } catch (err) {
       console.error('Error loading projects:', err);
       setIsProjectsLoaded(true);
+    }
+  }, []);
+
+  // Load all sessions across all projects (for global Sessions Inbox & Active/Waiting grouping)
+  const loadAllSessions = useCallback(async () => {
+    try {
+      const list = await fetchAllConversations(150);
+      setAllSessions(list);
+      return list;
+    } catch (err) {
+      console.error('Error loading all sessions:', err);
+      return [];
     }
   }, []);
 
@@ -226,24 +444,59 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Load single conversation detail
-  const loadConversationDetail = useCallback(async (convId: string) => {
-    try {
-      const detail = await fetchConversation(convId);
-      setConversationDetail(detail);
-      setIsRunning(detail.isRunning || false);
-      setActiveAssistantMsgId(detail.activeAssistantMessageId || null);
-      wsClient.subscribe(convId);
-    } catch (err) {
-      console.error('Error loading conversation detail:', err);
-    }
-  }, []);
+  // Load single conversation detail (protected against stale out-of-order responses & in-flight prompt sends)
+  const loadConversationDetail = useCallback(
+    async (convId: string, { skipSubscribe = false }: { skipSubscribe?: boolean } = {}) => {
+      if (sendingConvIdRef.current === convId) {
+        return;
+      }
+      const seq = ++detailFetchSeqRef.current;
+      try {
+        const detail = await fetchConversation(convId);
+        // Discard stale response if a newer fetch or prompt send happened while this GET was in flight
+        if (seq !== detailFetchSeqRef.current || sendingConvIdRef.current === convId) {
+          return;
+        }
+        conversationDetailRef.current = detail;
+        isRunningRef.current = Boolean(detail.isRunning);
+        setConversationDetail(detail);
+        setQueuedTurns(Array.isArray(detail.queuedTurns) ? detail.queuedTurns : []);
+        setIsRunning(detail.isRunning || false);
+        setActiveAssistantMsgId(detail.activeAssistantMessageId || null);
+        if (!skipSubscribe) {
+          wsClient.subscribe(convId);
+        }
+
+        // Sync active model/engine selector to conversation's saved engine/model if available
+        if (detail.engine && availableEngines.length > 0) {
+          const eng = availableEngines.find((e) => e.id === detail.engine && e.isAvailable !== false);
+          if (eng) {
+            setSelectedEngine(eng.id);
+            if (detail.model && eng.models.some((m) => m.id === detail.model)) {
+              setSelectedModel(detail.model);
+            }
+            if (eng.id === 'gemini') {
+              setSelectedPlannerModel(detail.planner_model || 'auto');
+              setSelectedExecutorModel(detail.executor_model || 'auto');
+            }
+          }
+        }
+        if (detail.mode) setSelectedMode(detail.mode);
+        if (detail.effort) setSelectedEffort(detail.effort);
+      } catch (err) {
+        console.error('Error loading conversation detail:', err);
+      }
+    },
+    [availableEngines]
+  );
 
   // Initialize data when authenticated
   useEffect(() => {
     if (isAuthenticated) {
       wsClient.connect();
       loadProjects();
+      loadAllSessions();
+      fetchProject('chat-general').then(setChatProject).catch(() => {});
 
       const unsubConn = wsClient.on('connection_change', ({ connected }) => {
         setIsConnected(connected);
@@ -260,7 +513,7 @@ export const App: React.FC = () => {
     } else {
       wsClient.disconnect();
     }
-  }, [isAuthenticated, loadProjects]);
+  }, [isAuthenticated, loadProjects, loadAllSessions]);
 
   // When selected project changes
   useEffect(() => {
@@ -269,6 +522,7 @@ export const App: React.FC = () => {
       setConversations([]);
       setSelectedConversationId(null);
       setConversationDetail(null);
+      setQueuedTurns([]);
       setIsRunning(false);
       setActiveAssistantMsgId(null);
       wsClient.unsubscribe();
@@ -276,6 +530,12 @@ export const App: React.FC = () => {
     }
 
     loadConversations(selectedProjectId).then((convList) => {
+      const pendingId = pendingConversationIdRef.current;
+      if (pendingId) {
+        pendingConversationIdRef.current = null;
+        setSelectedConversationId(pendingId);
+        return;
+      }
       if (convList.length > 0) {
         setSelectedConversationId(convList[0].id);
       } else {
@@ -291,9 +551,15 @@ export const App: React.FC = () => {
   // When selected conversation changes
   useEffect(() => {
     if (selectedConversationId && isAuthenticated) {
+      // Do not overwrite optimistic messages while POST /api/prompt for this conversation is still in flight
+      if (sendingConvIdRef.current === selectedConversationId) {
+        return;
+      }
       loadConversationDetail(selectedConversationId);
     } else {
+      detailFetchSeqRef.current += 1;
       setConversationDetail(null);
+      setQueuedTurns([]);
       setIsRunning(false);
       setActiveAssistantMsgId(null);
       wsClient.unsubscribe();
@@ -308,23 +574,44 @@ export const App: React.FC = () => {
     const unsubSync = wsClient.on('sync_state', (data) => {
       if (data.conversationId !== selectedConversationId) return;
 
+      if (Array.isArray(data.queue)) {
+        setQueuedTurns(data.queue);
+      }
+
+      // Ignore premature isRunning:false sync_state sent before POST /api/prompt finishes registering the session
+      // (including delayed WS frames arriving shortly after HTTP response on mobile/tunnel networks)
+      const isRecentSend =
+        lastPromptSentRef.current?.convId === data.conversationId &&
+        Date.now() - lastPromptSentRef.current.ts < 2500;
+      if (!data.isRunning && (sendingConvIdRef.current === data.conversationId || isRecentSend)) {
+        return;
+      }
+
       setIsRunning(data.isRunning);
       if (data.isRunning) {
+        isRunningRef.current = true;
         setActiveAssistantMsgId(data.assistantMessageId);
 
         setConversationDetail((prev) => {
           if (!prev) return prev;
           const messages = [...prev.messages];
-          const existingIdx = messages.findIndex((m) => m.id === data.assistantMessageId);
+          let existingIdx = messages.findIndex((m) => m.id === data.assistantMessageId);
+          if (existingIdx < 0) {
+            existingIdx = messages.findIndex(
+              (m) => m.role === 'assistant' && (m.id.startsWith('temp-asst-') || m.status === 'streaming')
+            );
+          }
 
           const updatedMsg: Message = {
             id: data.assistantMessageId,
             conversation_id: data.conversationId,
             role: 'assistant',
-            content: data.currentContent || '',
-            created_at: Date.now(),
+            content: data.currentContent || (existingIdx >= 0 ? messages[existingIdx].content : ''),
+            created_at: existingIdx >= 0 ? messages[existingIdx].created_at : Date.now(),
             status: 'streaming',
-            steps: data.currentSteps || []
+            engine: existingIdx >= 0 ? messages[existingIdx].engine : undefined,
+            model: existingIdx >= 0 ? messages[existingIdx].model : undefined,
+            steps: data.currentSteps?.length ? data.currentSteps : (existingIdx >= 0 ? messages[existingIdx].steps || [] : [])
           };
 
           if (existingIdx >= 0) {
@@ -333,13 +620,29 @@ export const App: React.FC = () => {
             messages.push(updatedMsg);
           }
 
-          return { ...prev, messages };
+          return { ...prev, isRunning: true, messages };
         });
+      } else {
+        // Server says this conversation is NOT running anymore — if UI thought it was still running
+        // or still shows a streaming placeholder, fetch authoritative final state from DB without re-subscribing
+        const wasRunning = isRunningRef.current;
+        const hasStreamingMsg = Boolean(
+          conversationDetailRef.current?.messages?.some((m) => m.status === 'streaming')
+        );
+        isRunningRef.current = false;
+        setActiveAssistantMsgId(null);
+        if ((wasRunning || hasStreamingMsg) && selectedConversationId) {
+          loadConversationDetail(selectedConversationId, { skipSubscribe: true });
+          if (selectedProjectId) {
+            loadConversations(selectedProjectId);
+          }
+        }
       }
     });
 
     // 2. Text delta
     const unsubDelta = wsClient.on('text_delta', (data) => {
+      if (data.conversationId && data.conversationId !== selectedConversationId) return;
       setConversationDetail((prev) => {
         if (!prev) return prev;
         const messages = [...prev.messages];
@@ -356,7 +659,9 @@ export const App: React.FC = () => {
             id: data.messageId,
             conversation_id: data.conversationId,
             content: data.fullContent,
-            status: 'streaming'
+            status: 'streaming',
+            engine: data.engine || messages[existingIdx].engine,
+            model: data.model || messages[existingIdx].model
           };
         } else {
           messages.push({
@@ -366,6 +671,8 @@ export const App: React.FC = () => {
             content: data.fullContent,
             created_at: Date.now(),
             status: 'streaming',
+            engine: data.engine || null,
+            model: data.model || null,
             steps: []
           });
         }
@@ -376,6 +683,7 @@ export const App: React.FC = () => {
 
     // 3. Tool update
     const unsubTool = wsClient.on('tool_update', (data) => {
+      if (data.conversationId && data.conversationId !== selectedConversationId) return;
       if (data.step?.toolName === 'ask_question') {
         const questionText = data.step.toolParams?.questions?.[0]?.question || 'Требуется подтверждение';
         notifyAgentQuestion({
@@ -430,6 +738,13 @@ export const App: React.FC = () => {
 
     // 4. Done
     const unsubDone = wsClient.on('done', (data) => {
+      if (data.conversationId && data.conversationId !== selectedConversationId) {
+        if (selectedProjectId) loadConversations(selectedProjectId);
+        return;
+      }
+      if (lastPromptSentRef.current?.convId === data.conversationId) {
+        lastPromptSentRef.current = null;
+      }
       setIsRunning(false);
       setActiveAssistantMsgId(null);
 
@@ -443,11 +758,15 @@ export const App: React.FC = () => {
         if (!prev) return prev;
         const messages = prev.messages.map((m) => {
           if (m.id === data.messageId || m.id.startsWith('temp-asst-')) {
+            const steps = m.steps?.map((s) => (s.status === 'active' ? { ...s, status: 'done' as const } : s));
             return {
               ...m,
               id: data.messageId,
               content: data.finalContent ?? m.content,
-              status: 'done' as const
+              status: 'done' as const,
+              engine: data.engine || m.engine,
+              model: data.model || m.model,
+              steps
             };
           }
           return m;
@@ -458,10 +777,15 @@ export const App: React.FC = () => {
       if (selectedProjectId) {
         loadConversations(selectedProjectId);
       }
+      loadAllSessions();
     });
 
     // 5. Stopped
     const unsubStopped = wsClient.on('stopped', (data) => {
+      if (data.conversationId && data.conversationId !== selectedConversationId) {
+        if (selectedProjectId) loadConversations(selectedProjectId);
+        return;
+      }
       setIsRunning(false);
       setActiveAssistantMsgId(null);
 
@@ -476,6 +800,7 @@ export const App: React.FC = () => {
             return {
               ...m,
               id: data.messageId,
+              content: data.finalContent ?? m.content,
               status: 'stopped' as const
             };
           }
@@ -483,27 +808,78 @@ export const App: React.FC = () => {
         });
         return { ...prev, isRunning: false, messages };
       });
+      loadAllSessions();
     });
 
-    // 6. Project status
+    // 5b. Error
+    const unsubError = wsClient.on('error', (data) => {
+      if (data.conversationId && data.conversationId !== selectedConversationId) {
+        if (selectedProjectId) loadConversations(selectedProjectId);
+        return;
+      }
+      setIsRunning(false);
+      setActiveAssistantMsgId(null);
+
+      setConversationDetail((prev) => {
+        if (!prev) return prev;
+        const messages = prev.messages.map((m) => {
+          if (
+            (data.messageId && m.id === data.messageId) ||
+            m.id.startsWith('temp-asst-') ||
+            (m.role === 'assistant' && m.status === 'streaming')
+          ) {
+            const steps = m.steps?.map((s) => (s.status === 'active' ? { ...s, status: 'done' as const } : s));
+            const errText = data.finalContent ?? (data.error ? `⚠️ **Ошибка выполнения**: ${data.error}` : m.content);
+            return {
+              ...m,
+              id: data.messageId || m.id,
+              content: errText,
+              status: 'error' as const,
+              steps
+            };
+          }
+          return m;
+        });
+        return { ...prev, isRunning: false, messages };
+      });
+
+      if (selectedProjectId) {
+        loadConversations(selectedProjectId);
+      }
+      loadAllSessions();
+    });
+
+    // 6. Project status (immediately transitions sessions between "Ждут вас" and "Активные")
     const unsubProjectStatus = wsClient.on('project_status', (data) => {
+      const running = data.status === 'running';
       setProjects((prev) =>
         prev.map((p) =>
           p.id === data.projectId
-            ? { ...p, hasRunningSession: data.status === 'running' }
+            ? { ...p, hasRunningSession: running }
             : p
         )
       );
+
+      setAllSessions((prev) => {
+        const exists = prev.some((c) => c.id === data.conversationId);
+        if (!exists) return prev;
+        return prev.map((c) =>
+          c.id === data.conversationId
+            ? { ...c, isRunning: running, status: running ? 'running' : 'idle', updated_at: Date.now() }
+            : c
+        );
+      });
 
       if (data.projectId === selectedProjectId) {
         setConversations((prev) =>
           prev.map((c) =>
             c.id === data.conversationId
-              ? { ...c, isRunning: data.status === 'running' }
+              ? { ...c, isRunning: running, status: running ? 'running' : 'idle' }
               : c
           )
         );
       }
+      loadAllSessions();
     });
 
     // 7. Conversation created
@@ -513,6 +889,93 @@ export const App: React.FC = () => {
           setSelectedConversationId(data.conversationId);
         });
       }
+      loadAllSessions();
+    });
+
+    // 8. Conversation auto-titled / updated
+    const unsubConvUpdated = wsClient.on('conversation_updated', (data) => {
+      if (!data.conversationId || !data.title) return;
+      setConversations((prev) =>
+        prev.map((c) => (c.id === data.conversationId ? { ...c, title: data.title } : c))
+      );
+      setAllSessions((prev) =>
+        prev.map((c) => (c.id === data.conversationId ? { ...c, title: data.title } : c))
+      );
+      setConversationDetail((prev) =>
+        prev && prev.id === data.conversationId ? { ...prev, title: data.title } : prev
+      );
+    });
+
+    // 9. Prompt Queue updated
+    const unsubQueueUpdated = wsClient.on('queue_updated', (data) => {
+      const nextQ = Array.isArray(data.queue) ? data.queue : [];
+      syncConversationQueueCount(data.conversationId, nextQ.length);
+      if (data.conversationId !== selectedConversationId) return;
+      setQueuedTurns(nextQ);
+    });
+
+    // 10. Next queued turn auto-started by server
+    const unsubQueuedTurnStarted = wsClient.on('queued_turn_started', (data) => {
+      const nextQ = Array.isArray(data.queue) ? data.queue : [];
+      syncConversationQueueCount(data.conversationId, nextQ.length);
+      if (data.conversationId !== selectedConversationId) return;
+      setQueuedTurns(nextQ);
+      isRunningRef.current = true;
+      setIsRunning(true);
+      if (data.assistantMessageId) {
+        setActiveAssistantMsgId(data.assistantMessageId);
+      }
+      setConversationDetail((prev) => {
+        if (!prev || prev.id !== data.conversationId) return prev;
+        const messages = [...prev.messages];
+        const nowTs = Date.now();
+        if (data.userMessageId && !messages.some((m) => m.id === data.userMessageId)) {
+          messages.push({
+            id: data.userMessageId,
+            conversation_id: data.conversationId,
+            role: 'user',
+            content: data.displayPrompt || '',
+            created_at: nowTs,
+            status: 'done'
+          });
+        }
+        if (data.assistantMessageId && !messages.some((m) => m.id === data.assistantMessageId)) {
+          messages.push({
+            id: data.assistantMessageId,
+            conversation_id: data.conversationId,
+            role: 'assistant',
+            content: '',
+            created_at: nowTs + 1,
+            status: 'streaming',
+            engine: data.engine || prev.engine,
+            model: data.model || prev.model,
+            steps: []
+          });
+        }
+        return {
+          ...prev,
+          isRunning: true,
+          ...(data.title ? { title: data.title } : {}),
+          messages
+        };
+      });
+      if (selectedProjectId) {
+        loadConversations(selectedProjectId);
+      }
+      loadAllSessions();
+    });
+
+    // 11. Queued turn failed to start
+    const unsubQueueError = wsClient.on('queue_error', (data) => {
+      const nextQ = Array.isArray(data.queue) ? data.queue : null;
+      if (nextQ) {
+        syncConversationQueueCount(data.conversationId, nextQ.length);
+      }
+      if (data.conversationId !== selectedConversationId) return;
+      if (nextQ) {
+        setQueuedTurns(nextQ);
+      }
+      showComposerNotice('error', data.error || 'Не удалось запустить задание из очереди', 6000);
     });
 
     return () => {
@@ -521,22 +984,192 @@ export const App: React.FC = () => {
       unsubTool();
       unsubDone();
       unsubStopped();
+      unsubError();
       unsubProjectStatus();
       unsubConvCreated();
+      unsubConvUpdated();
+      unsubQueueUpdated();
+      unsubQueuedTurnStarted();
+      unsubQueueError();
     };
-  }, [selectedConversationId, selectedProjectId, isAuthenticated, loadConversations]);
+  }, [selectedConversationId, selectedProjectId, isAuthenticated, loadConversations, loadConversationDetail, loadAllSessions]);
+
+  // Reconcile state on tab wake / mobile unlock / network restore / WS reconnect
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    const resyncActiveState = () => {
+      if (document.visibilityState === 'hidden') return;
+      wsClient.ensureConnected();
+      if (selectedConversationId && sendingConvIdRef.current !== selectedConversationId) {
+        loadConversationDetail(selectedConversationId, { skipSubscribe: true });
+      }
+      if (selectedProjectId) {
+        loadConversations(selectedProjectId);
+      }
+    };
+
+    const unsubConn = wsClient.on('connection_change', ({ connected }) => {
+      if (connected) {
+        if (selectedConversationId && sendingConvIdRef.current !== selectedConversationId) {
+          loadConversationDetail(selectedConversationId, { skipSubscribe: true });
+        }
+        if (selectedProjectId) {
+          loadConversations(selectedProjectId);
+        }
+      }
+    });
+
+    document.addEventListener('visibilitychange', resyncActiveState);
+    window.addEventListener('focus', resyncActiveState);
+    window.addEventListener('online', resyncActiveState);
+
+    return () => {
+      unsubConn();
+      document.removeEventListener('visibilitychange', resyncActiveState);
+      window.removeEventListener('focus', resyncActiveState);
+      window.removeEventListener('online', resyncActiveState);
+    };
+  }, [isAuthenticated, selectedConversationId, selectedProjectId, loadConversationDetail, loadConversations]);
+
+  // Lightweight fallback HTTP reconciliation ONLY while UI thinks a task is running.
+  // Guarantees the UI never stays stuck on "running" if a WS `done`/`stopped` frame was dropped.
+  useEffect(() => {
+    if (!isAuthenticated || !isRunning || !selectedConversationId) return;
+
+    let cancelled = false;
+    const pollId = setInterval(async () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      if (sendingConvIdRef.current === selectedConversationId) return;
+      try {
+        const detail = await fetchConversation(selectedConversationId);
+        if (cancelled || !detail || sendingConvIdRef.current === selectedConversationId) return;
+
+        if (!detail.isRunning) {
+          // Process already finished on server -> reconcile full dialog & clear running spinner!
+          setConversationDetail(detail);
+          setIsRunning(false);
+          setActiveAssistantMsgId(null);
+          if (selectedProjectId) {
+            loadConversations(selectedProjectId);
+          }
+          loadAllSessions();
+        } else {
+          // Still running: if WS missed updates while backgrounded, sync latest persisted content
+          setConversationDetail((prev) => {
+            if (!prev || prev.id !== detail.id) return detail;
+            const prevLast = prev.messages[prev.messages.length - 1];
+            const nextLast = detail.messages[detail.messages.length - 1];
+            if (
+              detail.messages.length > prev.messages.length ||
+              ((nextLast?.content?.length || 0) > (prevLast?.content?.length || 0)) ||
+              ((nextLast?.steps?.length || 0) > (prevLast?.steps?.length || 0))
+            ) {
+              return detail;
+            }
+            return prev;
+          });
+        }
+      } catch {
+        // ignore transient network glitches during background poll
+      }
+    }, 4000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(pollId);
+    };
+  }, [isAuthenticated, isRunning, selectedConversationId, selectedProjectId, loadConversations, loadAllSessions]);
+
+  // Open any session from Desktop Sidebar or Mobile Sessions Inbox -> switches project & opens dialog
+  const handleOpenSession = useCallback(
+    (conv: Conversation) => {
+      const isChatConv = conv.project_id === 'chat-general';
+      if (isChatConv) {
+        if (appMode !== 'chat') {
+          setLastUserProjectId(selectedProjectId);
+          setAppMode('chat');
+        }
+      } else {
+        if (appMode !== 'projects') {
+          setAppMode('projects');
+        }
+      }
+
+      if (selectedProjectId !== conv.project_id) {
+        pendingConversationIdRef.current = conv.id;
+        setSelectedProjectId(conv.project_id);
+      } else {
+        setSelectedConversationId(conv.id);
+      }
+      setMobileView('chat');
+    },
+    [appMode, selectedProjectId]
+  );
+
+  // Create & open a new session in a specific project (from Mobile + FAB)
+  const handleNewSessionInProject = useCallback(
+    async (projectId: string) => {
+      const isChatProj = projectId === 'chat-general';
+      setAppMode(isChatProj ? 'chat' : 'projects');
+      try {
+        const conv = await createConversation(projectId, {
+          title: isChatProj ? 'Новый чат' : 'Новый диалог'
+        });
+        pendingConversationIdRef.current = conv.id;
+        setSelectedProjectId(projectId);
+        setSelectedConversationId(conv.id);
+        setMobileView('chat');
+        loadConversations(projectId);
+        loadAllSessions();
+      } catch (err) {
+        console.error('Failed to create session in project:', err);
+      }
+    },
+    [loadConversations, loadAllSessions]
+  );
+
+  // Mode switcher handler (Projects vs AI Chat vs SuperAdmin Panel)
+  const handleToggleAppMode = useCallback((mode: AppMode) => {
+    if (mode === appMode) return;
+    if (mode === 'admin' && !currentUser?.isSuperAdmin) return;
+    if (mode === 'projects' && currentUser && !currentUser.isSuperAdmin && currentUser.accessScope === 'chat_only') return;
+    if (mode === 'chat' && currentUser && !currentUser.isSuperAdmin && !currentUser.canUseChat) return;
+
+    const prevMode = appMode;
+    setAppMode(mode);
+    if (mode === 'chat') {
+      if (prevMode === 'projects' && selectedProjectId && selectedProjectId !== 'chat-general') {
+        setLastUserProjectId(selectedProjectId);
+      }
+      setSelectedProjectId('chat-general');
+      setMobileView('chat');
+    } else if (mode === 'projects') {
+      setSelectedProjectId(lastUserProjectId && lastUserProjectId !== 'chat-general' ? lastUserProjectId : null);
+      setMobileView('sessions');
+    } else if (mode === 'admin') {
+      if (prevMode === 'projects' && selectedProjectId && selectedProjectId !== 'chat-general') {
+        setLastUserProjectId(selectedProjectId);
+      }
+    }
+  }, [appMode, selectedProjectId, lastUserProjectId, currentUser]);
 
   // Handle New Conversation
   const handleNewConversation = useCallback(async () => {
-    if (!selectedProjectId) return;
+    const targetProjId = appMode === 'chat' ? 'chat-general' : selectedProjectId;
+    if (!targetProjId) return;
     try {
-      const conv = await createConversation(selectedProjectId);
-      await loadConversations(selectedProjectId);
+      const conv = await createConversation(targetProjId, {
+        title: appMode === 'chat' ? 'Новый чат' : undefined
+      });
+      await loadConversations(targetProjId);
+      await loadAllSessions();
       setSelectedConversationId(conv.id);
+      setMobileView('chat');
     } catch (err) {
       console.error('Failed to create new conversation:', err);
     }
-  }, [selectedProjectId, loadConversations]);
+  }, [appMode, selectedProjectId, loadConversations]);
 
   // Handle Create Worktree Conversation
   const handleCreateWorktreeConversation = useCallback(
@@ -586,6 +1219,9 @@ export const App: React.FC = () => {
       setConversations((prev) =>
         prev.map((c) => (c.id === convId ? { ...c, title: newTitle.trim() } : c))
       );
+      setAllSessions((prev) =>
+        prev.map((c) => (c.id === convId ? { ...c, title: newTitle.trim() } : c))
+      );
       if (conversationDetail && conversationDetail.id === convId) {
         setConversationDetail((prev) => (prev ? { ...prev, title: newTitle.trim() } : prev));
       }
@@ -600,6 +1236,7 @@ export const App: React.FC = () => {
       await deleteConversation(convId);
       const remaining = conversations.filter((c) => c.id !== convId);
       setConversations(remaining);
+      setAllSessions((prev) => prev.filter((c) => c.id !== convId));
       if (selectedConversationId === convId) {
         if (remaining.length > 0) {
           setSelectedConversationId(remaining[0].id);
@@ -624,6 +1261,7 @@ export const App: React.FC = () => {
         setIsDirectoryPickerOpen(false);
         setIsProjectFilesOpen(false);
         setIsUpdateModalOpen(false);
+        setIsImportSessionOpen(false);
         setIsMobileNavOpen(false);
         return;
       }
@@ -656,28 +1294,194 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [selectedProjectId, handleNewConversation]);
 
+  // Handle Imported Terminal Session
+  const handleImportedSession = useCallback(
+    async (conv: Conversation) => {
+      const targetProjId = conv.project_id || (appMode === 'chat' ? 'chat-general' : selectedProjectId);
+      if (targetProjId) {
+        await loadConversations(targetProjId);
+      }
+      await loadAllSessions();
+      if (conv.engine && (conv.engine === 'gemini' || conv.engine === 'claude')) {
+        setSelectedEngine(conv.engine);
+      }
+      setSelectedConversationId(conv.id);
+      setMobileView('chat');
+      await loadConversationDetail(conv.id);
+    },
+    [appMode, selectedProjectId, loadConversations, loadAllSessions, loadConversationDetail]
+  );
+
   // Handle Send Prompt
   const handleSendPrompt = async (
     promptText: string,
-    mode: string = 'auto',
-    effort: string = 'high',
-    engine: string = 'gemini',
-    model: string = 'auto'
-  ) => {
-    if (!selectedProjectId) return;
+    mode?: string,
+    effort?: string,
+    engine?: string,
+    model?: string,
+    secret?: SecretPayload | null,
+    options?: {
+      forceCurrentProject?: boolean;
+      overrideProjectId?: string;
+      overrideConversationId?: string | null;
+      plannerModel?: string;
+      executorModel?: string;
+    }
+  ): Promise<boolean> => {
+    const effectiveMode = mode || selectedMode;
+    const effectiveEffort = effort || selectedEffort;
+    const effectiveEngine = engine || selectedEngine;
+    const effectiveModel = model || selectedModel;
+    const effectivePlannerModel = options?.plannerModel ?? selectedPlannerModel;
+    const effectiveExecutorModel = options?.executorModel ?? selectedExecutorModel;
+
+    const effectiveProjectId =
+      options?.overrideProjectId || (appMode === 'chat' ? 'chat-general' : selectedProjectId);
+    if (!effectiveProjectId) return false;
     setSecurityError(null);
 
+    // Build safe masked display text optimistically — NEVER place secret.value in UI state
+    const hasSecret = Boolean(secret && secret.value);
+    const cleanLabel = secret?.label?.trim() || '';
+    const maskedBadge = cleanLabel
+      ? `🔒 [Секрет передан агенту: ${cleanLabel} = ••••••••]`
+      : `🔒 [Секрет передан агенту: ••••••••]`;
+    const optimisticDisplayText = hasSecret
+      ? promptText.trim()
+        ? `${promptText.trim()}\n\n${maskedBadge}`
+        : maskedBadge
+      : promptText;
+
     // If no conversation currently selected, pre-allocate a clean UUID so we can subscribe immediately
-    const targetConvId = selectedConversationId || crypto.randomUUID();
+    const baseConvId =
+      options && 'overrideConversationId' in options
+        ? options.overrideConversationId
+        : (selectedConversationId || conversationDetailRef.current?.id || null);
+    const hadSelectedConversation = Boolean(baseConvId && conversations.some((c) => c.id === baseConvId));
+    const targetConvId = baseConvId || crypto.randomUUID();
     const tempUserMsgId = 'temp-' + Date.now();
     const tempAssistantMsgId = 'temp-asst-' + Date.now();
 
+    const engObj = availableEngines.find((e) => e.id === effectiveEngine);
+    const optimisticModelLabel =
+      engObj?.models.find((m) => m.id === effectiveModel)?.name || effectiveModel;
+
+    // If this conversation is already running (or sending) a turn, enqueue on the server without disturbing the active stream!
+    const isQueueingIntoActiveTurn = Boolean(
+      (isRunningRef.current || (sendingConvIdRef.current && sendingConvIdRef.current === baseConvId)) &&
+      baseConvId &&
+      !options?.overrideProjectId
+    );
+
+    if (isQueueingIntoActiveTurn) {
+      try {
+        const res = await sendPrompt({
+          projectId: effectiveProjectId,
+          conversationId: targetConvId,
+          prompt: promptText,
+          secret: hasSecret ? secret : null,
+          engine: effectiveEngine,
+          model: effectiveModel,
+          plannerModel: effectivePlannerModel,
+          executorModel: effectiveExecutorModel,
+          mode: effectiveMode,
+          effort: effectiveEffort,
+          forceCurrentProject: Boolean(options?.forceCurrentProject)
+        });
+
+        if (res.queued) {
+          const nextQueue = Array.isArray(res.queue) ? res.queue : [];
+          setQueuedTurns(nextQueue);
+          syncConversationQueueCount(targetConvId, nextQueue.length);
+          showComposerNotice('success', `Добавлено в очередь (#${nextQueue.length})`, 2600);
+          return true;
+        }
+
+        // Edge case: the active turn finished milliseconds before POST arrived, so server started this turn immediately
+        const resolvedConvId = res.conversationId || targetConvId;
+        lastPromptSentRef.current = { convId: resolvedConvId, ts: Date.now() };
+        isRunningRef.current = true;
+        setIsRunning(true);
+        if (res.assistantMessageId) {
+          setActiveAssistantMsgId(res.assistantMessageId);
+        }
+        setConversationDetail((prev) => {
+          if (!prev || prev.id !== resolvedConvId) return prev;
+          const messages = [...prev.messages];
+          const nowTs = Date.now();
+          if (res.userMessageId && !messages.some((m) => m.id === res.userMessageId)) {
+            messages.push({
+              id: res.userMessageId,
+              conversation_id: resolvedConvId,
+              role: 'user',
+              content: res.displayPrompt || optimisticDisplayText,
+              created_at: nowTs,
+              status: 'done'
+            });
+          }
+          if (res.assistantMessageId && !messages.some((m) => m.id === res.assistantMessageId)) {
+            messages.push({
+              id: res.assistantMessageId,
+              conversation_id: resolvedConvId,
+              role: 'assistant',
+              content: '',
+              created_at: nowTs + 1,
+              status: 'streaming',
+              engine: res.engine || effectiveEngine,
+              model: res.modelDisplayName || optimisticModelLabel,
+              steps: []
+            });
+          }
+          return { ...prev, isRunning: true, messages };
+        });
+        loadConversations(effectiveProjectId);
+        loadAllSessions();
+        return true;
+      } catch (err: any) {
+        console.error('Error queueing prompt:', err);
+        if (err.isProjectMismatch && err.suggestedProject && err.currentProject) {
+          setProjectMismatchState({
+            info: {
+              reason: err.message,
+              currentProject: err.currentProject,
+              suggestedProject: err.suggestedProject,
+              matchedSignals: Array.isArray(err.matchedSignals) ? err.matchedSignals : [],
+              confidence: err.confidence
+            },
+            pendingSend: {
+              promptText,
+              mode: effectiveMode,
+              effort: effectiveEffort,
+              engine: effectiveEngine,
+              model: effectiveModel,
+              plannerModel: effectivePlannerModel,
+              executorModel: effectiveExecutorModel,
+              secret: hasSecret ? secret : null
+            }
+          });
+        } else if (err.isSecurityBlock) {
+          setSecurityError(err.message);
+          if (promptText) setRestoredDraft({ id: Date.now(), text: promptText });
+        } else {
+          showComposerNotice('error', `Ошибка добавления в очередь: ${err.message || 'Ошибка сети'}`, 5000);
+          if (promptText) setRestoredDraft({ id: Date.now(), text: promptText });
+        }
+        return false;
+      }
+    }
+
+    // Mark this conversation as actively sending BEFORE subscribing WS or changing selection
+    // so premature sync_state(isRunning:false) or stale GET /api/conversations/:id cannot wipe the prompt.
+    sendingConvIdRef.current = targetConvId;
+    lastPromptSentRef.current = { convId: targetConvId, ts: Date.now() };
+    detailFetchSeqRef.current += 1;
+    isRunningRef.current = true;
     setIsRunning(true);
     setActiveAssistantMsgId(tempAssistantMsgId);
 
     // Immediately subscribe WebSocket before network request to prevent dropped early events
     wsClient.subscribe(targetConvId);
-    if (!selectedConversationId) {
+    if (!baseConvId || baseConvId !== selectedConversationId) {
       setSelectedConversationId(targetConvId);
     }
 
@@ -686,7 +1490,7 @@ export const App: React.FC = () => {
         id: tempUserMsgId,
         conversation_id: targetConvId,
         role: 'user',
-        content: promptText,
+        content: optimisticDisplayText,
         created_at: Date.now(),
         status: 'done'
       };
@@ -698,18 +1502,26 @@ export const App: React.FC = () => {
         content: '',
         created_at: Date.now(),
         status: 'streaming',
+        engine: effectiveEngine,
+        model: optimisticModelLabel,
         steps: []
       };
 
       if (!prev || prev.id !== targetConvId) {
         return {
           id: targetConvId,
-          project_id: selectedProjectId,
-          title: promptText.slice(0, 30) + '...',
+          project_id: effectiveProjectId,
+          title: optimisticDisplayText.slice(0, 30) + '...',
           created_at: Date.now(),
           updated_at: Date.now(),
           status: 'running',
           isRunning: true,
+          engine: effectiveEngine,
+          model: effectiveModel,
+          plannerModel: effectivePlannerModel,
+          executorModel: effectiveExecutorModel,
+          mode: effectiveMode,
+          effort: effectiveEffort,
           messages: [userMsg, assistantMsg]
         };
       }
@@ -717,82 +1529,414 @@ export const App: React.FC = () => {
       return {
         ...prev,
         isRunning: true,
+        engine: effectiveEngine,
+        model: effectiveModel,
+        plannerModel: effectivePlannerModel,
+        executorModel: effectiveExecutorModel,
+        mode: effectiveMode,
+        effort: effectiveEffort,
         messages: [...prev.messages, userMsg, assistantMsg]
       };
     });
 
     try {
       const res = await sendPrompt({
-        projectId: selectedProjectId,
+        projectId: effectiveProjectId,
         conversationId: targetConvId,
         prompt: promptText,
-        engine,
-        model,
-        mode,
-        effort
+        secret: hasSecret ? secret : null,
+        engine: effectiveEngine,
+        model: effectiveModel,
+        plannerModel: effectivePlannerModel,
+        executorModel: effectiveExecutorModel,
+        mode: effectiveMode,
+        effort: effectiveEffort,
+        forceCurrentProject: Boolean(options?.forceCurrentProject)
       });
 
-      // Reconcile IDs immediately with server-assigned IDs
+      if (sendingConvIdRef.current === targetConvId) {
+        sendingConvIdRef.current = null;
+      }
+
+      const resolvedConvId = res.conversationId || targetConvId;
+      lastPromptSentRef.current = { convId: resolvedConvId, ts: Date.now() };
+      const finalUserText = res.displayPrompt || optimisticDisplayText;
+
+      // Reconcile IDs immediately with server-assigned IDs (and guarantee messages exist even if wiped)
       if (res.assistantMessageId) {
         setActiveAssistantMsgId(res.assistantMessageId);
       }
 
       setConversationDetail((prev) => {
-        if (!prev) return prev;
+        const nowTs = Date.now();
+        const fallbackUserMsg: Message = {
+          id: res.userMessageId || tempUserMsgId,
+          conversation_id: resolvedConvId,
+          role: 'user',
+          content: finalUserText,
+          created_at: nowTs,
+          status: 'done'
+        };
+        const fallbackAsstMsg: Message = {
+          id: res.assistantMessageId || tempAssistantMsgId,
+          conversation_id: resolvedConvId,
+          role: 'assistant',
+          content: '',
+          created_at: nowTs + 1,
+          status: 'streaming',
+          engine: res.engine || effectiveEngine,
+          model: res.modelDisplayName || optimisticModelLabel,
+          steps: []
+        };
+
+        if (!prev || (prev.id !== targetConvId && prev.id !== resolvedConvId)) {
+          return {
+            id: resolvedConvId,
+            project_id: effectiveProjectId,
+            title: res.title || finalUserText.slice(0, 30) + '...',
+            created_at: nowTs,
+            updated_at: nowTs,
+            status: 'running',
+            isRunning: true,
+            engine: res.engine || effectiveEngine,
+            model: res.model || effectiveModel,
+            mode: effectiveMode,
+            effort: effectiveEffort,
+            messages: [fallbackUserMsg, fallbackAsstMsg]
+          };
+        }
+
+        let foundUser = false;
+        let foundAsst = false;
         const messages = prev.messages.map((m) => {
-          if (m.id === tempUserMsgId && res.userMessageId) {
-            return { ...m, id: res.userMessageId, conversation_id: res.conversationId };
+          if (m.id === tempUserMsgId || (res.userMessageId && m.id === res.userMessageId)) {
+            foundUser = true;
+            return {
+              ...m,
+              id: res.userMessageId || m.id,
+              conversation_id: resolvedConvId,
+              content: m.content || finalUserText
+            };
           }
-          if (m.id === tempAssistantMsgId && res.assistantMessageId) {
-            return { ...m, id: res.assistantMessageId, conversation_id: res.conversationId };
+          if (m.id === tempAssistantMsgId || (res.assistantMessageId && m.id === res.assistantMessageId)) {
+            foundAsst = true;
+            return {
+              ...m,
+              id: res.assistantMessageId || m.id,
+              conversation_id: resolvedConvId,
+              engine: res.engine || m.engine,
+              model: res.modelDisplayName || m.model
+            };
           }
           return m;
         });
-        return { ...prev, id: res.conversationId, messages };
-      });
 
-      if (res.conversationId && res.conversationId !== targetConvId) {
-        setSelectedConversationId(res.conversationId);
-        wsClient.subscribe(res.conversationId);
-      }
-      loadConversations(selectedProjectId);
-    } catch (err: any) {
-      console.error('Error sending prompt:', err);
-      setIsRunning(false);
-      setActiveAssistantMsgId(null);
+        if (!foundUser) {
+          if (foundAsst) {
+            const asstIdx = messages.findIndex(
+              (m) => m.id === (res.assistantMessageId || tempAssistantMsgId)
+            );
+            if (asstIdx >= 0) {
+              messages.splice(asstIdx, 0, fallbackUserMsg);
+            } else {
+              messages.push(fallbackUserMsg);
+            }
+          } else {
+            messages.push(fallbackUserMsg);
+          }
+        }
+        if (!foundAsst) {
+          messages.push(fallbackAsstMsg);
+        }
 
-      // Revert optimistic messages if rejected by security
-      setConversationDetail((prev) => {
-        if (!prev) return prev;
         return {
           ...prev,
-          isRunning: false,
-          messages: prev.messages.filter(
-            (m) => m.id !== tempUserMsgId && m.id !== tempAssistantMsgId
-          )
+          id: resolvedConvId,
+          ...(res.title ? { title: res.title } : {}),
+          messages
         };
       });
 
-      if (err.isSecurityBlock) {
+      if (res.title && resolvedConvId) {
+        setConversations((prev) =>
+          prev.map((c) => (c.id === resolvedConvId ? { ...c, title: res.title } : c))
+        );
+        setAllSessions((prev) =>
+          prev.map((c) => (c.id === resolvedConvId ? { ...c, title: res.title } : c))
+        );
+      }
+
+      if (resolvedConvId !== targetConvId) {
+        setSelectedConversationId(resolvedConvId);
+        wsClient.subscribe(resolvedConvId);
+      }
+      loadConversations(effectiveProjectId);
+      loadAllSessions();
+      // Refresh user quota counters right after sending a prompt
+      checkAuth().then((authRes) => {
+        if (authRes.usage) setUserUsage(authRes.usage);
+      }).catch(() => {});
+      return true;
+    } catch (err: any) {
+      console.error('Error sending prompt:', err);
+      if (sendingConvIdRef.current === targetConvId) {
+        sendingConvIdRef.current = null;
+      }
+      if (lastPromptSentRef.current?.convId === targetConvId) {
+        lastPromptSentRef.current = null;
+      }
+      isRunningRef.current = false;
+      setIsRunning(false);
+      setActiveAssistantMsgId(null);
+
+      // Revert optimistic messages if rejected by security or project scope guard
+      if (!hadSelectedConversation) {
+        setSelectedConversationId(null);
+        setConversationDetail(null);
+        wsClient.unsubscribe();
+      } else {
+        setConversationDetail((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            isRunning: false,
+            messages: prev.messages.filter(
+              (m) => m.id !== tempUserMsgId && m.id !== tempAssistantMsgId
+            )
+          };
+        });
+      }
+
+      if (err.isProjectMismatch && err.suggestedProject && err.currentProject) {
+        setProjectMismatchState({
+          info: {
+            reason: err.message,
+            currentProject: err.currentProject,
+            suggestedProject: err.suggestedProject,
+            matchedSignals: Array.isArray(err.matchedSignals) ? err.matchedSignals : [],
+            confidence: err.confidence
+          },
+          pendingSend: {
+            promptText,
+            mode: effectiveMode,
+            effort: effectiveEffort,
+            engine: effectiveEngine,
+            model: effectiveModel,
+            plannerModel: effectivePlannerModel,
+            executorModel: effectiveExecutorModel,
+            secret: hasSecret ? secret : null
+          }
+        });
+      } else if (err.isSecurityBlock) {
         setSecurityError(err.message);
       } else {
-        alert('Ошибка при отправке: ' + err.message);
+        showComposerNotice('error', `Ошибка при отправке: ${err.message || 'Ошибка сети'}`, 5000);
       }
+      return false;
     }
   };
 
-  // Handle Stop
+  // Project Mismatch Modal actions
+  const handleMismatchSwitchAndSend = useCallback(() => {
+    if (!projectMismatchState) return;
+    const { info, pendingSend } = projectMismatchState;
+    const targetProjectId = info.suggestedProject.id;
+    const newConvId = crypto.randomUUID();
+    setProjectMismatchState(null);
+    pendingConversationIdRef.current = newConvId;
+    setAppMode('projects');
+    setSelectedProjectId(targetProjectId);
+    setMobileView('chat');
+    setConversationDetail(null);
+    handleSendPrompt(
+      pendingSend.promptText,
+      pendingSend.mode,
+      pendingSend.effort,
+      pendingSend.engine,
+      pendingSend.model,
+      pendingSend.secret,
+      {
+        overrideProjectId: targetProjectId,
+        overrideConversationId: newConvId,
+        forceCurrentProject: true,
+        plannerModel: pendingSend.plannerModel,
+        executorModel: pendingSend.executorModel
+      }
+    );
+  }, [projectMismatchState]);
+
+  const handleMismatchForceCurrent = useCallback(() => {
+    if (!projectMismatchState) return;
+    const { pendingSend } = projectMismatchState;
+    setProjectMismatchState(null);
+    handleSendPrompt(
+      pendingSend.promptText,
+      pendingSend.mode,
+      pendingSend.effort,
+      pendingSend.engine,
+      pendingSend.model,
+      pendingSend.secret,
+      {
+        forceCurrentProject: true,
+        plannerModel: pendingSend.plannerModel,
+        executorModel: pendingSend.executorModel
+      }
+    );
+  }, [projectMismatchState]);
+
+  const handleMismatchCancel = useCallback(() => {
+    if (!projectMismatchState) return;
+    const draftText = projectMismatchState.pendingSend.promptText;
+    setProjectMismatchState(null);
+    if (draftText) {
+      setRestoredDraft({ id: Date.now(), text: draftText });
+    }
+  }, [projectMismatchState]);
+
+  // Prompt Queue management callbacks
+  const handleRemoveQueuedTurn = useCallback(async (itemId: string) => {
+    if (!selectedConversationId) return;
+    try {
+      const res = await removeQueuedTurn(selectedConversationId, itemId);
+      setQueuedTurns(Array.isArray(res.queue) ? res.queue : []);
+    } catch (err) {
+      console.error('Failed to remove queued turn:', err);
+    }
+  }, [selectedConversationId]);
+
+  const handleEditQueuedTurn = useCallback(async (item: QueuedTurn) => {
+    if (!selectedConversationId) return;
+    try {
+      const res = await removeQueuedTurn(selectedConversationId, item.id);
+      setQueuedTurns(Array.isArray(res.queue) ? res.queue : []);
+      if (item.prompt) {
+        setRestoredDraft({ id: Date.now(), text: item.prompt });
+      }
+    } catch (err) {
+      console.error('Failed to edit queued turn:', err);
+    }
+  }, [selectedConversationId]);
+
+  const handleMoveQueuedTurn = useCallback(async (itemId: string, direction: 'up' | 'down' | 'top') => {
+    if (!selectedConversationId) return;
+    try {
+      const res = await moveQueuedTurn(selectedConversationId, itemId, direction);
+      setQueuedTurns(Array.isArray(res.queue) ? res.queue : []);
+    } catch (err) {
+      console.error('Failed to move queued turn:', err);
+    }
+  }, [selectedConversationId]);
+
+  const handleClearQueue = useCallback(async () => {
+    if (!selectedConversationId) return;
+    try {
+      await clearQueuedTurns(selectedConversationId);
+      setQueuedTurns([]);
+    } catch (err) {
+      console.error('Failed to clear queue:', err);
+    }
+  }, [selectedConversationId]);
+
+  const handleRunNextQueuedTurn = useCallback(async () => {
+    if (!selectedConversationId) return;
+    try {
+      const res = await runNextQueuedTurn(selectedConversationId);
+      if (Array.isArray(res.queue)) {
+        setQueuedTurns(res.queue);
+      }
+      if (res.started) {
+        isRunningRef.current = true;
+        setIsRunning(true);
+        if (res.assistantMessageId) {
+          setActiveAssistantMsgId(res.assistantMessageId);
+        }
+        setConversationDetail((prev) => {
+          if (!prev || prev.id !== selectedConversationId) return prev;
+          const messages = [...prev.messages];
+          const nowTs = Date.now();
+          if (res.userMessageId && !messages.some((m) => m.id === res.userMessageId)) {
+            messages.push({
+              id: res.userMessageId,
+              conversation_id: selectedConversationId,
+              role: 'user',
+              content: res.displayPrompt || '',
+              created_at: nowTs,
+              status: 'done'
+            });
+          }
+          if (res.assistantMessageId && !messages.some((m) => m.id === res.assistantMessageId)) {
+            messages.push({
+              id: res.assistantMessageId,
+              conversation_id: selectedConversationId,
+              role: 'assistant',
+              content: '',
+              created_at: nowTs + 1,
+              status: 'streaming',
+              engine: res.engine || prev.engine,
+              model: res.modelDisplayName || prev.model,
+              steps: []
+            });
+          }
+          return { ...prev, isRunning: true, messages };
+        });
+      }
+    } catch (err: any) {
+      console.error('Failed to run next queued turn:', err);
+      showComposerNotice('error', `Не удалось запустить задание: ${err.message || 'Ошибка'}`, 5000);
+    }
+  }, [selectedConversationId, showComposerNotice]);
+
+  // Handle Stop (self-healing: always reconciles with server even if process already finished)
   const handleStop = async () => {
     if (!selectedConversationId) return;
     try {
       await stopConversation(selectedConversationId);
     } catch (err) {
       console.error('Error stopping conversation:', err);
+    } finally {
+      await loadConversationDetail(selectedConversationId, { skipSubscribe: true });
+      if (selectedProjectId) {
+        loadConversations(selectedProjectId);
+      }
     }
   };
 
   const handleLogout = async () => {
-    await logout();
+    wsClient.disconnect();
+    try {
+      await logout();
+    } catch {
+      // ignore network error during logout; token is cleared in finally
+    }
+    setIsProfileModalOpen(false);
+    setIsMobileNavOpen(false);
+    setIsTerminalOpen(false);
+    setIsPreviewOpen(false);
+    setIsDirectoryPickerOpen(false);
+    setIsProjectFilesOpen(false);
+    setIsCreateWorktreeOpen(false);
+    setIsNotificationModalOpen(false);
+    setIsUpdateModalOpen(false);
+    setIsImportSessionOpen(false);
+    setCurrentUser(null);
+    setUserUsage(null);
+    setProjects([]);
+    setChatProject(null);
+    setIsProjectsLoaded(false);
+    setSelectedProjectId(null);
+    setLastUserProjectId(null);
+    setConversations([]);
+    setAllSessions([]);
+    setSelectedConversationId(null);
+    setConversationDetail(null);
+    setIsRunning(false);
+    setActiveAssistantMsgId(null);
+    setSecurityError(null);
+    setAppMode('projects');
+    setMobileView('sessions');
+    if (typeof window !== 'undefined' && window.location.search) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
     setIsAuthenticated(false);
   };
 
@@ -807,65 +1951,174 @@ export const App: React.FC = () => {
   if (isAuthenticated === false) {
     return (
       <LoginView
-        onSuccess={() => setIsAuthenticated(true)}
+        onSuccess={() => {
+          verifyAuth();
+        }}
         theme={theme}
         onToggleTheme={toggleTheme}
       />
     );
   }
 
+  const isReadOnlyProjects = Boolean(
+    currentUser && !currentUser.isSuperAdmin && currentUser.projectRole === 'viewer' && appMode === 'projects'
+  );
+  const canUseTerminal = !currentUser || currentUser.isSuperAdmin || currentUser.canUseTerminal;
+  const canUsePreview = !currentUser || currentUser.isSuperAdmin || currentUser.canUsePreviewProxy;
+  const canManageProjects = !currentUser || currentUser.isSuperAdmin || currentUser.canManageProjects;
+  const canImportCli = !currentUser || currentUser.isSuperAdmin || currentUser.canImportCliSessions;
+  const canUseGitWrite = !currentUser || currentUser.isSuperAdmin || currentUser.canUseGitWrite;
+
   const handleProjectAdded = (newProject: Project) => {
     setProjects((prev) => [newProject, ...prev]);
     setSelectedProjectId(newProject.id);
   };
 
-  const selectedProject = projects.find((p) => p.id === selectedProjectId) || null;
+  const selectedProject = appMode === 'chat'
+    ? (chatProject || {
+        id: 'chat-general',
+        name: 'AI Чат',
+        path: '',
+        description: 'Свободный диалог с выбранной AI-моделью',
+        category: 'chat',
+        gitBranch: null,
+        conversationCount: conversations.length,
+        hasRunningSession: isRunning,
+        conversations,
+        isSystemChat: true
+      })
+    : (projects.find((p) => p.id === selectedProjectId) || null);
 
   return (
-    <div className="flex fixed inset-0 h-[100dvh] max-h-[100dvh] w-screen bg-zinc-50 dark:bg-zinc-950 overflow-hidden font-sans transition-colors duration-200">
-      <Sidebar
-        projects={projects}
-        selectedProjectId={selectedProjectId}
-        onSelectProject={setSelectedProjectId}
-        conversations={conversations}
-        selectedConversationId={selectedConversationId}
-        onSelectConversation={setSelectedConversationId}
-        onNewConversation={handleNewConversation}
-        onRenameConversation={handleRenameConversation}
-        onDeleteConversation={handleDeleteConversation}
-        onLogout={handleLogout}
-        isConnected={isConnected}
+    <div className="flex flex-col fixed inset-0 bg-white dark:bg-[#090a10] overflow-hidden font-sans transition-colors duration-200">
+      <TopBar
+        appMode={appMode}
+        onToggleAppMode={handleToggleAppMode}
+        isSidebarCollapsed={isSidebarCollapsed}
+        onToggleSidebar={() => setIsSidebarCollapsed((prev) => !prev)}
+        onOpenMobileSidebar={() => setIsMobileNavOpen(true)}
         theme={theme}
         onToggleTheme={toggleTheme}
-        isOpenMobile={isMobileNavOpen}
-        onCloseMobile={() => setIsMobileNavOpen(false)}
-        onOpenDirectoryPicker={() => setIsDirectoryPickerOpen(true)}
-        onOpenCreateWorktree={() => setIsCreateWorktreeOpen(true)}
+        isConnected={isConnected}
         versionInfo={versionInfo}
         onOpenUpdateModal={() => setIsUpdateModalOpen(true)}
         onOpenNotificationSettings={() => setIsNotificationModalOpen(true)}
+        onOpenProfile={() => setIsProfileModalOpen(true)}
+        onNewChat={appMode === 'chat' ? handleNewConversation : undefined}
+        chatTitle={appMode === 'chat' ? (conversationDetail?.title || null) : null}
+        currentUser={currentUser}
+        userUsage={userUsage}
       />
 
+      {appMode === 'admin' && currentUser?.isSuperAdmin ? (
+        <AdminPanel />
+      ) : (
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+      <Sidebar
+        projects={projects}
+        selectedProjectId={selectedProjectId}
+        onSelectProject={(projId) => {
+          setSelectedProjectId(projId);
+          setMobileView('sessions');
+        }}
+        conversations={conversations}
+        selectedConversationId={selectedConversationId}
+        onSelectConversation={(convId) => {
+          setSelectedConversationId(convId);
+          setMobileView('chat');
+        }}
+        onOpenSession={handleOpenSession}
+        onNewConversation={handleNewConversation}
+        onRenameConversation={handleRenameConversation}
+        onDeleteConversation={handleDeleteConversation}
+        isOpenMobile={isMobileNavOpen}
+        onCloseMobile={() => setIsMobileNavOpen(false)}
+        isCollapsed={isSidebarCollapsed}
+        onOpenDirectoryPicker={canManageProjects ? () => setIsDirectoryPickerOpen(true) : undefined}
+        onOpenImportSession={canImportCli ? () => setIsImportSessionOpen(true) : undefined}
+        onOpenCreateWorktree={canUseGitWrite ? () => setIsCreateWorktreeOpen(true) : undefined}
+        appMode={appMode === 'chat' ? 'chat' : 'projects'}
+      />
+
+      {/* Mobile full-screen Project-Scoped Sessions Inbox (hidden on md+ where Sidebar handles it) */}
+      {mobileView === 'sessions' && (
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 md:hidden">
+          <SessionsInbox
+            project={selectedProject}
+            projects={projects}
+            sessions={conversations}
+            selectedConversationId={selectedConversationId}
+            onSelectProject={(projId) => {
+              setAppMode('projects');
+              setSelectedProjectId(projId);
+            }}
+            onOpenSession={handleOpenSession}
+            onDeleteConversation={handleDeleteConversation}
+            onNewSession={handleNewConversation}
+            onOpenImportSession={canImportCli ? () => setIsImportSessionOpen(true) : undefined}
+            onOpenDirectoryPicker={canManageProjects ? () => setIsDirectoryPickerOpen(true) : undefined}
+          />
+        </div>
+      )}
+
+      {/* Dialog View: Always visible on md+, visible on mobile when a session is opened */}
+      <div className={`flex-1 flex flex-col min-w-0 min-h-0 ${mobileView === 'sessions' ? 'hidden md:flex' : 'flex'}`}>
       <ChatArea
         project={selectedProject}
         projects={projects}
-        onSelectProject={setSelectedProjectId}
+        onSelectProject={(projId) => {
+          setSelectedProjectId(projId);
+          setMobileView('chat');
+        }}
         conversation={conversationDetail}
         isRunning={isRunning}
         onSendPrompt={handleSendPrompt}
         onStop={handleStop}
+        onNewConversation={handleNewConversation}
+        onOpenChatMode={currentUser?.canUseChat !== false ? () => handleToggleAppMode('chat') : undefined}
         activeAssistantMessageId={activeAssistantMsgId}
         securityError={securityError}
         onDismissSecurityError={() => setSecurityError(null)}
         onOpenMobile={() => setIsMobileNavOpen(true)}
+        onBackToSessions={() => setMobileView('sessions')}
         onOpenProjectFiles={() => setIsProjectFilesOpen(true)}
-        onMergeWorktree={handleMergeWorktree}
-        onDiscardWorktree={handleDiscardWorktree}
-        onToggleTerminal={() => setIsTerminalOpen((prev) => !prev)}
+        onMergeWorktree={canUseGitWrite ? handleMergeWorktree : undefined}
+        onDiscardWorktree={canUseGitWrite ? handleDiscardWorktree : undefined}
+        onToggleTerminal={canUseTerminal ? () => setIsTerminalOpen((prev) => !prev) : undefined}
         isTerminalOpen={isTerminalOpen}
-        onTogglePreview={() => setIsPreviewOpen((prev) => !prev)}
+        onTogglePreview={canUsePreview ? () => setIsPreviewOpen((prev) => !prev) : undefined}
         isPreviewOpen={isPreviewOpen}
+        isChatMode={appMode === 'chat'}
+        isReadOnlyMode={isReadOnlyProjects}
+        scrollTrigger={mobileView}
+        availableEngines={availableEngines}
+        selectedEngine={selectedEngine}
+        selectedModel={selectedModel}
+        selectedPlannerModel={selectedPlannerModel}
+        selectedExecutorModel={selectedExecutorModel}
+        selectedMode={isReadOnlyProjects ? 'plan' : selectedMode}
+        selectedEffort={selectedEffort}
+        onEngineChange={handleEngineChange}
+        onModelChange={setSelectedModel}
+        onPlannerModelChange={setSelectedPlannerModel}
+        onExecutorModelChange={setSelectedExecutorModel}
+        onModeChange={setSelectedMode}
+        onEffortChange={setSelectedEffort}
+        onRefreshEngines={() => loadEngines(true, appMode === 'chat' ? 'chat' : 'projects')}
+        isRefreshingEngines={isRefreshingEngines}
+        restoredDraft={restoredDraft}
+        queuedTurns={queuedTurns}
+        onRemoveQueuedTurn={handleRemoveQueuedTurn}
+        onEditQueuedTurn={handleEditQueuedTurn}
+        onMoveQueuedTurn={handleMoveQueuedTurn}
+        onClearQueue={handleClearQueue}
+        onRunNextQueuedTurn={handleRunNextQueuedTurn}
+        composerNotice={composerNotice}
+        onDismissComposerNotice={() => setComposerNotice(null)}
       />
+      </div>
+      </div>
+      )}
 
       <TerminalDrawer
         isOpen={isTerminalOpen}
@@ -913,6 +2166,34 @@ export const App: React.FC = () => {
       <NotificationSettingsModal
         isOpen={isNotificationModalOpen}
         onClose={() => setIsNotificationModalOpen(false)}
+      />
+
+      <ImportSessionModal
+        isOpen={isImportSessionOpen}
+        project={selectedProject}
+        onClose={() => setIsImportSessionOpen(false)}
+        onImported={handleImportedSession}
+      />
+
+      <ProfileModal
+        isOpen={isProfileModalOpen}
+        onClose={() => setIsProfileModalOpen(false)}
+        onLogout={handleLogout}
+        onUserUpdated={() => verifyAuth()}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onOpenNotificationSettings={() => {
+          setIsProfileModalOpen(false);
+          setIsNotificationModalOpen(true);
+        }}
+      />
+
+      <ProjectMismatchModal
+        mismatch={projectMismatchState?.info || null}
+        promptPreview={projectMismatchState?.pendingSend.promptText || ''}
+        onSwitchAndSend={handleMismatchSwitchAndSend}
+        onForceCurrent={handleMismatchForceCurrent}
+        onCancel={handleMismatchCancel}
       />
     </div>
   );

@@ -67,6 +67,8 @@ export function scanProjects() {
       path: projPath,
       description: cfg.description || '',
       category: cfg.category || 'apps',
+      ...(Array.isArray(cfg.aliases) ? { aliases: cfg.aliases } : {}),
+      ...(Array.isArray(cfg.keywords) ? { keywords: cfg.keywords } : {}),
       gitBranch,
       conversationCount: conversations.length,
       hasRunningSession,
@@ -77,8 +79,36 @@ export function scanProjects() {
   return projects;
 }
 
+export const CHAT_PROJECT_ID = 'chat-general';
+export const CHAT_PROJECT_PATH = path.resolve(__dirname, '../data/chats');
+
+export function getChatProject() {
+  if (!fs.existsSync(CHAT_PROJECT_PATH)) {
+    fs.mkdirSync(CHAT_PROJECT_PATH, { recursive: true });
+  }
+  dbRepo.upsertProject(CHAT_PROJECT_ID, 'AI Чат', CHAT_PROJECT_PATH);
+  const conversations = dbRepo.getConversationsByProject(CHAT_PROJECT_ID);
+  const hasRunningSession = conversations.some((c) => c.status === 'running');
+
+  return {
+    id: CHAT_PROJECT_ID,
+    name: 'AI Чат',
+    path: CHAT_PROJECT_PATH,
+    description: 'Свободный диалог с выбранной AI-моделью',
+    category: 'chat',
+    gitBranch: null,
+    conversationCount: conversations.length,
+    hasRunningSession,
+    conversations,
+    isSystemChat: true
+  };
+}
+
 export function getProjectById(id) {
   if (!id || typeof id !== 'string') return null;
+  if (id === CHAT_PROJECT_ID) {
+    return getChatProject();
+  }
   const projects = scanProjects();
   return projects.find((p) => p.id === id) || null;
 }

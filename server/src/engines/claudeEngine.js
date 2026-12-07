@@ -1,43 +1,148 @@
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, execFileSync } from 'node:child_process';
 import { BaseEngine } from './baseEngine.js';
+
+function resolveBinary(envVar, binaryName) {
+  if (envVar && fs.existsSync(envVar)) return envVar;
+  try {
+    const found = execFileSync('which', [binaryName], {
+      encoding: 'utf-8',
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim();
+    if (found && fs.existsSync(found)) return found;
+  } catch {
+    // ignore
+  }
+  return path.join(os.homedir(), '.local', 'bin', binaryName);
+}
+
+const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
 export class ClaudeEngine extends BaseEngine {
   constructor() {
     super('claude', 'Claude Code', 'anthropic');
-    this.binPath = process.env.CLAUDE_BIN_PATH || '/home/alex/.local/bin/claude';
+    this.binPath = resolveBinary(process.env.CLAUDE_BIN_PATH, 'claude');
   }
 
   isAvailable() {
     return fs.existsSync(this.binPath);
   }
 
+  getUnavailableReason() {
+    return this.isAvailable() ? undefined : 'CLI-утилита claude не найдена в системе';
+  }
+
   getModels() {
     return [
-      { id: 'sonnet', name: 'Claude 3.7 Sonnet', badge: 'Рекомендуется', default: true },
-      { id: 'opus', name: 'Claude 3 Opus', badge: 'Комплексный анализ' },
-      { id: 'haiku', name: 'Claude 3.5 Haiku', badge: 'Быстрый' }
+      {
+        id: 'sonnet',
+        name: 'Claude Sonnet',
+        badge: 'Рекомендуется',
+        default: true,
+        supportsEffort: true,
+        supportsMode: true
+      },
+      {
+        id: 'opus',
+        name: 'Claude Opus',
+        badge: 'Глубокий анализ',
+        supportsEffort: true,
+        supportsMode: true
+      },
+      {
+        id: 'haiku',
+        name: 'Claude Haiku',
+        badge: 'Быстрый',
+        supportsEffort: false,
+        supportsMode: true
+      }
     ];
   }
 
-  spawnProcess({ projectPath, prompt, resumeId = null, model = 'sonnet' }) {
+  resolveEffectiveModel(requestedModel) {
+    if (!requestedModel || requestedModel === 'auto') return 'sonnet';
+    const validIds = new Set(this.getModels().map((m) => m.id));
+    if (validIds.has(requestedModel) || /^claude-/i.test(requestedModel)) {
+      return requestedModel;
+    }
+    return 'sonnet';
+  }
+
+  buildSpawnArgs({
+    prompt,
+    mode = 'auto',
+    effort = 'high',
+    resumeId = null,
+    model = 'sonnet',
+    chatSandboxed = false,
+    readOnlyMode = false
+  }) {
+    const effectiveModel = this.resolveEffectiveModel(model);
     const args = [
       '-p', prompt,
       '--output-format=stream-json',
       '--verbose',
-      '--include-partial-messages',
-      '--dangerously-skip-permissions'
+      '--include-partial-messages'
     ];
+
+    if (chatSandboxed) {
+      args.push(
+        '--permission-mode', 'acceptEdits',
+        '--disable-slash-commands',
+        '--disallowed-tools', 'Bash Edit MultiEdit NotebookEdit Glob Grep WebFetch WebSearch Agent'
+      );
+    } else if (readOnlyMode || mode === 'plan') {
+      args.push('--permission-mode', 'plan');
+      if (readOnlyMode) {
+        args.push('--disable-slash-commands', '--disallowed-tools', 'Bash Edit Write MultiEdit NotebookEdit');
+      }
+    } else {
+      args.push('--dangerously-skip-permissions');
+    }
 
     if (resumeId) {
       args.push('--resume', resumeId);
     }
 
-    if (model) {
-      args.push('--model', model);
+    if (effectiveModel) {
+      args.push('--model', effectiveModel);
     }
 
-    console.log(`[ClaudeEngine] Spawning ${this.binPath} with args:`, args.join(' '));
+    if (effort && effectiveModel !== 'haiku' && VALID_EFFORTS.has(String(effort).toLowerCase())) {
+      args.push('--effort', String(effort).toLowerCase());
+    }
+
+    return { args, effectiveModel };
+  }
+
+  spawnProcess({
+    projectPath,
+    prompt,
+    mode = 'auto',
+    effort = 'high',
+    resumeId = null,
+    model = 'sonnet',
+    redactLogs = false,
+    chatSandboxed = false,
+    readOnlyMode = false
+  }) {
+    const { args } = this.buildSpawnArgs({
+      prompt,
+      mode,
+      effort,
+      resumeId,
+      model,
+      chatSandboxed,
+      readOnlyMode
+    });
+    if (redactLogs) {
+      console.log(`[ClaudeEngine] Spawning ${this.binPath} (prompt redacted — contains secret)`);
+    } else {
+      console.log(`[ClaudeEngine] Spawning ${this.binPath} with args:`, args.join(' '));
+    }
 
     return spawn(this.binPath, args, {
       cwd: projectPath,
@@ -53,7 +158,6 @@ export class ClaudeEngine extends BaseEngine {
     if (!raw) return null;
     const event = typeof raw === 'string' ? JSON.parse(raw) : raw;
 
-    // 1. Session ID init / system info
     if (event.session_id && (event.type === 'system' || !event.type)) {
       return {
         type: 'init',
@@ -62,7 +166,6 @@ export class ClaudeEngine extends BaseEngine {
       };
     }
 
-    // 2. Assistant message / text delta / tool calls
     if (event.type === 'assistant' && event.message) {
       const contents = event.message.content || [];
       const textParts = [];
@@ -107,7 +210,6 @@ export class ClaudeEngine extends BaseEngine {
       }
     }
 
-    // 3. Tool results
     if (event.type === 'tool_result' || event.type === 'tool_response') {
       return {
         type: 'tool_update',
@@ -118,7 +220,6 @@ export class ClaudeEngine extends BaseEngine {
       };
     }
 
-    // 4. Result event
     if (event.type === 'result') {
       if (event.is_error) {
         return {

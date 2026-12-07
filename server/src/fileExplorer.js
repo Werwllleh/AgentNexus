@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execSync, execFile } from 'node:child_process';
 import util from 'node:util';
@@ -7,7 +8,9 @@ import { loadConfiguredProjects } from './projectManager.js';
 
 const execFileAsync = util.promisify(execFile);
 
-const ALLOWED_ROOTS = ['/home/alex'];
+const HOME_DIR = os.homedir();
+const DEFAULT_APPS_DIR = process.env.APPS_DIR || path.join(HOME_DIR, 'apps');
+const ALLOWED_ROOTS = [HOME_DIR];
 const PROJECTS_FILE = path.resolve(import.meta.dirname, '../data/projects.json');
 
 /**
@@ -35,15 +38,15 @@ function isSafePath(targetPath) {
 /**
  * Browses a directory and returns files/folders with metadata and project detection.
  */
-export function browseDirectory(requestedPath = '/home/alex/apps') {
-  let target = path.resolve(requestedPath || '/home/alex/apps');
+export function browseDirectory(requestedPath = DEFAULT_APPS_DIR) {
+  let target = path.resolve(requestedPath || DEFAULT_APPS_DIR);
 
   if (!isSafePath(target)) {
-    target = '/home/alex/apps';
+    target = DEFAULT_APPS_DIR;
   }
 
   if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
-    target = '/home/alex';
+    target = HOME_DIR;
   }
 
   const parentPath = path.dirname(target) !== target && isSafePath(path.dirname(target))

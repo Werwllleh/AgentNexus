@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import util from 'node:util';
@@ -32,7 +33,7 @@ class TerminalManager {
       console.warn(`[TerminalManager] Could not create FIFO ${fifoPath}:`, err.message);
     }
 
-    const effectiveCwd = cwd && fs.existsSync(cwd) ? cwd : process.env.HOME || '/home/alex';
+    const effectiveCwd = cwd && fs.existsSync(cwd) ? cwd : process.env.HOME || os.homedir();
     const child = spawn(
       'python3',
       [PTY_BRIDGE_PATH, String(cols), String(rows), effectiveCwd, fifoPath],

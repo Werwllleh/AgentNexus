@@ -26,7 +26,7 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
   onClose,
   onProjectAdded
 }) => {
-  const [currentPath, setCurrentPath] = useState<string>('/home/alex/apps');
+  const [currentPath, setCurrentPath] = useState<string>('');
   const [data, setData] = useState<FsBrowseResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -64,7 +64,7 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      loadDirectory('/home/alex/apps');
+      loadDirectory(undefined);
     }
   }, [isOpen]);
 
@@ -153,10 +153,11 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
 
           <div className="flex items-center gap-1 overflow-x-auto font-mono text-xs text-zinc-600 dark:text-zinc-400 py-1 scrollbar-none flex-1">
             <button
-              onClick={() => loadDirectory('/home/alex')}
-              className="hover:text-indigo-600 dark:hover:text-indigo-400 transition"
+              onClick={() => loadDirectory(undefined)}
+              className="hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer"
+              title="Корневая папка проектов"
             >
-              /
+              ~
             </button>
             {breadcrumbs.map((segment, idx) => {
               const fullSegmentPath = '/' + breadcrumbs.slice(0, idx + 1).join('/');

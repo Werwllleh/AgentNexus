@@ -18,14 +18,38 @@ class EngineRegistry {
     return this.engines.get(id) || this.engines.get('gemini');
   }
 
-  getAll() {
-    return Array.from(this.engines.values()).map((e) => ({
+  formatEngine(e, models) {
+    const unavailableReason =
+      typeof e.getUnavailableReason === 'function' ? e.getUnavailableReason() : undefined;
+    const orchestratorDefaults =
+      typeof e.getOrchestratorDefaults === 'function' ? e.getOrchestratorDefaults() : undefined;
+    return {
       id: e.id,
       name: e.name,
       provider: e.provider,
       isAvailable: e.isAvailable(),
-      models: e.getModels()
-    }));
+      ...(unavailableReason ? { unavailableReason } : {}),
+      ...(orchestratorDefaults ? { orchestratorDefaults } : {}),
+      models: models ?? e.getModels()
+    };
+  }
+
+  getAll() {
+    return Array.from(this.engines.values()).map((e) => this.formatEngine(e));
+  }
+
+  async getAllAsync(forceRefresh = false) {
+    const engines = Array.from(this.engines.values());
+    const results = await Promise.all(
+      engines.map(async (e) => {
+        if (typeof e.refreshModels === 'function') {
+          const models = await e.refreshModels(forceRefresh);
+          return this.formatEngine(e, models);
+        }
+        return this.formatEngine(e);
+      })
+    );
+    return results;
   }
 }
 

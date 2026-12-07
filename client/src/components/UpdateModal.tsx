@@ -157,7 +157,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   Текущая версия
                 </span>
                 <span className="px-2 py-0.5 rounded-md bg-zinc-200/60 dark:bg-zinc-700/60 text-zinc-800 dark:text-zinc-200 text-xs font-mono font-semibold">
-                  v{versionInfo?.currentVersion || '2.0.0'}
+                  {versionInfo?.currentVersion ? `v${versionInfo.currentVersion}` : '...'}
                 </span>
               </div>
               <div className="space-y-1 font-mono text-[11px] text-zinc-600 dark:text-zinc-400">

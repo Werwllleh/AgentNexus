@@ -52,9 +52,86 @@ db.exec(`
     duration_seconds REAL
   );
 
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    role TEXT NOT NULL DEFAULT 'member',
+    display_name TEXT NOT NULL,
+    telegram_username TEXT UNIQUE,
+    telegram_id TEXT UNIQUE,
+    telegram_chat_id TEXT,
+    status TEXT NOT NULL DEFAULT 'invited',
+    invite_token TEXT UNIQUE,
+    invite_expires_at INTEGER,
+    access_scope TEXT NOT NULL DEFAULT 'chat_only',
+    allowed_projects TEXT NOT NULL DEFAULT '[]',
+    project_role TEXT NOT NULL DEFAULT 'developer',
+    can_use_chat INTEGER NOT NULL DEFAULT 1,
+    can_use_terminal INTEGER NOT NULL DEFAULT 0,
+    can_use_git_write INTEGER NOT NULL DEFAULT 0,
+    can_manage_projects INTEGER NOT NULL DEFAULT 0,
+    can_view_server_metrics INTEGER NOT NULL DEFAULT 0,
+    can_import_cli_sessions INTEGER NOT NULL DEFAULT 0,
+    can_use_preview_proxy INTEGER NOT NULL DEFAULT 0,
+    model_policy TEXT NOT NULL DEFAULT '{}',
+    daily_request_limit INTEGER,
+    weekly_request_limit INTEGER,
+    max_concurrent_sessions INTEGER NOT NULL DEFAULT 2,
+    expires_at INTEGER,
+    telegram_notifications INTEGER NOT NULL DEFAULT 1,
+    role_preset TEXT DEFAULT 'guest_chat',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    last_login_at INTEGER
+  );
+
+  CREATE TABLE IF NOT EXISTS otp_codes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    ip TEXT,
+    user_agent TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    consumed INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS usage_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    conversation_id TEXT,
+    engine TEXT NOT NULL,
+    model TEXT NOT NULL,
+    mode TEXT,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS admin_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS chat_uploads (
+    filename TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL,
+    project_id TEXT,
+    conversation_id TEXT,
+    created_at INTEGER NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_conversations_proj ON conversations(project_id);
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
   CREATE INDEX IF NOT EXISTS idx_steps_msg ON steps(message_id);
+  CREATE INDEX IF NOT EXISTS idx_users_tg_username ON users(telegram_username);
+  CREATE INDEX IF NOT EXISTS idx_users_tg_id ON users(telegram_id);
+  CREATE INDEX IF NOT EXISTS idx_users_invite_token ON users(invite_token);
+  CREATE INDEX IF NOT EXISTS idx_otp_user ON otp_codes(user_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_usage_user_ts ON usage_events(user_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(created_at);
+  CREATE INDEX IF NOT EXISTS idx_chat_uploads_owner ON chat_uploads(owner_user_id);
 `);
 
 // Safe migration for agy_id and worktree columns
@@ -68,6 +145,39 @@ try {
 } catch {}
 try {
   db.exec('ALTER TABLE conversations ADD COLUMN worktree_branch TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN engine TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN model TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN mode TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN effort TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN planner_model TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN executor_model TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE messages ADD COLUMN engine TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE messages ADD COLUMN model TEXT');
+} catch {}
+try {
+  db.exec("ALTER TABLE conversations ADD COLUMN owner_user_id TEXT DEFAULT 'superadmin'");
+} catch {}
+try {
+  db.exec("UPDATE conversations SET owner_user_id = 'superadmin' WHERE owner_user_id IS NULL OR owner_user_id = ''");
+} catch {}
+try {
+  db.exec('CREATE INDEX IF NOT EXISTS idx_conversations_owner ON conversations(owner_user_id)');
 } catch {}
 
 // Repository helpers
@@ -123,19 +233,60 @@ export const dbRepo = {
 
   // Conversations
   getConversationsByProject(projectId) {
-    return db.prepare('SELECT * FROM conversations WHERE project_id = ? ORDER BY updated_at DESC').all(projectId);
+    return db.prepare(`
+      SELECT c.*,
+        (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_content,
+        (SELECT m.role FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_role,
+        (SELECT m.status FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_status
+      FROM conversations c
+      WHERE c.project_id = ?
+      ORDER BY c.updated_at DESC
+    `).all(projectId);
+  },
+
+  getAllConversationsWithMeta(limit = 150) {
+    return db.prepare(`
+      SELECT c.*,
+        (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_content,
+        (SELECT m.role FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_role,
+        (SELECT m.status FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_status
+      FROM conversations c
+      ORDER BY c.updated_at DESC
+      LIMIT ?
+    `).all(limit);
   },
 
   getConversation(id) {
     return db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
   },
 
-  createConversation(id, projectId, title = 'Новый диалог', { worktreePath = null, worktreeBranch = null } = {}) {
+  getConversationByAgyId(agyId) {
+    if (!agyId) return null;
+    return db.prepare('SELECT * FROM conversations WHERE agy_id = ? ORDER BY updated_at DESC LIMIT 1').get(agyId);
+  },
+
+  getAllImportedAgyMap() {
+    const rows = db.prepare("SELECT id, project_id, agy_id, title FROM conversations WHERE agy_id IS NOT NULL AND agy_id != ''").all();
+    const map = new Map();
+    for (const row of rows) {
+      if (!map.has(row.agy_id)) {
+        map.set(row.agy_id, row);
+      }
+    }
+    return map;
+  },
+
+  createConversation(
+    id,
+    projectId,
+    title = 'Новый диалог',
+    { worktreePath = null, worktreeBranch = null, engine = null, model = null, mode = null, effort = null, plannerModel = null, executorModel = null, ownerUserId = 'superadmin' } = {}
+  ) {
     const now = Date.now();
     db.prepare(`
-      INSERT INTO conversations (id, project_id, title, created_at, updated_at, status, worktree_path, worktree_branch)
-      VALUES (?, ?, ?, ?, ?, 'idle', ?, ?)
-    `).run(id, projectId, title, now, now, worktreePath, worktreeBranch);
+      INSERT INTO conversations (id, project_id, title, created_at, updated_at, status, worktree_path, worktree_branch, engine, model, mode, effort, planner_model, executor_model, owner_user_id)
+      VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, projectId, title, now, now, worktreePath, worktreeBranch, engine, model, mode, effort, plannerModel, executorModel, ownerUserId || 'superadmin');
     db.prepare('UPDATE projects SET last_activity = ? WHERE id = ?').run(now, projectId);
     return this.getConversation(id);
   },
@@ -147,7 +298,7 @@ export const dbRepo = {
     return res.changes > 0;
   },
 
-  updateConversation(id, { title, status, lastError, agyId, worktreePath, worktreeBranch }) {
+  updateConversation(id, { title, status, lastError, agyId, worktreePath, worktreeBranch, engine, model, mode, effort, plannerModel, executorModel }) {
     const now = Date.now();
     if (title !== undefined) {
       db.prepare('UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?').run(title, now, id);
@@ -167,19 +318,37 @@ export const dbRepo = {
     if (worktreeBranch !== undefined) {
       db.prepare('UPDATE conversations SET worktree_branch = ?, updated_at = ? WHERE id = ?').run(worktreeBranch, now, id);
     }
+    if (engine !== undefined) {
+      db.prepare('UPDATE conversations SET engine = ?, updated_at = ? WHERE id = ?').run(engine, now, id);
+    }
+    if (model !== undefined) {
+      db.prepare('UPDATE conversations SET model = ?, updated_at = ? WHERE id = ?').run(model, now, id);
+    }
+    if (mode !== undefined) {
+      db.prepare('UPDATE conversations SET mode = ?, updated_at = ? WHERE id = ?').run(mode, now, id);
+    }
+    if (effort !== undefined) {
+      db.prepare('UPDATE conversations SET effort = ?, updated_at = ? WHERE id = ?').run(effort, now, id);
+    }
+    if (plannerModel !== undefined) {
+      db.prepare('UPDATE conversations SET planner_model = ?, updated_at = ? WHERE id = ?').run(plannerModel, now, id);
+    }
+    if (executorModel !== undefined) {
+      db.prepare('UPDATE conversations SET executor_model = ?, updated_at = ? WHERE id = ?').run(executorModel, now, id);
+    }
   },
 
   // Messages
-  createMessage(id, conversationId, role, content, status = 'done') {
-    const now = Date.now();
+  createMessage(id, conversationId, role, content, status = 'done', { engine = null, model = null, createdAt = null } = {}) {
+    const ts = typeof createdAt === 'number' && !Number.isNaN(createdAt) ? createdAt : Date.now();
     db.prepare(`
-      INSERT INTO messages (id, conversation_id, role, content, created_at, status)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, conversationId, role, content, now, status);
-    db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, conversationId);
+      INSERT INTO messages (id, conversation_id, role, content, created_at, status, engine, model)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, conversationId, role, content, ts, status, engine, model);
+    db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(Date.now(), conversationId);
   },
 
-  updateMessage(id, { content, status, conversationId, role = 'assistant' }) {
+  updateMessage(id, { content, status, conversationId, role = 'assistant', engine, model }) {
     let res;
     if (content !== undefined && status !== undefined) {
       res = db.prepare('UPDATE messages SET content = ?, status = ? WHERE id = ?').run(content, status, id);
@@ -188,13 +357,20 @@ export const dbRepo = {
     } else if (status !== undefined) {
       res = db.prepare('UPDATE messages SET status = ? WHERE id = ?').run(status, id);
     }
+    if (engine !== undefined || model !== undefined) {
+      db.prepare('UPDATE messages SET engine = COALESCE(?, engine), model = COALESCE(?, model) WHERE id = ?').run(
+        engine ?? null,
+        model ?? null,
+        id
+      );
+    }
     // If the message row was missing for any reason, safely insert it
     if (res && res.changes === 0 && conversationId) {
       const now = Date.now();
       db.prepare(`
-        INSERT OR IGNORE INTO messages (id, conversation_id, role, content, created_at, status)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(id, conversationId, role, content || '', now, status || 'done');
+        INSERT OR IGNORE INTO messages (id, conversation_id, role, content, created_at, status, engine, model)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, conversationId, role, content || '', now, status || 'done', engine ?? null, model ?? null);
     }
   },
 
@@ -258,5 +434,334 @@ export const dbRepo = {
         WHERE id = ?
       `).run(status || 'done', paramsStr || null, toolOutput || null, durationSeconds || null, id);
     }
+  },
+
+  // ==================== Users & RBAC ====================
+  getUserById(id) {
+    if (!id) return null;
+    return db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  },
+
+  getUserByTelegramUsername(username) {
+    if (!username) return null;
+    const clean = String(username).trim().replace(/^@+/, '').toLowerCase();
+    if (!clean) return null;
+    return db.prepare('SELECT * FROM users WHERE lower(telegram_username) = ?').get(clean);
+  },
+
+  getUserByTelegramId(telegramId) {
+    if (!telegramId) return null;
+    return db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(String(telegramId));
+  },
+
+  getUserByInviteToken(token) {
+    if (!token) return null;
+    return db.prepare('SELECT * FROM users WHERE invite_token = ?').get(String(token));
+  },
+
+  getAllUsers() {
+    return db.prepare(`
+      SELECT * FROM users
+      ORDER BY CASE WHEN role = 'superadmin' THEN 0 ELSE 1 END, created_at DESC
+    `).all();
+  },
+
+  getSuperAdmin() {
+    return db.prepare("SELECT * FROM users WHERE role = 'superadmin' ORDER BY created_at ASC LIMIT 1").get();
+  },
+
+  upsertSuperAdmin({ displayName = 'SuperAdmin', loginName = 'admin' } = {}) {
+    const existing = this.getUserById('superadmin');
+    const now = Date.now();
+    if (!existing) {
+      db.prepare(`
+        INSERT INTO users (
+          id, role, display_name, status, access_scope, allowed_projects, project_role,
+          can_use_chat, can_use_terminal, can_use_git_write, can_manage_projects,
+          can_view_server_metrics, can_import_cli_sessions, can_use_preview_proxy,
+          model_policy, max_concurrent_sessions, telegram_notifications, role_preset,
+          created_at, updated_at
+        ) VALUES (
+          'superadmin', 'superadmin', ?, 'active', 'all_projects', '[]', 'developer',
+          1, 1, 1, 1, 1, 1, 1,
+          '{"chatMode":"all","projectMode":"all"}', 20, 1, 'superadmin',
+          ?, ?
+        )
+      `).run(displayName || loginName || 'SuperAdmin', now, now);
+    }
+    return this.getUserById('superadmin');
+  },
+
+  createUser(userData) {
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO users (
+        id, role, display_name, telegram_username, telegram_id, telegram_chat_id,
+        status, invite_token, invite_expires_at,
+        access_scope, allowed_projects, project_role,
+        can_use_chat, can_use_terminal, can_use_git_write, can_manage_projects,
+        can_view_server_metrics, can_import_cli_sessions, can_use_preview_proxy,
+        model_policy, daily_request_limit, weekly_request_limit,
+        max_concurrent_sessions, expires_at, telegram_notifications, role_preset,
+        created_at, updated_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?,
+        ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?,
+        ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?
+      )
+    `).run(
+      userData.id,
+      userData.role || 'member',
+      userData.display_name,
+      userData.telegram_username || null,
+      userData.telegram_id || null,
+      userData.telegram_chat_id || null,
+      userData.status || 'invited',
+      userData.invite_token || null,
+      userData.invite_expires_at || null,
+      userData.access_scope || 'chat_only',
+      typeof userData.allowed_projects === 'string' ? userData.allowed_projects : JSON.stringify(userData.allowed_projects || []),
+      userData.project_role || 'developer',
+      userData.can_use_chat ? 1 : 0,
+      userData.can_use_terminal ? 1 : 0,
+      userData.can_use_git_write ? 1 : 0,
+      userData.can_manage_projects ? 1 : 0,
+      userData.can_view_server_metrics ? 1 : 0,
+      userData.can_import_cli_sessions ? 1 : 0,
+      userData.can_use_preview_proxy ? 1 : 0,
+      typeof userData.model_policy === 'string' ? userData.model_policy : JSON.stringify(userData.model_policy || {}),
+      userData.daily_request_limit ?? null,
+      userData.weekly_request_limit ?? null,
+      userData.max_concurrent_sessions ?? 2,
+      userData.expires_at ?? null,
+      userData.telegram_notifications === false ? 0 : 1,
+      userData.role_preset || 'guest_chat',
+      now,
+      now
+    );
+    return this.getUserById(userData.id);
+  },
+
+  updateUser(id, fields) {
+    const allowedColumns = [
+      'display_name',
+      'telegram_username',
+      'telegram_id',
+      'telegram_chat_id',
+      'status',
+      'invite_token',
+      'invite_expires_at',
+      'access_scope',
+      'allowed_projects',
+      'project_role',
+      'can_use_chat',
+      'can_use_terminal',
+      'can_use_git_write',
+      'can_manage_projects',
+      'can_view_server_metrics',
+      'can_import_cli_sessions',
+      'can_use_preview_proxy',
+      'model_policy',
+      'daily_request_limit',
+      'weekly_request_limit',
+      'max_concurrent_sessions',
+      'expires_at',
+      'telegram_notifications',
+      'role_preset',
+      'last_login_at'
+    ];
+    const sets = [];
+    const values = [];
+    for (const col of allowedColumns) {
+      if (Object.prototype.hasOwnProperty.call(fields, col)) {
+        let val = fields[col];
+        if ((col === 'allowed_projects' || col === 'model_policy') && typeof val !== 'string' && val !== null) {
+          val = JSON.stringify(val);
+        } else if (
+          col.startsWith('can_') ||
+          col === 'telegram_notifications'
+        ) {
+          val = val ? 1 : 0;
+        }
+        sets.push(`${col} = ?`);
+        values.push(val);
+      }
+    }
+    if (sets.length === 0) return this.getUserById(id);
+    sets.push('updated_at = ?');
+    values.push(Date.now());
+    values.push(id);
+    db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+    return this.getUserById(id);
+  },
+
+  deleteUser(id) {
+    if (!id || id === 'superadmin') return false;
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    db.prepare('DELETE FROM otp_codes WHERE user_id = ?').run(id);
+    const res = db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    return res.changes > 0;
+  },
+
+  // ==================== OTP Codes ====================
+  createOtpCode({ id, userId, codeHash, salt, ip, userAgent, expiresAt }) {
+    // Invalidate older unconsumed codes for this user
+    db.prepare('UPDATE otp_codes SET consumed = 1 WHERE user_id = ? AND consumed = 0').run(userId);
+    db.prepare(`
+      INSERT INTO otp_codes (id, user_id, code_hash, salt, attempts, ip, user_agent, created_at, expires_at, consumed)
+      VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, 0)
+    `).run(id, userId, codeHash, salt, ip || '', userAgent || '', Date.now(), expiresAt);
+  },
+
+  getLatestActiveOtp(userId) {
+    return db.prepare(`
+      SELECT * FROM otp_codes
+      WHERE user_id = ? AND consumed = 0 AND expires_at > ?
+      ORDER BY created_at DESC LIMIT 1
+    `).get(userId, Date.now());
+  },
+
+  getLastOtpCreatedAt(userId) {
+    const row = db.prepare('SELECT created_at FROM otp_codes WHERE user_id = ? ORDER BY created_at DESC LIMIT 1').get(userId);
+    return row ? row.created_at : 0;
+  },
+
+  getOtpById(otpId) {
+    return db.prepare('SELECT * FROM otp_codes WHERE id = ?').get(otpId);
+  },
+
+  incrementOtpAttempts(otpId) {
+    db.prepare('UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ?').run(otpId);
+  },
+
+  consumeOtp(otpId) {
+    db.prepare('UPDATE otp_codes SET consumed = 1 WHERE id = ?').run(otpId);
+  },
+
+  cleanExpiredOtps() {
+    db.prepare('DELETE FROM otp_codes WHERE expires_at < ? OR consumed = 1').run(Date.now() - 24 * 60 * 60 * 1000);
+  },
+
+  // ==================== Usage Events & Stats ====================
+  recordUsageEvent({ id, userId, projectId, conversationId, engine, model, mode }) {
+    db.prepare(`
+      INSERT INTO usage_events (id, user_id, project_id, conversation_id, engine, model, mode, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, userId || 'superadmin', projectId, conversationId || null, engine || 'gemini', model || 'auto', mode || null, Date.now());
+  },
+
+  getUserUsageCounts(userId) {
+    const now = Date.now();
+    const dayAgo = now - 24 * 60 * 60 * 1000;
+    const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+    const monthAgo = now - 30 * 24 * 60 * 60 * 1000;
+    const daily = db.prepare('SELECT COUNT(*) AS cnt FROM usage_events WHERE user_id = ? AND created_at >= ?').get(userId, dayAgo)?.cnt || 0;
+    const weekly = db.prepare('SELECT COUNT(*) AS cnt FROM usage_events WHERE user_id = ? AND created_at >= ?').get(userId, weekAgo)?.cnt || 0;
+    const monthly = db.prepare('SELECT COUNT(*) AS cnt FROM usage_events WHERE user_id = ? AND created_at >= ?').get(userId, monthAgo)?.cnt || 0;
+    const total = db.prepare('SELECT COUNT(*) AS cnt FROM usage_events WHERE user_id = ?').get(userId)?.cnt || 0;
+    return { daily, weekly, monthly, total };
+  },
+
+  getUsageStats(sinceTimestamp) {
+    const byUser = db.prepare(`
+      SELECT ue.user_id, u.display_name, u.telegram_username, u.role,
+             COUNT(*) AS requests,
+             MAX(ue.created_at) AS last_request_at
+      FROM usage_events ue
+      LEFT JOIN users u ON u.id = ue.user_id
+      WHERE ue.created_at >= ?
+      GROUP BY ue.user_id
+      ORDER BY requests DESC
+    `).all(sinceTimestamp);
+
+    const byModel = db.prepare(`
+      SELECT engine, model, COUNT(*) AS requests
+      FROM usage_events
+      WHERE created_at >= ?
+      GROUP BY engine, model
+      ORDER BY requests DESC
+    `).all(sinceTimestamp);
+
+    const byProject = db.prepare(`
+      SELECT project_id, COUNT(*) AS requests
+      FROM usage_events
+      WHERE created_at >= ?
+      GROUP BY project_id
+      ORDER BY requests DESC
+    `).all(sinceTimestamp);
+
+    const total = db.prepare('SELECT COUNT(*) AS cnt FROM usage_events WHERE created_at >= ?').get(sinceTimestamp)?.cnt || 0;
+    return { total, byUser, byModel, byProject };
+  },
+
+  // ==================== Chat Uploads Ownership ====================
+  recordChatUpload({ filename, ownerUserId, projectId = 'chat-general', conversationId = null }) {
+    db.prepare(`
+      INSERT OR REPLACE INTO chat_uploads (filename, owner_user_id, project_id, conversation_id, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(filename, ownerUserId || 'superadmin', projectId, conversationId, Date.now());
+  },
+
+  getChatUpload(filename) {
+    return db.prepare('SELECT * FROM chat_uploads WHERE filename = ?').get(filename);
+  },
+
+  // ==================== Admin Settings ====================
+  getAdminSetting(key, fallback = null) {
+    const row = db.prepare('SELECT value FROM admin_settings WHERE key = ?').get(key);
+    if (!row) return fallback;
+    try {
+      return JSON.parse(row.value);
+    } catch {
+      return row.value;
+    }
+  },
+
+  getAllAdminSettings() {
+    const rows = db.prepare('SELECT key, value, updated_at FROM admin_settings').all();
+    const out = {};
+    for (const r of rows) {
+      try {
+        out[r.key] = JSON.parse(r.value);
+      } catch {
+        out[r.key] = r.value;
+      }
+    }
+    return out;
+  },
+
+  setAdminSetting(key, value) {
+    const str = typeof value === 'string' ? JSON.stringify(value) : JSON.stringify(value);
+    db.prepare(`
+      INSERT INTO admin_settings (key, value, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(key, str, Date.now());
+  },
+
+  // ==================== Security Audit Query ====================
+  getSecurityAuditLogs({ limit = 100, userId = null, category = null } = {}) {
+    const clauses = [];
+    const params = [];
+    if (userId) {
+      clauses.push('user_id = ?');
+      params.push(userId);
+    }
+    if (category) {
+      clauses.push('risk_category = ?');
+      params.push(category);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    params.push(Math.min(Math.max(limit, 1), 500));
+    return db.prepare(`SELECT * FROM security_audit ${where} ORDER BY timestamp DESC LIMIT ?`).all(...params);
+  },
+
+  getSecurityIncidentCountSince(sinceMs) {
+    return db.prepare('SELECT COUNT(*) AS cnt FROM security_audit WHERE timestamp >= ?').get(sinceMs)?.cnt || 0;
   }
 };

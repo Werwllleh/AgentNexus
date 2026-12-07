@@ -1,0 +1,545 @@
+import React, { useState, useMemo } from 'react';
+import {
+  Search,
+  X,
+  Plus,
+  Terminal,
+  CheckCircle2,
+  Loader2,
+  AlertCircle,
+  PauseCircle,
+  Sparkles,
+  Bot,
+  Cpu,
+  GitBranch,
+  FolderPlus,
+  FolderGit2,
+  Trash2,
+  ListOrdered
+} from 'lucide-react';
+import { Conversation, Project } from '../types.ts';
+
+function formatRelativeCompact(timestamp?: number): string {
+  if (!timestamp) return '';
+  const diffMs = Date.now() - timestamp;
+  if (diffMs < 60_000) return 'сейчас';
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `${mins} м`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} ч`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return 'вчера';
+  if (days < 7) return `${days} д`;
+  const d = new Date(timestamp);
+  const months = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+  return `${d.getDate()} ${months[d.getMonth()]}`;
+}
+
+const AVATAR_PALETTE = [
+  'bg-rose-500 text-white',
+  'bg-indigo-500 text-white',
+  'bg-emerald-600 text-white',
+  'bg-amber-500 text-white',
+  'bg-sky-600 text-white',
+  'bg-purple-600 text-white',
+  'bg-teal-600 text-white',
+  'bg-pink-600 text-white'
+];
+
+function getAvatarColor(key: string): string {
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) | 0;
+  }
+  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
+}
+
+function getEngineCornerIcon(engine?: string | null) {
+  switch (engine) {
+    case 'claude':
+      return <Bot className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400" />;
+    case 'openai':
+      return <Cpu className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />;
+    default:
+      return <Sparkles className="w-2.5 h-2.5 text-indigo-600 dark:text-indigo-400" />;
+  }
+}
+
+interface SessionsInboxProps {
+  project: Project | null;
+  projects: Project[];
+  sessions: Conversation[];
+  selectedConversationId: string | null;
+  onSelectProject: (projectId: string) => void;
+  onOpenSession: (conv: Conversation) => void;
+  onDeleteConversation?: (conversationId: string) => void;
+  onNewSession: () => void;
+  onOpenImportSession?: () => void;
+  onOpenDirectoryPicker?: () => void;
+}
+
+export const SessionsInbox: React.FC<SessionsInboxProps> = ({
+  project,
+  projects,
+  sessions,
+  selectedConversationId,
+  onSelectProject,
+  onOpenSession,
+  onDeleteConversation,
+  onNewSession,
+  onOpenImportSession,
+  onOpenDirectoryPicker
+}) => {
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'waiting'>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  // Sessions are strictly scoped to the selected project
+  const filteredSessions = useMemo(() => {
+    if (!project) return [];
+    const q = searchQuery.trim().toLowerCase();
+    return sessions.filter((s) => {
+      if (s.project_id !== project.id) return false;
+      const isRunning = Boolean(s.isRunning || s.status === 'running');
+      if (statusFilter === 'active' && !isRunning) return false;
+      if (statusFilter === 'waiting' && isRunning) return false;
+      if (!q) return true;
+      return (
+        (s.title || '').toLowerCase().includes(q) ||
+        (s.lastMessagePreview || '').toLowerCase().includes(q) ||
+        (s.worktree_branch || '').toLowerCase().includes(q)
+      );
+    });
+  }, [project, sessions, statusFilter, searchQuery]);
+
+  const activeSessions = useMemo(
+    () => filteredSessions.filter((s) => s.isRunning || s.status === 'running'),
+    [filteredSessions]
+  );
+
+  const waitingSessions = useMemo(
+    () => filteredSessions.filter((s) => !(s.isRunning || s.status === 'running')),
+    [filteredSessions]
+  );
+
+  const totalActiveInProject = useMemo(
+    () =>
+      project
+        ? sessions.filter((s) => s.project_id === project.id && (s.isRunning || s.status === 'running')).length
+        : 0,
+    [project, sessions]
+  );
+
+  const renderSessionRow = (conv: Conversation) => {
+    const isRunning = Boolean(conv.isRunning || conv.status === 'running');
+    const isError = conv.status === 'error' || conv.lastMessageStatus === 'error';
+    const isStopped = conv.lastMessageStatus === 'stopped';
+    const isSelected = conv.id === selectedConversationId;
+    const isDeleting = deletingId === conv.id;
+    const projLabel = project?.name || conv.projectName || conv.project_id;
+    const initial = projLabel.trim().charAt(0).toUpperCase() || 'S';
+
+    if (isDeleting) {
+      return (
+        <div
+          key={conv.id}
+          data-testid={`inbox-delete-confirm-${conv.id}`}
+          data-project-id={conv.project_id}
+          className="w-full px-4 py-3.5 border-b border-rose-200/80 dark:border-rose-500/20 bg-rose-50/70 dark:bg-rose-950/30 flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+              Удалить сессию?
+            </div>
+            <div className="text-[11.5px] text-rose-600/80 dark:text-rose-400/80 truncate mt-0.5">
+              {conv.title || 'Новый диалог'}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid={`inbox-confirm-delete-btn-${conv.id}`}
+              onClick={() => {
+                onDeleteConversation?.(conv.id);
+                setDeletingId(null);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 text-white text-xs font-semibold transition cursor-pointer"
+            >
+              Удалить
+            </button>
+            <button
+              type="button"
+              data-testid={`inbox-cancel-delete-btn-${conv.id}`}
+              onClick={() => setDeletingId(null)}
+              className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium transition cursor-pointer"
+            >
+              Отмена
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        key={conv.id}
+        role="button"
+        tabIndex={0}
+        data-testid={`inbox-session-item-${conv.id}`}
+        data-project-id={conv.project_id}
+        data-session-state={isRunning ? 'active' : 'waiting'}
+        onClick={() => onOpenSession(conv)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onOpenSession(conv);
+          }
+        }}
+        className={`w-full text-left px-3.5 py-3 flex items-start gap-3 border-b border-zinc-100 dark:border-white/5 transition active:bg-zinc-100 dark:active:bg-zinc-800/70 cursor-pointer ${
+          isSelected
+            ? 'bg-indigo-50/70 dark:bg-indigo-500/10'
+            : 'bg-white dark:bg-[#090a10] hover:bg-zinc-50 dark:hover:bg-zinc-900/60'
+        }`}
+      >
+        {/* Project Avatar + Engine Corner Badge */}
+        <div className="relative shrink-0 mt-0.5">
+          <div
+            className={`w-10 h-10 rounded-full flex items-center justify-center font-semibold text-sm shadow-2xs ${getAvatarColor(
+              conv.project_id
+            )}`}
+          >
+            {conv.project_id === 'chat-general' ? <Sparkles className="w-4 h-4" /> : initial}
+          </div>
+          <span className="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 rounded-full bg-white dark:bg-[#11131d] border border-zinc-200 dark:border-zinc-700 flex items-center justify-center shadow-2xs">
+            {getEngineCornerIcon(conv.engine)}
+          </span>
+        </div>
+
+        {/* Title, Status + Preview, Branch Meta */}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start justify-between gap-2">
+            <div className="font-semibold text-[14px] text-zinc-900 dark:text-zinc-100 truncate leading-snug">
+              {conv.title || 'Новый диалог'}
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 tabular-nums">
+                {isRunning ? 'сейчас' : formatRelativeCompact(conv.updated_at)}
+              </span>
+              {onDeleteConversation && (
+                <button
+                  type="button"
+                  data-testid={`inbox-delete-session-btn-${conv.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDeletingId(conv.id);
+                  }}
+                  className="p-1.5 -my-1 -mr-1.5 rounded-lg text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 active:scale-95 transition cursor-pointer"
+                  title="Удалить сессию"
+                  aria-label="Удалить сессию"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Status badge + 2-line preview */}
+          <div className="mt-1 text-[12.5px] leading-snug text-zinc-600 dark:text-zinc-400 line-clamp-2">
+            {isRunning ? (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 mr-1.5 rounded-md bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[11px] font-medium align-middle">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                В работе
+              </span>
+            ) : isError ? (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 mr-1.5 rounded-md bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[11px] font-medium align-middle">
+                <AlertCircle className="w-3 h-3" />
+                Ошибка
+              </span>
+            ) : isStopped ? (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 mr-1.5 rounded-md bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-medium align-middle">
+                <PauseCircle className="w-3 h-3" />
+                Пауза
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 mr-1.5 rounded-md bg-indigo-50/90 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[11px] font-medium align-middle">
+                <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                Готово
+              </span>
+            )}
+            <span>{conv.lastMessagePreview || 'Нажмите, чтобы открыть диалог'}</span>
+          </div>
+
+          {/* Branch & Queue footer */}
+          {(conv.worktree_branch || project?.gitBranch || (conv.queuedCount ?? 0) > 0) && (
+            <div className="mt-1.5 flex items-center gap-2 text-[11px] text-zinc-400 dark:text-zinc-500 font-mono truncate">
+              {(conv.worktree_branch || project?.gitBranch) && (
+                <span className="inline-flex items-center gap-1 truncate">
+                  <GitBranch className="w-2.5 h-2.5 shrink-0" />
+                  <span className="truncate">{conv.worktree_branch || project?.gitBranch}</span>
+                </span>
+              )}
+              {(conv.queuedCount ?? 0) > 0 && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-[10px] font-semibold shrink-0">
+                  <ListOrdered className="w-2.5 h-2.5" />
+                  <span>{conv.queuedCount}</span>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      data-testid="mobile-sessions-inbox"
+      className="flex-1 flex flex-col h-full min-h-0 bg-white dark:bg-[#090a10] relative overflow-hidden"
+    >
+      {/* Horizontal Project Switcher Strip (hidden in chat-only mode when user has no projects and cannot add folders) */}
+      {(projects.length > 0 || onOpenDirectoryPicker) && (
+      <div className="px-3 pt-2.5 pb-2 border-b border-zinc-100 dark:border-white/5 bg-[#f8f9fb] dark:bg-[#0d0f16] shrink-0">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {projects.map((p) => {
+            const isActive = project?.id === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                data-testid={`mobile-project-pill-${p.id}`}
+                onClick={() => onSelectProject(p.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                  isActive
+                    ? 'bg-indigo-600 text-white shadow-2xs'
+                    : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-200/80 dark:border-white/10'
+                }`}
+              >
+                {p.hasRunningSession && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                      isActive ? 'bg-white' : 'bg-indigo-500'
+                    }`}
+                  />
+                )}
+                <span>{p.name}</span>
+              </button>
+            );
+          })}
+          {onOpenDirectoryPicker && (
+            <button
+              type="button"
+              data-testid="inbox-add-project-btn"
+              onClick={onOpenDirectoryPicker}
+              className="p-1.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-white/10 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 shrink-0 cursor-pointer"
+              title="Добавить проект"
+              aria-label="Добавить проект"
+            >
+              <FolderPlus className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+      )}
+
+      {/* Header: Project Name + Session count + quick actions */}
+      <div className="px-4 pt-3 pb-2 shrink-0">
+        <div className="flex items-center justify-between gap-2 mb-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="text-xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100 truncate">
+              {project ? project.name : 'Проекты'}
+            </h1>
+            {project && (
+              <span className="inline-flex items-center justify-center min-w-[22px] h-5.5 px-1.5 rounded-full bg-indigo-600 text-white text-xs font-semibold tabular-nums shrink-0">
+                {filteredSessions.length}
+              </span>
+            )}
+          </div>
+
+          {project && (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSearchOpen((v) => !v)}
+                data-testid="inbox-search-toggle"
+                className={`p-2 rounded-xl transition cursor-pointer ${
+                  searchOpen
+                    ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400'
+                    : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                }`}
+                title="Поиск сессий проекта"
+              >
+                <Search className="w-4.5 h-4.5" />
+              </button>
+              {onOpenImportSession && (
+                <button
+                  type="button"
+                  onClick={onOpenImportSession}
+                  data-testid="inbox-import-terminal-btn"
+                  className="p-2 rounded-xl text-zinc-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                  title="Перенести сессию из терминала в этот проект"
+                >
+                  <Terminal className="w-4.5 h-4.5" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Collapsible Search input */}
+        {searchOpen && project && (
+          <div className="relative mb-2.5">
+            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              autoFocus
+              placeholder={`Поиск в ${project.name}...`}
+              className="w-full pl-9 pr-8 py-2 rounded-xl text-xs bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-hidden focus:border-indigo-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-zinc-400 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Segmented Filter Tabs: Все | Активные | Ждут вас */}
+        {project && (
+          <div className="inline-flex items-center p-0.5 rounded-xl bg-zinc-100 dark:bg-zinc-900">
+            <button
+              type="button"
+              data-testid="inbox-tab-all"
+              onClick={() => setStatusFilter('all')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                statusFilter === 'all'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              Все
+            </button>
+            <button
+              type="button"
+              data-testid="inbox-tab-active"
+              onClick={() => setStatusFilter('active')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1 cursor-pointer ${
+                statusFilter === 'active'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              <span>Активные</span>
+              {totalActiveInProject > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-indigo-600 text-white text-[10px] font-semibold">
+                  {totalActiveInProject}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="inbox-tab-waiting"
+              onClick={() => setStatusFilter('waiting')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                statusFilter === 'waiting'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              Ждут вас
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Scrollable Project-Scoped Sessions List */}
+      <div className="flex-1 min-h-0 overflow-y-auto pb-20 overscroll-contain">
+        {!project ? (
+          <div className="p-4 space-y-2">
+            <div className="text-xs text-zinc-500 dark:text-zinc-400 mb-2">
+              Выберите проект, чтобы открыть его сессии:
+            </div>
+            {projects.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => onSelectProject(p.id)}
+                className="w-full text-left p-3.5 rounded-xl border border-zinc-200 dark:border-white/10 bg-zinc-50/70 dark:bg-zinc-900/50 flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FolderGit2 className="w-4 h-4 text-indigo-500 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">{p.name}</div>
+                    {p.gitBranch && (
+                      <div className="text-[11px] font-mono text-zinc-400 truncate">{p.gitBranch}</div>
+                    )}
+                  </div>
+                </div>
+                {p.conversationCount > 0 && (
+                  <span className="text-xs font-mono text-zinc-400 shrink-0">{p.conversationCount}</span>
+                )}
+              </button>
+            ))}
+          </div>
+        ) : filteredSessions.length === 0 ? (
+          <div className="py-16 px-6 text-center text-xs text-zinc-400 dark:text-zinc-500">
+            В проекте «{project.name}» пока нет сессий. Нажмите «+» внизу, чтобы начать новый диалог.
+          </div>
+        ) : (
+          <>
+            {/* Active Group ("Активные") */}
+            {activeSessions.length > 0 && (
+              <section data-testid="inbox-group-active">
+                <div className="px-4 py-2 flex items-center gap-2 bg-zinc-50/80 dark:bg-zinc-900/50 border-y border-zinc-100 dark:border-white/5">
+                  <span className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse" />
+                  <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                    Активные
+                  </span>
+                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-indigo-600 text-white text-[10px] font-semibold tabular-nums">
+                    {activeSessions.length}
+                  </span>
+                </div>
+                {activeSessions.map(renderSessionRow)}
+              </section>
+            )}
+
+            {/* Waiting Group ("Ждут вас") */}
+            {waitingSessions.length > 0 && (
+              <section data-testid="inbox-group-waiting">
+                <div className="px-4 py-2 flex items-center gap-2 bg-zinc-50/80 dark:bg-zinc-900/50 border-y border-zinc-100 dark:border-white/5">
+                  <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+                    Ждут вас
+                  </span>
+                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-indigo-600/90 text-white text-[10px] font-semibold tabular-nums">
+                    {waitingSessions.length}
+                  </span>
+                </div>
+                {waitingSessions.map(renderSessionRow)}
+              </section>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Floating Action Button (+) — creates a new session directly inside the selected project */}
+      {project && (
+        <button
+          type="button"
+          data-testid="inbox-fab-new-session"
+          onClick={onNewSession}
+          className="fixed bottom-5 right-5 z-30 w-13 h-13 rounded-full bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white shadow-xl shadow-indigo-600/35 flex items-center justify-center transition cursor-pointer md:hidden"
+          title={`Новая сессия в ${project.name}`}
+          aria-label="Новая сессия"
+        >
+          <Plus className="w-6 h-6" />
+        </button>
+      )}
+    </div>
+  );
+};
