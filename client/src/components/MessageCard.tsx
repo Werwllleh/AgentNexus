@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { marked } from 'marked';
 import hljs from 'highlight.js';
 import 'highlight.js/styles/github-dark.css';
@@ -19,13 +19,17 @@ import {
   ExternalLink,
   Image as ImageIcon,
   FolderGit2,
-  ArrowRight
+  ArrowRight,
+  X
 } from 'lucide-react';
 import { Message, Project } from '../types.ts';
 import { ToolAccordion } from './ToolAccordion.tsx';
 import { InteractiveQuestionsCard } from './InteractiveQuestionsCard.tsx';
 import { MarkdownViewerModal } from './MarkdownViewerModal.tsx';
-import { extractInteractiveQuestions } from '../services/interactiveQuestions.ts';
+import { AgentPlanCard } from './AgentPlanCard.tsx';
+import { extractInteractiveQuestions, parseStructuredAnswers } from '../services/interactiveQuestions.ts';
+import { extractAgentPlan } from '../services/agentPlan.ts';
+import { buildProcessSummary } from '../services/processSummary.ts';
 
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
 const MEDIA_AND_DOC_EXTS = new Set([
@@ -317,6 +321,16 @@ export const MessageCard: React.FC<MessageCardProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [mdViewer, setMdViewer] = useState<{ src: string; name?: string } | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxImage(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxImage]);
 
   const isUser = message.role === 'user';
   const relativeTime = useMemo(() => formatRelativeTime(message.created_at), [message.created_at]);
@@ -434,6 +448,11 @@ export const MessageCard: React.FC<MessageCardProps> = ({
     return extractInteractiveQuestions(cleanContent || '', message.steps);
   }, [cleanContent, message.steps, message.status, isUser]);
 
+  const agentPlan = useMemo(() => {
+    if (isUser) return null;
+    return extractAgentPlan(message.steps);
+  }, [isUser, message.steps]);
+
   const handleCopyMessage = () => {
     navigator.clipboard.writeText(cleanContent || message.content);
     setCopied(true);
@@ -476,7 +495,126 @@ export const MessageCard: React.FC<MessageCardProps> = ({
     });
   };
 
+  const processSummary = useMemo(
+    () =>
+      buildProcessSummary(
+        message.steps || [],
+        agentPlan,
+        totalDuration,
+        hasThinking,
+        thinkingText?.length || 0
+      ),
+    [message.steps, agentPlan, totalDuration, hasThinking, thinkingText]
+  );
+
   if (isUser) {
+    const structuredAnswers = parseStructuredAnswers(cleanUserPrompt);
+    const inlineTokenRe = /\[\[INLINE_ATTACH:(\d+)\|([^\]]+)\]\]/g;
+    const inlineMatches = Array.from(cleanUserPrompt.matchAll(inlineTokenRe));
+    const hasInlineAttachments = inlineMatches.length > 0;
+    const usedInlineIndices = new Set<number>(inlineMatches.map((m) => Number(m[1]) - 1));
+    const trailingAttachments = userAttachments.filter((_, idx) => !usedInlineIndices.has(idx));
+
+    const renderAnswerTextWithLinks = (text: string) => {
+      const parts = text.split(/(https?:\/\/[^\s)]+)/g);
+      return parts.map((part, idx) =>
+        /^https?:\/\//.test(part) ? (
+          <a
+            key={idx}
+            href={part}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-indigo-700 dark:text-indigo-300 underline decoration-indigo-400/60 hover:decoration-indigo-600 break-all"
+          >
+            {part}
+          </a>
+        ) : (
+          <React.Fragment key={idx}>{part}</React.Fragment>
+        )
+      );
+    };
+
+    const renderUserPromptWithInlineFiles = () => {
+      if (!hasInlineAttachments) {
+        return <div className="text-zinc-900 dark:text-zinc-100 font-sans">{cleanUserPrompt}</div>;
+      }
+
+      const nodes: React.ReactNode[] = [];
+      let lastIndex = 0;
+      inlineMatches.forEach((match, mIdx) => {
+        const start = match.index ?? 0;
+        if (start > lastIndex) {
+          const textChunk = cleanUserPrompt.slice(lastIndex, start).replace(/^\n+|\n+$/g, (s) => (s.length > 1 ? '\n' : s));
+          if (textChunk.trim() || textChunk === '\n') {
+            nodes.push(
+              <span key={`txt-${mIdx}`} className="text-zinc-900 dark:text-zinc-100 font-sans">
+                {textChunk}
+              </span>
+            );
+          }
+        }
+        const attIdx = Number(match[1]) - 1;
+        const fallbackName = match[2];
+        const att = userAttachments[attIdx];
+        if (att && att.isImg) {
+          nodes.push(
+            <div key={`att-${mIdx}`} className="my-2">
+              <button
+                type="button"
+                data-testid="inline-user-image-card"
+                onClick={() => setLightboxImage({ url: att.url, name: att.name })}
+                className="group relative block rounded-2xl overflow-hidden border border-zinc-200/90 dark:border-white/15 bg-zinc-200/75 dark:bg-zinc-900/80 shadow-xs max-w-[280px] w-full text-left cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-indigo-500"
+                title={`Открыть ${att.name}`}
+              >
+                <img
+                  src={att.url}
+                  alt={att.name}
+                  className="w-full h-[155px] object-contain bg-zinc-100/90 dark:bg-zinc-950/70 transition-transform duration-200 group-hover:scale-[1.02]"
+                  loading="lazy"
+                />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/70 via-black/30 to-transparent flex items-end px-3 pb-2">
+                  <span className="text-xs font-medium text-white truncate drop-shadow-xs">
+                    {att.name}
+                  </span>
+                </div>
+              </button>
+            </div>
+          );
+        } else if (att) {
+          nodes.push(
+            <div
+              key={`att-${mIdx}`}
+              className="my-1.5 inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-zinc-200 dark:border-white/15 bg-white/85 dark:bg-zinc-900/80 text-xs font-mono"
+            >
+              <FileText className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+              <span className="truncate max-w-[200px] font-medium text-zinc-800 dark:text-zinc-200">{att.name}</span>
+              <span className="text-[10px] text-zinc-400">{att.sizeStr}</span>
+            </div>
+          );
+        } else {
+          nodes.push(
+            <span key={`att-${mIdx}`} className="inline-flex items-center px-2 py-0.5 mx-1 rounded-lg bg-white/70 dark:bg-zinc-800 text-xs font-mono text-zinc-600 dark:text-zinc-300">
+              {fallbackName}
+            </span>
+          );
+        }
+        lastIndex = start + match[0].length;
+      });
+
+      if (lastIndex < cleanUserPrompt.length) {
+        const tail = cleanUserPrompt.slice(lastIndex).replace(/^\n+/, '');
+        if (tail.trim()) {
+          nodes.push(
+            <div key="txt-tail" className="text-zinc-900 dark:text-zinc-100 font-sans mt-1">
+              {tail}
+            </div>
+          );
+        }
+      }
+
+      return <div className="space-y-0.5">{nodes}</div>;
+    };
+
     return (
       <div data-testid="user-card" data-message-card="true" data-role="user" className="flex flex-col items-end my-4 w-full group">
         <div className="flex items-center gap-2 mb-1 px-1">
@@ -495,22 +633,61 @@ export const MessageCard: React.FC<MessageCardProps> = ({
             </span>
           )}
         </div>
-        <div className="max-w-[88%] sm:max-w-[78%] bg-indigo-50/85 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-400/20 text-zinc-900 dark:text-zinc-100 px-4 py-3 rounded-2xl rounded-tr-sm text-[15.5px] sm:text-base leading-relaxed whitespace-pre-wrap font-sans break-words overflow-hidden relative shadow-2xs">
-          <div className="text-zinc-900 dark:text-zinc-100 font-sans">{cleanUserPrompt}</div>
+        <div
+          className={`${
+            structuredAnswers || hasInlineAttachments ? 'w-full sm:max-w-[85%]' : 'max-w-[88%] sm:max-w-[78%]'
+          } bg-indigo-50/85 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-400/20 text-zinc-900 dark:text-zinc-100 px-4 py-3 rounded-2xl rounded-tr-sm text-[15.5px] sm:text-base leading-relaxed whitespace-pre-wrap font-sans break-words overflow-hidden relative shadow-2xs`}
+        >
+          {structuredAnswers ? (
+            <div
+              data-testid="user-qa-answers-card"
+              className="divide-y divide-indigo-200/70 dark:divide-indigo-400/20 -my-1 whitespace-normal"
+            >
+              {structuredAnswers.items.map((item) => (
+                <div key={`${item.number}-${item.question}`} className="py-2.5 first:pt-1 last:pb-1 space-y-1">
+                  <div className="text-[12.5px] leading-snug text-zinc-500 dark:text-zinc-400">
+                    {item.number}. {item.question}
+                  </div>
+                  <div className="text-[14px] sm:text-[14.5px] font-semibold leading-snug text-zinc-900 dark:text-zinc-50 break-words">
+                    {renderAnswerTextWithLinks(item.answer)}
+                  </div>
+                </div>
+              ))}
+              {structuredAnswers.extraComment && (
+                <div className="py-2.5 last:pb-1 space-y-1">
+                  <div className="text-[12px] leading-snug text-zinc-500 dark:text-zinc-400">
+                    Дополнительно
+                  </div>
+                  <div className="text-[14px] font-medium leading-snug text-zinc-800 dark:text-zinc-100 break-words">
+                    {renderAnswerTextWithLinks(structuredAnswers.extraComment)}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            renderUserPromptWithInlineFiles()
+          )}
 
-          {/* User attached files tray */}
-          {userAttachments.length > 0 && (
+          {/* User attached files tray (only for non-inlined legacy attachments) */}
+          {trailingAttachments.length > 0 && (
             <div data-testid="user-attachments-tray" className="mt-2 pt-2 border-t border-zinc-200/80 dark:border-zinc-700/60 flex flex-wrap gap-2">
-              {userAttachments.map((att, i) => (
+              {trailingAttachments.map((att, i) => (
                 <div key={i} className="rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-white/80 dark:bg-zinc-900/70 text-xs">
                   {att.isImg ? (
                     <div className="relative group max-w-[220px]">
-                      <img
-                        src={att.url}
-                        alt={att.name}
-                        className="w-full h-auto max-h-40 object-cover"
-                        loading="lazy"
-                      />
+                      <button
+                        type="button"
+                        onClick={() => setLightboxImage({ url: att.url, name: att.name })}
+                        className="block w-full cursor-pointer"
+                        title={`Открыть ${att.name}`}
+                      >
+                        <img
+                          src={att.url}
+                          alt={att.name}
+                          className="w-full h-auto max-h-40 object-cover transition-transform duration-150 group-hover:scale-[1.02]"
+                          loading="lazy"
+                        />
+                      </button>
                       <div className="p-1.5 flex items-center justify-between text-[10px] text-zinc-600 dark:text-zinc-300 bg-zinc-100/90 dark:bg-black/60">
                         <span className="truncate max-w-[120px] font-mono" title={att.name}>{att.name}</span>
                         <a href={`${att.url}?download=true`} download className="text-indigo-600 dark:text-indigo-400 hover:underline shrink-0 ml-1 font-medium">
@@ -551,6 +728,58 @@ export const MessageCard: React.FC<MessageCardProps> = ({
           title={mdViewer?.name}
           onClose={() => setMdViewer(null)}
         />
+        {lightboxImage && (
+          <div
+            data-testid="image-lightbox-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={lightboxImage.name}
+            onClick={() => setLightboxImage(null)}
+            className="fixed inset-0 z-[140] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-[92vw] max-h-[90vh] flex flex-col items-center gap-3"
+            >
+              <div className="w-full flex items-center justify-between gap-4 px-3 py-2 rounded-xl bg-zinc-900/90 border border-white/10 text-xs text-zinc-100">
+                <span className="font-mono truncate max-w-[55vw]">{lightboxImage.name}</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={lightboxImage.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-white/10 text-zinc-200 transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Открыть</span>
+                  </a>
+                  <a
+                    href={`${lightboxImage.url}?download=true`}
+                    download
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-white/10 text-emerald-300 transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Скачать</span>
+                  </a>
+                  <button
+                    type="button"
+                    data-testid="image-lightbox-close"
+                    onClick={() => setLightboxImage(null)}
+                    className="p-1 rounded-lg hover:bg-white/15 text-zinc-300 hover:text-white transition cursor-pointer"
+                    aria-label="Закрыть просмотр"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <img
+                src={lightboxImage.url}
+                alt={lightboxImage.name}
+                className="max-w-[90vw] max-h-[78vh] object-contain rounded-xl shadow-2xl border border-white/10 bg-zinc-950"
+              />
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -614,82 +843,80 @@ export const MessageCard: React.FC<MessageCardProps> = ({
           </button>
         </div>
 
-        {/* Unified Foldable Process & Reasoning Block - Collapsed by default */}
+        {/* Persistent Agent Plan Card (hidden while streaming because the live dock above PromptInput already displays it) */}
+        {agentPlan && !isStreaming && (
+          <AgentPlanCard
+            plan={agentPlan}
+            isRunning={isProcessActive}
+            variant="message"
+            defaultExpanded={!isProcessActive && !agentPlan.allCompleted}
+            testId="message-agent-plan"
+          />
+        )}
+
+        {/* Unified Foldable Process & Reasoning Block - Airy minimalist summary */}
         {hasProcess && (
           <div
             data-testid="process-collapse-block"
-            className={`mb-3 rounded-xl border border-zinc-200 dark:border-zinc-800/80 bg-zinc-50/75 dark:bg-[#12151f] overflow-hidden text-xs transition-all shadow-2xs ${
-              isProcessActive ? 'border-l-2 border-l-indigo-500' : ''
+            className={`mb-2.5 rounded-xl overflow-hidden text-xs transition-all ${
+              isProcessExpanded
+                ? 'border border-zinc-200 dark:border-zinc-800/80 bg-zinc-50/75 dark:bg-[#12151f] shadow-2xs'
+                : 'border border-transparent'
             }`}
           >
             <button
               type="button"
               data-testid="process-collapse-header"
               onClick={() => setIsProcessExpanded(!isProcessExpanded)}
-              className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-zinc-100/70 dark:hover:bg-white/5 transition select-none cursor-pointer"
+              className={`w-full flex items-center justify-between text-left transition select-none cursor-pointer ${
+                isProcessExpanded
+                  ? 'px-3.5 py-2.5 hover:bg-zinc-100/70 dark:hover:bg-white/5'
+                  : 'px-1 py-1.5 rounded-lg hover:bg-zinc-100/80 dark:hover:bg-white/[0.04]'
+              }`}
             >
-              <div className="flex items-center gap-2.5 min-w-0 flex-1 mr-2">
-                {/* Blinking / pulsing indicator when active, checkmark when done */}
-                {isProcessActive ? (
-                  <span className="relative flex h-2.5 w-2.5 shrink-0" title="Процесс выполняется">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 dark:bg-indigo-300 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-indigo-600 dark:bg-indigo-400 shadow-xs shadow-indigo-500/50" />
-                  </span>
+              <div className="flex items-center gap-2 min-w-0 flex-1 mr-2">
+                {isProcessExpanded ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                 ) : (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                 )}
 
-                {/* Process title & dynamic state */}
-                <div className="flex items-center gap-2 min-w-0 flex-1 truncate">
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200 font-mono text-[11px] tracking-wide shrink-0">
-                    {isProcessActive
-                      ? activeStep
-                        ? `Выполняется: ${activeStep.toolName || 'действие'}`
-                        : hasThinking
-                        ? 'Размышляет над задачей...'
-                        : 'Выполнение процессов...'
-                      : 'Ход работы и процессы'}
+                <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap sm:flex-nowrap">
+                  <span
+                    data-testid="process-summary-text"
+                    className="text-[12.5px] font-medium text-zinc-600 dark:text-zinc-400 truncate"
+                    title={processSummary.text}
+                  >
+                    {processSummary.text}
                   </span>
 
-                  {/* Summary / step count */}
-                  <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono truncate">
-                    {isProcessActive ? (
-                      stepsCount > 0 ? (
-                        `(${formatStepsCount(stepsCount)})`
-                      ) : hasThinking ? (
-                        `(~${Math.ceil(thinkingText!.length / 4)} токенов)`
-                      ) : null
-                    ) : (
-                      [
-                        stepsCount > 0 ? formatStepsCount(stepsCount) : null,
-                        hasThinking ? `~${Math.ceil(thinkingText!.length / 4)} токенов мыслей` : null,
-                        totalDuration > 0 ? `${totalDuration.toFixed(1)}s` : null
-                      ]
-                        .filter(Boolean)
-                        .join(' • ')
-                    )}
-                  </span>
+                  {processSummary.nonZeroExitCount > 0 && (
+                    <span
+                      data-testid="process-nonzero-badge"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800/90 border border-zinc-200/80 dark:border-zinc-700/80 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 shrink-0"
+                    >
+                      <AlertCircle className="w-3 h-3 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                      <span>
+                        {processSummary.nonZeroExitCount}{' '}
+                        {processSummary.nonZeroExitCount === 1
+                          ? 'шаг с ненулевым кодом'
+                          : processSummary.nonZeroExitCount >= 2 && processSummary.nonZeroExitCount <= 4
+                          ? 'шага с ненулевым кодом'
+                          : 'шагов с ненулевым кодом'}
+                      </span>
+                    </span>
+                  )}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {isProcessActive ? (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 font-mono">
+              {isProcessActive && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 font-mono">
                     <Loader2 className="w-2.5 h-2.5 animate-spin" />
                     <span>в процессе</span>
                   </span>
-                ) : (
-                  <span className="text-[10px] text-zinc-400 dark:text-zinc-500 font-mono hidden sm:inline-block">
-                    {isProcessExpanded ? 'свернуть' : 'подробнее'}
-                  </span>
-                )}
-
-                {isProcessExpanded ? (
-                  <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
-                )}
-              </div>
+                </div>
+              )}
             </button>
 
             {/* Collapsible Content: reasoning & steps rendered inside */}

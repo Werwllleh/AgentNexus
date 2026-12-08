@@ -91,7 +91,8 @@ export class OpenAIEngine extends BaseEngine {
         ...mappedHistory,
         { role: 'user', content: prompt }
       ],
-      stream: true
+      stream: true,
+      stream_options: { include_usage: true }
     };
 
     if (effectiveModel.startsWith('o') && ['low', 'medium', 'high'].includes(effort)) {
@@ -149,6 +150,13 @@ export class OpenAIEngine extends BaseEngine {
                   }) + '\n';
                 child.stdout.emit('data', Buffer.from(eventPayload));
               }
+              if (parsed.usage && (parsed.usage.total_tokens || parsed.usage.prompt_tokens)) {
+                const total = Number(parsed.usage.total_tokens) ||
+                  ((Number(parsed.usage.prompt_tokens) || 0) + (Number(parsed.usage.completion_tokens) || 0));
+                if (total > 0) {
+                  child.stdout.emit('data', Buffer.from(JSON.stringify({ event: 'usage', context_tokens: total }) + '\n'));
+                }
+              }
             } catch {
               /* ignore parse error */
             }
@@ -175,6 +183,12 @@ export class OpenAIEngine extends BaseEngine {
       return {
         type: 'text_delta',
         delta: event.step_update.text_delta
+      };
+    }
+    if (event.event === 'usage' && event.context_tokens > 0) {
+      return {
+        type: 'usage',
+        contextTokens: Number(event.context_tokens)
       };
     }
     return null;

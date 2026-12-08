@@ -27,6 +27,7 @@ import {
   UserProfileData,
   QueuedTurn
 } from '../types.ts';
+import { networkActivity } from './networkActivity.ts';
 
 const BASE_URL = '';
 
@@ -85,40 +86,45 @@ async function resilientFetch(url: string, options: RequestInit = {}, maxRetries
 }
 
 async function request(url: string, options: RequestInit = {}): Promise<any> {
-  const headers = new Headers(options.headers || {});
-  const token = getAuthToken();
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+  const reqId = networkActivity.begin(url, options.method);
+  try {
+    const headers = new Headers(options.headers || {});
+    const token = getAuthToken();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+
+    const res = await resilientFetch(`${BASE_URL}${url}`, {
+      ...options,
+      headers,
+      credentials: 'include',
+    }, options.method && options.method !== 'GET' ? 1 : 2);
+
+    if (res.status === 401) {
+      setAuthToken(null);
+      window.dispatchEvent(new CustomEvent('auth_unauthorized'));
+      throw new Error('Требуется авторизация');
+    }
+
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      const err: any = new Error(errorData.error || `HTTP error ${res.status}`);
+      err.status = res.status;
+      err.code = errorData.code;
+      err.isSecurityBlock = errorData.isSecurityBlock;
+      err.category = errorData.category;
+      err.isProjectMismatch = errorData.isProjectMismatch;
+      err.currentProject = errorData.currentProject;
+      err.suggestedProject = errorData.suggestedProject;
+      err.matchedSignals = errorData.matchedSignals;
+      err.confidence = errorData.confidence;
+      throw err;
+    }
+
+    return await res.json();
+  } finally {
+    networkActivity.end(reqId);
   }
-
-  const res = await resilientFetch(`${BASE_URL}${url}`, {
-    ...options,
-    headers,
-    credentials: 'include',
-  }, options.method && options.method !== 'GET' ? 1 : 2);
-
-  if (res.status === 401) {
-    setAuthToken(null);
-    window.dispatchEvent(new CustomEvent('auth_unauthorized'));
-    throw new Error('Требуется авторизация');
-  }
-
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    const err: any = new Error(errorData.error || `HTTP error ${res.status}`);
-    err.status = res.status;
-    err.code = errorData.code;
-    err.isSecurityBlock = errorData.isSecurityBlock;
-    err.category = errorData.category;
-    err.isProjectMismatch = errorData.isProjectMismatch;
-    err.currentProject = errorData.currentProject;
-    err.suggestedProject = errorData.suggestedProject;
-    err.matchedSignals = errorData.matchedSignals;
-    err.confidence = errorData.confidence;
-    throw err;
-  }
-
-  return res.json();
 }
 
 // Auth API

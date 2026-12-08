@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { chromium } from './playwrightHelper.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const { chromium } = require('/home/alex/apps/main/resume/node_modules/playwright');
 
 const TEST_PORT = 3051;
 const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;

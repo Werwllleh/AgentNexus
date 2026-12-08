@@ -15,12 +15,14 @@ const STOP_WORDS = new Set([
   'style', 'styles', 'css', 'html', 'json', 'yaml', 'yml', 'env', 'readme', 'license', 'package',
   'lock', 'git', 'github', 'docs', 'doc', 'bot', 'chat', 'user', 'users', 'auth', 'login',
   'database', 'db', 'sql', 'sqlite', 'postgres', 'redis', 'cache', 'queue', 'worker', 'proxy',
+  'master', 'branch', 'auto', 'wizard', 'technology', 'tech',
   // Russian generic words
   'проект', 'проекта', 'проекте', 'проекту', 'проекты', 'сервис', 'сервиса', 'сервисе',
   'сервер', 'сервера', 'клиент', 'сайт', 'сайта', 'панель', 'панели', 'панелью', 'система',
   'системы', 'приложение', 'приложения', 'платформа', 'платформы', 'инфраструктура',
   'файл', 'файлы', 'файла', 'код', 'кода', 'кнопка', 'кнопку', 'страница', 'страницу',
-  'ошибка', 'ошибку', 'баг', 'фича', 'задача', 'задачу', 'промпт', 'промпты', 'чат', 'чата'
+  'ошибка', 'ошибку', 'баг', 'фича', 'задача', 'задачу', 'промпт', 'промпты', 'чат', 'чата',
+  'мастер', 'мастера', 'мастере', 'мастеру', 'мастером', 'ветка', 'ветку', 'ветке', 'авто', 'технологии'
 ]);
 
 const COMMON_FILENAMES = new Set([
@@ -220,6 +222,22 @@ function inspectProjectMetadata(projectPath) {
  * Dynamically builds weighted signal profiles for all configured projects.
  * Signals shared across multiple projects are automatically pruned to prevent false positives.
  */
+function isDistinctiveBrandToken(rawToken) {
+  if (!rawToken || typeof rawToken !== 'string') return false;
+  const trimmed = rawToken.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower.length < 4 || STOP_WORDS.has(lower)) return false;
+  // CamelCase compound brand (e.g. "AgentNexus", "BimmerForge", "AutoNote")
+  const hasInternalCamel = /[a-z][A-Z]/.test(trimmed);
+  // Contains digits (e.g. "vagclub21", "3x-ui")
+  const hasDigits = /\d/.test(lower);
+  // Hyphenated or underscored compound (e.g. "master-sip", "bmw-diag", "ivs-technology")
+  const hasCompoundSep =
+    (lower.includes('-') && lower.split('-').filter(Boolean).length >= 2) ||
+    (lower.includes('_') && lower.split('_').filter(Boolean).length >= 2);
+  return hasInternalCamel || hasDigits || hasCompoundSep;
+}
+
 export function buildProjectProfiles(projects = []) {
   const validProjects = (projects || []).filter(
     (p) => p && p.id && p.id !== 'chat-general' && !p.isSystemChat && p.path
@@ -246,51 +264,74 @@ export function buildProjectProfiles(projects = []) {
     // Always include full absolute path
     strongPhrases.add(normalizedPath);
 
-    // Project ID (if distinctive enough)
+    // Project ID (compound/alphanumeric IDs are strong; single plain words like "resume" or "vpn" are medium)
     const idLower = String(project.id).toLowerCase().trim();
     if (idLower.length >= 3 && !STOP_WORDS.has(idLower)) {
-      if (idLower.length >= 5 || idLower.includes('-') || idLower.includes('_')) {
+      if (isDistinctiveBrandToken(project.id)) {
         strongPhrases.add(idLower);
         if (idLower.includes('-')) {
           strongPhrases.add(idLower.replace(/-/g, ' '));
         }
       } else {
-        // Short IDs like "vpn" are medium-strong unless combined with other words
         mediumTerms.add(idLower);
       }
     }
 
-    // Folder basename (if different from id and distinctive)
+    // Folder basename (if different from id and distinctive compound/brand)
     if (pathBasename && pathBasename.length >= 4 && !STOP_WORDS.has(pathBasename)) {
-      strongPhrases.add(pathBasename);
+      if (isDistinctiveBrandToken(pathBasename)) {
+        strongPhrases.add(pathBasename);
+      } else {
+        mediumTerms.add(pathBasename);
+      }
     }
 
-    // Project display name & slash-separated variants (e.g. "BMW Diag / BimmerForge")
+    // Project display name & slash/pipe-separated alternative names (e.g. "BMW Diag / BimmerForge")
+    // IMPORTANT: Do NOT split on hyphens ("Master-SIP" is ONE compound brand, never standalone "master"!)
     const nameStr = String(project.name || '').trim();
     if (nameStr) {
-      const nameParts = nameStr.split(/\s*[\/|—–-]\s*/).map((s) => s.trim()).filter(Boolean);
+      const nameParts = nameStr
+        .split(/\s*(?:[\/|]|\s[—–-]\s)\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const fullNorm = normalizePhrase(nameStr);
       if (fullNorm.length >= 4 && !STOP_WORDS.has(fullNorm)) {
         strongPhrases.add(fullNorm);
       }
       for (const part of nameParts) {
         const partNorm = normalizePhrase(part);
+        const partWords = partNorm.split(/\s+/).filter(Boolean);
+        // Multi-word part (e.g. "BMW Diag", "IVS Technology", "Master SIP") or distinctive brand token -> strong
+        // Single plain dictionary word (e.g. "Resume", "Portfolio") -> medium (requires corroboration or explicit alias)
         if (partNorm.length >= 4 && !STOP_WORDS.has(partNorm)) {
-          strongPhrases.add(partNorm);
-        }
-        for (const tok of tokenize(part)) {
-          if (tok.length >= 4 && !STOP_WORDS.has(tok)) {
-            // Long distinctive brand token (e.g. "agentnexus", "autonote", "bimmerforge", "vagclub21")
-            if (tok.length >= 6 || /\d/.test(tok) || tok.includes('-')) {
-              strongPhrases.add(tok);
-              const cyr = transliterateLatinToCyrillic(tok);
-              if (cyr && cyr.length >= 5) {
-                strongPhrases.add(cyr);
+          if (partWords.length >= 2 || isDistinctiveBrandToken(part)) {
+            strongPhrases.add(partNorm);
+            if (part.includes('-')) {
+              const cyrHyphen = part
+                .split('-')
+                .map((w) => transliterateLatinToCyrillic(w, 3))
+                .filter(Boolean);
+              if (cyrHyphen.length === part.split('-').length) {
+                strongPhrases.add(cyrHyphen.join(' '));
+                strongPhrases.add(cyrHyphen.join('-'));
               }
-            } else {
-              mediumTerms.add(tok);
             }
-          } else if (tok.length === 3 && !STOP_WORDS.has(tok)) {
+          } else {
+            mediumTerms.add(partNorm);
+          }
+        }
+        // Inspect raw words preserving CamelCase so only truly distinctive brand tokens become strong
+        for (const rawWord of part.split(/\s+/)) {
+          const cleanRaw = rawWord.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+          const tok = cleanRaw.toLowerCase();
+          if (tok.length < 3 || STOP_WORDS.has(tok)) continue;
+          if (isDistinctiveBrandToken(cleanRaw)) {
+            strongPhrases.add(tok);
+            const cyr = transliterateLatinToCyrillic(tok, 6);
+            if (cyr && cyr.length >= 6) {
+              strongPhrases.add(cyr);
+            }
+          } else if (tok.length >= 3) {
             mediumTerms.add(tok);
           }
         }
@@ -321,42 +362,51 @@ export function buildProjectProfiles(projects = []) {
     if (meta.pkgName) {
       const pkgLower = meta.pkgName.toLowerCase();
       if (pkgLower.length >= 4 && !STOP_WORDS.has(pkgLower)) {
-        strongPhrases.add(pkgLower);
-        if (pkgLower.includes('-')) {
-          strongPhrases.add(pkgLower.replace(/-/g, ' '));
-          strongPhrases.add(pkgLower.replace(/-/g, ''));
+        if (isDistinctiveBrandToken(meta.pkgName) || pkgLower.includes('-')) {
+          strongPhrases.add(pkgLower);
+          if (pkgLower.includes('-')) {
+            strongPhrases.add(pkgLower.replace(/-/g, ' '));
+            strongPhrases.add(pkgLower.replace(/-/g, ''));
+          }
+        } else {
+          mediumTerms.add(pkgLower);
         }
       }
     }
 
-    // README H1 title brand tokens
+    // README H1 title brand tokens (only multi-word titles or distinctive brand tokens become strong)
     if (meta.readmeTitle) {
       const titleFirstChunk = meta.readmeTitle.split(/\s*[—–:|]\s*/)[0]?.trim() || '';
       const normChunk = normalizePhrase(titleFirstChunk);
+      const chunkWords = normChunk.split(/\s+/).filter(Boolean);
       if (normChunk.length >= 4 && !STOP_WORDS.has(normChunk)) {
-        strongPhrases.add(normChunk);
+        if (chunkWords.length >= 2 || isDistinctiveBrandToken(titleFirstChunk)) {
+          strongPhrases.add(normChunk);
+        } else {
+          mediumTerms.add(normChunk);
+        }
       }
-      for (const tok of tokenize(titleFirstChunk)) {
-        if (tok.length >= 6 && !STOP_WORDS.has(tok)) {
+      for (const rawWord of titleFirstChunk.split(/\s+/)) {
+        const cleanRaw = rawWord.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+        const tok = cleanRaw.toLowerCase();
+        if (tok.length >= 6 && !STOP_WORDS.has(tok) && isDistinctiveBrandToken(cleanRaw)) {
           strongPhrases.add(tok);
-          const cyr = transliterateLatinToCyrillic(tok);
-          if (cyr && cyr.length >= 5) {
+          const cyr = transliterateLatinToCyrillic(tok, 6);
+          if (cyr && cyr.length >= 6) {
             strongPhrases.add(cyr);
           }
         }
       }
     }
 
-    // Description distinctive tokens (e.g. "3X-UI", "Xray", "WERW", "AgentNexus", "BimmerForge", "CRM")
+    // Description distinctive tokens (only CamelCase/alphanumeric-hyphen brands are strong; ordinary words stay medium)
     if (project.description) {
-      for (const tok of tokenize(project.description)) {
-        if (STOP_WORDS.has(tok)) continue;
-        if (tok.length >= 6 || /\d/.test(tok) || tok.includes('-')) {
-          mediumTerms.add(tok);
-          // Very distinctive brand-like token (contains digits/hyphens or >= 8 chars)
-          if (tok.length >= 8 || (/\d/.test(tok) && tok.includes('-'))) {
-            strongPhrases.add(tok);
-          }
+      for (const rawWord of project.description.split(/\s+/)) {
+        const cleanRaw = rawWord.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+        const tok = cleanRaw.toLowerCase();
+        if (tok.length < 3 || STOP_WORDS.has(tok)) continue;
+        if (isDistinctiveBrandToken(cleanRaw)) {
+          strongPhrases.add(tok);
         } else if (tok.length >= 4) {
           mediumTerms.add(tok);
         }
@@ -734,7 +784,8 @@ export function buildProjectScopeDirective({
     return (
       `[SYSTEM PROJECT CONTEXT: Current project is "${currentProject.name || currentProject.id}" ` +
       `(id: "${currentProject.id}", dir: "${path.resolve(currentProject.path)}"). ` +
-      `The user explicitly confirmed executing this request in this project.]`
+      `The user explicitly confirmed executing this request in this project. ` +
+      `Always write plan step titles (update_steps / TodoWrite) in the same language as the user's request (in Russian when the user writes in Russian).]`
     );
   }
 
@@ -745,7 +796,8 @@ export function buildProjectScopeDirective({
     `1. NEVER write, edit, or modify files outside "${path.resolve(currentProject.path)}" (especially in another project's directory).`,
     `2. If the user's request clearly belongs to ONE of the other projects listed above (for example, refers to features, UI, or files that belong to that project and NOT to "${currentProject.name || currentProject.id}"), DO NOT modify any files. Immediately stop, briefly explain that the request belongs to the other project, and output the exact marker on its own line:`,
     `[[SWITCH_PROJECT:<target_project_id>|<target_project_name>]]`,
-    `so the interface can offer a one-click button to switch to that project.]`
+    `so the interface can offer a one-click button to switch to that project.`,
+    `3. Always write plan step titles (update_steps / TodoWrite) in the same language as the user's request (in Russian when the user writes in Russian).]`
   ]
     .filter(Boolean)
     .join('\n');

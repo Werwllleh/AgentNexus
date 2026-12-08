@@ -76,6 +76,7 @@ interface SessionsInboxProps {
   onNewSession: () => void;
   onOpenImportSession?: () => void;
   onOpenDirectoryPicker?: () => void;
+  isLoading?: boolean;
 }
 
 export const SessionsInbox: React.FC<SessionsInboxProps> = ({
@@ -88,7 +89,8 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
   onDeleteConversation,
   onNewSession,
   onOpenImportSession,
-  onOpenDirectoryPicker
+  onOpenDirectoryPicker,
+  isLoading = false
 }) => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'waiting'>('all');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -463,9 +465,26 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
         {!project ? (
           <div className="p-4 space-y-2">
             <div className="text-xs text-zinc-500 dark:text-zinc-400 mb-2">
-              Выберите проект, чтобы открыть его сессии:
+              {isLoading && projects.length === 0
+                ? 'Загрузка списка проектов...'
+                : 'Выберите проект, чтобы открыть его сессии:'}
             </div>
-            {projects.map((p) => (
+            {isLoading && projects.length === 0 ? (
+              <div data-testid="inbox-projects-skeleton" className="space-y-2.5">
+                {[0, 1, 2, 3].map((i) => (
+                  <div
+                    key={i}
+                    className="p-3.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-zinc-900/50 flex items-center gap-3 animate-pulse"
+                  >
+                    <div className="w-5 h-5 rounded-md bg-zinc-200 dark:bg-zinc-800 shrink-0" />
+                    <div className="flex-1 space-y-1.5">
+                      <div className="h-3.5 rounded bg-zinc-200 dark:bg-zinc-800 w-3/5" />
+                      <div className="h-2.5 rounded bg-zinc-200/70 dark:bg-zinc-800/70 w-1/3" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : projects.map((p) => (
               <button
                 key={p.id}
                 type="button"
@@ -485,6 +504,21 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
                   <span className="text-xs font-mono text-zinc-400 shrink-0">{p.conversationCount}</span>
                 )}
               </button>
+            ))}
+          </div>
+        ) : isLoading && filteredSessions.length === 0 ? (
+          <div data-testid="inbox-sessions-skeleton" className="p-4 space-y-3">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="p-3.5 rounded-2xl border border-zinc-200/70 dark:border-white/[0.06] bg-zinc-50/70 dark:bg-white/[0.02] space-y-2 animate-pulse"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="h-3.5 rounded bg-zinc-200 dark:bg-zinc-800 w-3/5" />
+                  <div className="h-3 rounded bg-zinc-200/70 dark:bg-zinc-800/70 w-10" />
+                </div>
+                <div className="h-3 rounded bg-zinc-200/70 dark:bg-zinc-800/70 w-4/5" />
+              </div>
             ))}
           </div>
         ) : filteredSessions.length === 0 ? (

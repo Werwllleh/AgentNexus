@@ -167,6 +167,13 @@ export class ClaudeEngine extends BaseEngine {
     }
 
     if (event.type === 'assistant' && event.message) {
+      const msgUsage = event.message.usage;
+      const contextTokens = msgUsage
+        ? (Number(msgUsage.input_tokens) || 0) +
+          (Number(msgUsage.cache_read_input_tokens) || 0) +
+          (Number(msgUsage.cache_creation_input_tokens) || 0) +
+          (Number(msgUsage.output_tokens) || 0)
+        : null;
       const contents = event.message.content || [];
       const textParts = [];
       const toolCalls = [];
@@ -194,7 +201,8 @@ export class ClaudeEngine extends BaseEngine {
         return {
           type: 'text_delta',
           delta: textParts.join(''),
-          fullText: textParts.join('')
+          fullText: textParts.join(''),
+          ...(contextTokens && contextTokens > 0 ? { contextTokens } : {})
         };
       }
 
@@ -203,9 +211,18 @@ export class ClaudeEngine extends BaseEngine {
         return {
           type: 'tool_update',
           stepIndex: 1,
+          toolId: first.toolId,
           toolName: first.toolName,
           toolParams: first.toolParams,
-          status: 'active'
+          status: 'active',
+          ...(contextTokens && contextTokens > 0 ? { contextTokens } : {})
+        };
+      }
+
+      if (contextTokens && contextTokens > 0) {
+        return {
+          type: 'usage',
+          contextTokens
         };
       }
     }
@@ -227,9 +244,17 @@ export class ClaudeEngine extends BaseEngine {
           error: event.result || 'Claude execution finished with error'
         };
       }
+      const resUsage = event.usage;
+      const contextTokens = resUsage
+        ? (Number(resUsage.input_tokens) || 0) +
+          (Number(resUsage.cache_read_input_tokens) || 0) +
+          (Number(resUsage.cache_creation_input_tokens) || 0) +
+          (Number(resUsage.output_tokens) || 0)
+        : null;
       return {
         type: 'result',
-        finalText: typeof event.result === 'string' ? event.result : JSON.stringify(event.result)
+        finalText: typeof event.result === 'string' ? event.result : JSON.stringify(event.result),
+        ...(contextTokens && contextTokens > 0 ? { contextTokens } : {})
       };
     }
 

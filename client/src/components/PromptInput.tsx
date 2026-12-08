@@ -28,10 +28,17 @@ import {
   ChevronUp,
   CheckCircle2,
   AlertCircle,
-  Info
+  Info,
+  Plus,
+  Minimize2,
+  Maximize2
 } from 'lucide-react';
 import { AIEngine, Project, QueuedTurn, SecretPayload } from '../types.ts';
 import { uploadChatFiles } from '../services/api.ts';
+import { AgentPlan } from '../services/agentPlan.ts';
+import { AgentPlanCard } from './AgentPlanCard.tsx';
+import { SessionContextInfo, formatTokensRu } from '../services/sessionContext.ts';
+import { getActiveJokes, loadServerJokes, pickNextJokeIndex } from '../services/agentHumor.ts';
 
 interface LocalAttachment {
   id: string;
@@ -65,8 +72,11 @@ interface PromptInputProps {
     secret?: SecretPayload | null
   ) => void | Promise<boolean | void>;
   onStop: () => void;
+  onNewConversation?: () => void;
+  sessionContext?: SessionContextInfo | null;
   isRunning: boolean;
   runningStatus?: RunningStatusInfo | null;
+  activePlan?: AgentPlan | null;
   disabled?: boolean;
   isChatMode?: boolean;
   isReadOnlyMode?: boolean;
@@ -133,8 +143,11 @@ function getCompactModelLabel(modelName: string, modelId: string): string {
 export const PromptInput: React.FC<PromptInputProps> = ({
   onSend,
   onStop,
+  onNewConversation,
+  sessionContext = null,
   isRunning,
   runningStatus = null,
+  activePlan = null,
   disabled,
   isChatMode,
   isReadOnlyMode = false,
@@ -184,9 +197,14 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   const [localError, setLocalError] = useState<string | null>(null);
   const [isQueueCollapsed, setIsQueueCollapsed] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [jokesList, setJokesList] = useState<string[]>(() => getActiveJokes());
+  const [jokeIndex, setJokeIndex] = useState<number>(() => Math.floor(Math.random() * getActiveJokes().length));
+  const [showContextPopover, setShowContextPopover] = useState(false);
+  const [isComposerExpanded, setIsComposerExpanded] = useState(false);
   const emptyQueueHintTimerRef = useRef<number | null>(null);
   const runningStartedAtRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const contextPopoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     return () => {
@@ -217,16 +235,131 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     return () => window.clearInterval(timer);
   }, [isRunning, runningStatus?.startedAt]);
 
+  // Hydrate jokes collection from server (auto-replenished every 3 days)
+  useEffect(() => {
+    let active = true;
+    loadServerJokes().then((list) => {
+      if (active && list.length > 0) {
+        setJokesList(list);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Rotate humorous working phrases continuously while agent is running (always on in all modes)
+  useEffect(() => {
+    if (!isRunning) return;
+    setJokeIndex((prev) => pickNextJokeIndex(prev, jokesList.length));
+    const jokeTimer = window.setInterval(() => {
+      setJokeIndex((prev) => pickNextJokeIndex(prev, jokesList.length));
+    }, 5500);
+    return () => window.clearInterval(jokeTimer);
+  }, [isRunning, jokesList.length]);
+
+  // Close session context popover on outside click or Escape
+  useEffect(() => {
+    if (!showContextPopover) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (contextPopoverRef.current && !contextPopoverRef.current.contains(e.target as Node)) {
+        setShowContextPopover(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowContextPopover(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showContextPopover]);
+
   const formatElapsed = (totalSeconds: number): string => {
     const mins = Math.floor(totalSeconds / 60);
     const secs = totalSeconds % 60;
     return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
   const tempDraftRef = useRef<string>('');
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = useRef<HTMLDivElement>(null);
   const secretInputRef = useRef<HTMLInputElement>(null);
   const optionsContainerRef = useRef<HTMLDivElement>(null);
   const projectSwitcherRef = useRef<HTMLDivElement>(null);
+
+  const setEditorPlainText = (text: string) => {
+    const el = textareaRef.current;
+    if (el) {
+      el.textContent = text;
+      if (text) {
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          range.collapse(false);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        } catch {
+          // ignore selection error
+        }
+      }
+    }
+    setPrompt(text);
+  };
+
+  const serializeEditor = (root: HTMLElement | null): { withSlots: string; plainText: string; presentIds: Set<string> } => {
+    const presentIds = new Set<string>();
+    if (!root) return { withSlots: '', plainText: '', presentIds };
+
+    const walk = (node: Node, includeSlots: boolean): string => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        return node.textContent || '';
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      const el = node as HTMLElement;
+      const attachId = el.getAttribute('data-inline-attachment-id');
+      if (attachId) {
+        presentIds.add(attachId);
+        return includeSlots ? `[[FILE_SLOT:${attachId}]]` : '';
+      }
+      if (el.tagName === 'BR') return '\n';
+      let out = '';
+      el.childNodes.forEach((child) => {
+        out += walk(child, includeSlots);
+      });
+      if (el.tagName === 'DIV' || el.tagName === 'P') {
+        return (out.startsWith('\n') ? '' : '\n') + out;
+      }
+      return out;
+    };
+
+    const rawSlots = Array.from(root.childNodes).map((n) => walk(n, true)).join('');
+    const rawPlain = Array.from(root.childNodes).map((n) => walk(n, false)).join('');
+    return {
+      withSlots: rawSlots.replace(/\u00a0/g, ' ').replace(/^\n/, ''),
+      plainText: rawPlain.replace(/\u00a0/g, ' ').replace(/^\n/, ''),
+      presentIds
+    };
+  };
+
+  const syncEditorState = () => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const { plainText, presentIds } = serializeEditor(el);
+    // Clean stray single <br> when empty so placeholder shows cleanly
+    if (!plainText && presentIds.size === 0 && el.innerHTML !== '') {
+      el.innerHTML = '';
+    }
+    setPrompt(plainText);
+    setHistoryIndex(-1);
+    setAttachments((prev) => {
+      const next = prev.filter((a) => presentIds.has(a.id));
+      return next.length === prev.length ? prev : next;
+    });
+  };
 
   // Restore prompt text synchronously before paint if user cancelled a mismatch confirmation
   const lastRestoredDraftIdRef = useRef<number | null>(null);
@@ -237,12 +370,10 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       restoredDraft.id !== lastRestoredDraftIdRef.current
     ) {
       lastRestoredDraftIdRef.current = restoredDraft.id;
-      setPrompt(restoredDraft.text);
+      setEditorPlainText(restoredDraft.text);
       setTimeout(() => {
         if (textareaRef.current) {
           textareaRef.current.focus();
-          const len = restoredDraft.text.length;
-          textareaRef.current.setSelectionRange(len, len);
         }
       }, 20);
     }
@@ -330,14 +461,6 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     }
   }, [isChatMode]);
 
-  // Auto-resize textarea (comfortable initial height 58px, max 196px, strictly above toolbar)
-  useEffect(() => {
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-      textareaRef.current.style.height = `${Math.max(58, Math.min(textareaRef.current.scrollHeight, 196))}px`;
-    }
-  }, [prompt]);
-
   const currentEngineObj = useMemo(
     () => availableEngines.find((e) => e.id === engine) || availableEngines[0],
     [availableEngines, engine]
@@ -388,20 +511,88 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   const supportsMode = currentModelObj?.supportsMode !== false && engine !== 'openai';
 
   const formatFileSize = (bytes: number): string => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (bytes < 1024) return `${bytes} Б`;
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
   };
 
-  const getAttachmentIcon = (filename: string, mime: string) => {
-    const ext = filename.split('.').pop()?.toLowerCase();
-    if (mime?.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext || '')) {
-      return <Image className="w-3.5 h-3.5 text-pink-500 shrink-0" />;
+  const insertInlineChipNode = (att: LocalAttachment) => {
+    const el = textareaRef.current;
+    if (!el) return;
+
+    const chip = document.createElement('span');
+    chip.setAttribute('contenteditable', 'false');
+    chip.setAttribute('data-inline-attachment-id', att.id);
+    chip.setAttribute('data-testid', `attachment-chip-${att.id}`);
+    chip.className = 'inline-attach-chip';
+
+    const ext = att.name.split('.').pop()?.toLowerCase() || '';
+    const isImage = att.type?.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
+
+    if (isImage) {
+      const img = document.createElement('img');
+      img.src = att.base64;
+      img.alt = att.name;
+      img.className = 'inline-attach-thumb';
+      chip.appendChild(img);
+    } else {
+      const badge = document.createElement('span');
+      badge.className = 'inline-attach-file-badge';
+      badge.textContent = (ext || 'FILE').slice(0, 4).toUpperCase();
+      chip.appendChild(badge);
     }
-    if (['js', 'ts', 'tsx', 'jsx', 'py', 'json', 'html', 'css', 'sh', 'sql', 'cpp', 'rs', 'go'].includes(ext || '')) {
-      return <FileCode className="w-3.5 h-3.5 text-indigo-500 shrink-0" />;
+
+    const meta = document.createElement('span');
+    meta.className = 'inline-attach-meta';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'inline-attach-name';
+    nameSpan.textContent = att.name;
+    nameSpan.title = att.name;
+
+    const sizeSpan = document.createElement('span');
+    sizeSpan.className = 'inline-attach-size';
+    sizeSpan.textContent = formatFileSize(att.size);
+
+    meta.appendChild(nameSpan);
+    meta.appendChild(sizeSpan);
+    chip.appendChild(meta);
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.setAttribute('data-remove-attachment-id', att.id);
+    removeBtn.setAttribute('aria-label', `Удалить ${att.name}`);
+    removeBtn.title = 'Удалить файл';
+    removeBtn.className = 'inline-attach-remove';
+    removeBtn.textContent = '×';
+    chip.appendChild(removeBtn);
+
+    const spacer = document.createTextNode(' ');
+
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      range.insertNode(spacer);
+      range.insertNode(chip);
+      range.setStartAfter(spacer);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } else {
+      el.appendChild(chip);
+      el.appendChild(spacer);
+      try {
+        const range = document.createRange();
+        range.setStartAfter(spacer);
+        range.collapse(true);
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      } catch {
+        // ignore
+      }
     }
-    return <FileText className="w-3.5 h-3.5 text-emerald-500 shrink-0" />;
+    el.focus();
   };
 
   const handleProcessFiles = async (files: FileList | File[]) => {
@@ -419,37 +610,47 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         reader.onload = () => resolve(reader.result as string);
         reader.readAsDataURL(f);
       });
-      newAttachments.push({
+      const att: LocalAttachment = {
         id: crypto.randomUUID(),
-        name: f.name,
+        name: f.name || 'image.png',
         size: f.size,
         type: f.type,
         base64
-      });
+      };
+      newAttachments.push(att);
+      insertInlineChipNode(att);
     }
     setAttachments((prev) => [...prev, ...newAttachments]);
   };
 
   const handleRemoveAttachment = (id: string) => {
+    const el = textareaRef.current;
+    if (el) {
+      const chip = el.querySelector(`[data-inline-attachment-id="${CSS.escape(id)}"]`);
+      if (chip) chip.remove();
+    }
     setAttachments((prev) => prev.filter((a) => a.id !== id));
+    syncEditorState();
   };
 
   const handleSubmit = async (): Promise<boolean> => {
-    const trimmed = prompt.trim();
+    const { withSlots, plainText, presentIds } = serializeEditor(textareaRef.current);
+    const trimmed = plainText.trim();
+    const activeAttachments = attachments.filter((a) => presentIds.has(a.id));
     const hasSecret = !isChatMode && secretValue.length > 0;
     // Allow submitting while isRunning — server enqueues the prompt in FIFO order
-    if ((!trimmed && attachments.length === 0 && !hasSecret) || disabled || isUploading || isEnqueueing) {
+    if ((!trimmed && activeAttachments.length === 0 && !hasSecret) || disabled || isUploading || isEnqueueing) {
       return false;
     }
 
     setLocalError(null);
     setEmptyQueueHint(false);
-    let promptToSend = trimmed;
+    let promptToSend = withSlots.trim();
 
-    if (attachments.length > 0) {
+    if (activeAttachments.length > 0) {
       setIsUploading(true);
       try {
-        const payload = attachments.map((a) => ({
+        const payload = activeAttachments.map((a) => ({
           name: a.name,
           type: a.type,
           size: a.size,
@@ -457,6 +658,18 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         }));
         const uploadRes = await uploadChatFiles(payload);
         if (uploadRes.success && uploadRes.files) {
+          // Replace inline [[FILE_SLOT:<id>]] markers with [[INLINE_ATTACH:<1-based-idx>|<name>]]
+          let inlinedText = promptToSend;
+          activeAttachments.forEach((att, idx) => {
+            const uploaded = uploadRes.files?.[idx];
+            const safeName = (uploaded?.name || att.name).replace(/\|/g, '_');
+            inlinedText = inlinedText.replace(
+              `[[FILE_SLOT:${att.id}]]`,
+              `\n[[INLINE_ATTACH:${idx + 1}|${safeName}]]\n`
+            );
+          });
+          inlinedText = inlinedText.replace(/\n{3,}/g, '\n\n').trim();
+
           const fileDescriptions = uploadRes.files
             .map((f) => {
               if (f.isText && f.preview) {
@@ -466,8 +679,8 @@ export const PromptInput: React.FC<PromptInputProps> = ({
             })
             .join('');
 
-          promptToSend = promptToSend
-            ? `${promptToSend}${fileDescriptions}`
+          promptToSend = inlinedText
+            ? `${inlinedText}${fileDescriptions}`
             : `Пожалуйста, проанализируй прикрепленные файлы:${fileDescriptions}`;
         }
       } catch (err: any) {
@@ -483,7 +696,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     // Never save secret values to localStorage prompt history
     if (trimmed) {
       savePromptToHistory(trimmed);
-    } else if (attachments.length > 0) {
+    } else if (activeAttachments.length > 0) {
       savePromptToHistory('Анализ прикрепленных файлов');
     }
 
@@ -502,7 +715,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     setRevealSecret(false);
     setShowSecretField(false);
     if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
+      textareaRef.current.innerHTML = '';
     }
     if (sendPromise && typeof (sendPromise as Promise<boolean | void>).then === 'function') {
       const res = await sendPromise;
@@ -544,7 +757,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     return Boolean(coarse || mobileUA || window.innerWidth < 768);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape') {
       if (showOptions) {
         setShowOptions(false);
@@ -570,7 +783,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       return;
     }
 
-    if (e.key === 'ArrowUp' && (prompt === '' || textareaRef.current?.selectionStart === 0)) {
+    if (e.key === 'ArrowUp' && prompt === '' && attachments.length === 0) {
       const history = getPromptHistory();
       if (history.length > 0) {
         if (historyIndex === -1) {
@@ -578,7 +791,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         }
         const nextIdx = Math.min(historyIndex + 1, history.length - 1);
         setHistoryIndex(nextIdx);
-        setPrompt(history[nextIdx]);
+        setEditorPlainText(history[nextIdx]);
         e.preventDefault();
       }
       return;
@@ -588,10 +801,10 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       const nextIdx = historyIndex - 1;
       setHistoryIndex(nextIdx);
       if (nextIdx === -1) {
-        setPrompt(tempDraftRef.current);
+        setEditorPlainText(tempDraftRef.current);
       } else {
         const history = getPromptHistory();
-        setPrompt(history[nextIdx]);
+        setEditorPlainText(history[nextIdx]);
       }
       e.preventDefault();
       return;
@@ -600,9 +813,10 @@ export const PromptInput: React.FC<PromptInputProps> = ({
 
   const handleClearPrompt = () => {
     setPrompt('');
+    setAttachments([]);
     setHistoryIndex(-1);
     if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
+      textareaRef.current.innerHTML = '';
       textareaRef.current.focus();
     }
   };
@@ -634,78 +848,112 @@ export const PromptInput: React.FC<PromptInputProps> = ({
 
       {/* Centered container matching exact response width (max-w-3xl) */}
       <div className="max-w-3xl mx-auto w-full space-y-2" data-testid="prompt-input-container">
-      {/* Always-Visible Prominent Live Running Status Bar (strictly above prompt input) */}
+      {/* Airy Minimalist Live Running Status Line (strictly above plan / prompt input) */}
       {isRunning && (
         <div
           data-testid="agent-running-status-bar"
           role="status"
           aria-live="polite"
-          className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#141728] via-[#1c2038] to-[#15182b] text-white border border-indigo-400/35 shadow-lg shadow-indigo-950/20"
+          className="flex items-center justify-between gap-3 px-1.5 py-1"
         >
-          {/* Animated top indeterminate shimmer bar */}
-          <div className="absolute inset-x-0 top-0 h-[2.5px] bg-white/10 overflow-hidden">
-            <div className="h-full bg-gradient-to-r from-transparent via-emerald-400 to-transparent agent-status-progress-bar" />
-          </div>
-
-          <div className="flex items-center justify-between gap-2.5 px-3.5 py-2.5">
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              {/* Pulsing live beacon + spinner */}
-              <div className="relative flex items-center justify-center w-6 h-6 rounded-full bg-indigo-500/25 border border-indigo-400/30 shrink-0">
-                <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-300 opacity-85" />
-                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400 ring-2 ring-[#161a2e]" />
-                </span>
-                <Loader2 className="w-3.5 h-3.5 text-indigo-200 animate-spin" />
-              </div>
-
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    data-testid="agent-running-status-label"
-                    className="text-xs sm:text-[13px] font-semibold tracking-[-0.01em] text-zinc-50 truncate"
-                  >
-                    {runningStatus?.label || 'Агент выполняет задачу...'}
-                  </span>
-                  {runningStatus?.modelLabel && (
-                    <span className="hidden md:inline-flex items-center px-1.5 py-0.5 rounded-md bg-white/10 border border-white/10 text-[10.5px] font-mono text-indigo-100 shrink-0 max-w-[160px] truncate">
-                      {runningStatus.modelLabel}
-                    </span>
-                  )}
-                </div>
-                {runningStatus?.detail && (
-                  <div
-                    data-testid="agent-running-status-detail"
-                    className="text-[11px] font-mono text-indigo-200/80 truncate mt-0.5"
-                    title={runningStatus.detail}
-                  >
-                    {runningStatus.detail}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {queuedTurns.length > 0 && (
-                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/25 border border-indigo-400/30 text-[11px] font-medium text-indigo-100">
-                  <ListOrdered className="w-3 h-3" />
-                  <span>{queuedTurns.length}</span>
-                </span>
-              )}
-              {typeof runningStatus?.stepsCount === 'number' && runningStatus.stepsCount > 0 && (
-                <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-[11px] font-medium text-zinc-100">
-                  Шагов: {runningStatus.stepsCount}
-                </span>
-              )}
-              <span
-                data-testid="agent-running-status-timer"
-                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/35 border border-white/15 text-[11.5px] font-mono font-semibold tabular-nums text-white"
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            {/* Animated living AI sparkle orb */}
+            <span
+              data-testid="agent-running-sparkle-orb"
+              className="relative flex items-center justify-center w-7 h-7 shrink-0"
+              aria-hidden="true"
+            >
+              <span className="agent-orb-aura absolute inset-0.5 rounded-full" />
+              <svg
+                viewBox="0 0 28 28"
+                className="relative w-6 h-6 overflow-visible drop-shadow-[0_0_6px_rgba(168,85,247,0.45)]"
+                fill="none"
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                <span>{formatElapsed(elapsedSec)}</span>
+                <defs>
+                  <linearGradient id="agentSparkleGrad" x1="4" y1="4" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#ec4899" />
+                    <stop offset="50%" stopColor="#8b5cf6" />
+                    <stop offset="100%" stopColor="#3b82f6" />
+                  </linearGradient>
+                  <linearGradient id="agentTwinkleGrad" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#f472b6" />
+                    <stop offset="100%" stopColor="#6366f1" />
+                  </linearGradient>
+                </defs>
+                {/* Main 4-point Gemini-style breathing & rotating star */}
+                <path
+                  className="agent-star-main"
+                  d="M14 4.2C14.7 9.6 18.4 13.3 23.8 14C18.4 14.7 14.7 18.4 14 23.8C13.3 18.4 9.6 14.7 4.2 14C9.6 13.3 13.3 9.6 14 4.2Z"
+                  fill="url(#agentSparkleGrad)"
+                />
+                {/* Top-right micro-sparkle */}
+                <path
+                  className="agent-star-twinkle-a"
+                  d="M22.2 2.5C22.45 4.4 23.6 5.55 25.5 5.8C23.6 6.05 22.45 7.2 22.2 9.1C21.95 7.2 20.8 6.05 18.9 5.8C20.8 5.55 21.95 4.4 22.2 2.5Z"
+                  fill="url(#agentTwinkleGrad)"
+                />
+                {/* Bottom-left micro-sparkle */}
+                <path
+                  className="agent-star-twinkle-b"
+                  d="M5.6 19.6C5.8 21.1 6.7 22 8.2 22.2C6.7 22.4 5.8 23.3 5.6 24.8C5.4 23.3 4.5 22.4 3 22.2C4.5 22 5.4 21.1 5.6 19.6Z"
+                  fill="url(#agentTwinkleGrad)"
+                />
+              </svg>
+            </span>
+
+            <div className="min-w-0 flex-1">
+              <span
+                key={jokeIndex}
+                data-testid="agent-running-joke"
+                className="block text-[13.5px] font-medium tracking-[-0.01em] text-zinc-800 dark:text-zinc-100 leading-snug break-words animate-in fade-in duration-300"
+                title={
+                  runningStatus?.detail
+                    ? `${runningStatus.label} · ${runningStatus.detail}`
+                    : runningStatus?.label || jokesList[jokeIndex % jokesList.length]
+                }
+              >
+                {jokesList[jokeIndex % jokesList.length]}
               </span>
             </div>
           </div>
+
+          <div className="flex items-center gap-2.5 shrink-0 text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+            {queuedTurns.length > 0 && (
+              <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-indigo-500/12 text-indigo-600 dark:text-indigo-300 text-[11px] font-medium">
+                <ListOrdered className="w-3 h-3" />
+                <span>{queuedTurns.length}</span>
+              </span>
+            )}
+            {typeof runningStatus?.stepsCount === 'number' && runningStatus.stepsCount > 0 && (
+              <span className="hidden sm:inline">
+                {runningStatus.stepsCount}{' '}
+                {(() => {
+                  const n = runningStatus.stepsCount;
+                  const mod100 = n % 100;
+                  const mod10 = n % 10;
+                  if (mod100 >= 11 && mod100 <= 14) return 'шагов';
+                  if (mod10 === 1) return 'шаг';
+                  if (mod10 >= 2 && mod10 <= 4) return 'шага';
+                  return 'шагов';
+                })()}
+              </span>
+            )}
+            <span data-testid="agent-running-status-timer" className="font-medium text-zinc-600 dark:text-zinc-300">
+              {formatElapsed(elapsedSec)}
+            </span>
+          </div>
         </div>
+      )}
+
+      {/* Live Agent Plan Card (visible whenever active turn has update_steps / TodoWrite plan) */}
+      {isRunning && activePlan && activePlan.steps.length > 0 && (
+        <AgentPlanCard
+          plan={activePlan}
+          isRunning={isRunning}
+          variant="dock"
+          defaultExpanded={true}
+          testId="live-agent-plan"
+        />
       )}
 
       {/* Queued Prompts Panel (shown when 1+ tasks are queued for this conversation) */}
@@ -921,9 +1169,20 @@ export const PromptInput: React.FC<PromptInputProps> = ({
             ? 'border-indigo-500 ring-2 ring-indigo-500/25 composer-guide-pulse'
             : !isChatMode && (showSecretField || secretValue.length > 0)
             ? 'border-amber-400/70 dark:border-amber-500/40 focus-within:border-amber-500 focus-within:ring-2 focus-within:ring-amber-500/15'
+            : isRunning
+            ? 'border-orange-300/90 dark:border-orange-400/45 focus-within:border-orange-400 dark:focus-within:border-orange-400/70'
             : 'border-zinc-200/90 dark:border-white/10 focus-within:border-indigo-500/70 focus-within:ring-2 focus-within:ring-indigo-500/15'
         }`}
       >
+        {/* Subtle running shimmer beam along top border of composer */}
+        {isRunning && (
+          <div
+            className="pointer-events-none absolute inset-x-5 -top-px h-[2px] overflow-hidden rounded-full z-20"
+            aria-hidden="true"
+          >
+            <div className="h-full bg-gradient-to-r from-transparent via-indigo-500 to-transparent agent-status-progress-bar" />
+          </div>
+        )}
         {/* Drag & Drop Visual Overlay */}
         {isDragOver && (
           <div
@@ -1099,54 +1358,18 @@ export const PromptInput: React.FC<PromptInputProps> = ({
           </div>
         )}
 
-        {/* Attached files preview chips */}
-        {attachments.length > 0 && (
-          <div
-            data-testid="attached-files-container"
-            className="flex flex-wrap items-center gap-1.5 p-2.5 pb-1 border-b border-zinc-200/60 dark:border-white/5"
-          >
-            {attachments.map((att) => (
-              <div
-                key={att.id}
-                data-testid={`attachment-chip-${att.id}`}
-                className="flex items-center gap-1.5 pl-2 pr-1.5 py-1 rounded-lg bg-white dark:bg-zinc-800/90 text-[11px] text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-white/10 shadow-2xs font-mono"
-              >
-                {getAttachmentIcon(att.name, att.type)}
-                <span className="max-w-[130px] sm:max-w-[180px] truncate font-medium" title={att.name}>
-                  {att.name}
-                </span>
-                <span className="text-[10px] text-zinc-400">({formatFileSize(att.size)})</span>
-                <button
-                  type="button"
-                  onClick={() => handleRemoveAttachment(att.id)}
-                  className="p-0.5 hover:bg-zinc-100 dark:hover:bg-zinc-700 rounded text-zinc-400 hover:text-rose-500 transition cursor-pointer"
-                  title="Удалить файл"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Textarea row (strictly above bottom toolbar in normal flex flow — impossible for text to overlap buttons) */}
+        {/* Rich Inline Editor row (supports inline image/file chips right at cursor position) */}
         <div className="relative w-full">
-          <textarea
+          <div
             ref={textareaRef}
-            value={prompt}
-            onChange={(e) => {
-              setPrompt(e.target.value);
-              setHistoryIndex(-1);
-            }}
-            onKeyDown={handleKeyDown}
-            onPaste={async (e) => {
-              if (e.clipboardData.files && e.clipboardData.files.length > 0) {
-                await handleProcessFiles(e.clipboardData.files);
-              }
-            }}
-            enterKeyHint={isMobileKeyboard() ? 'enter' : 'send'}
+            role="textbox"
+            aria-multiline="true"
+            aria-label="Поле ввода сообщения"
+            contentEditable={!disabled && !isUploading}
+            suppressContentEditableWarning
             data-testid="prompt-textarea"
-            placeholder={
+            data-empty={prompt.length === 0 && attachments.length === 0 ? 'true' : 'false'}
+            data-placeholder={
               isRunning
                 ? isMobileKeyboard()
                   ? 'Добавить следующее в очередь...'
@@ -1156,29 +1379,66 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                 : isMobileKeyboard()
                 ? (projectName && !isChatMode ? `Задача для «${projectName}»...` : 'Сообщение...')
                 : isChatMode
-                ? `Спросите что-нибудь у ${currentModelObj?.name || 'AI'} или прикрепите файлы...`
+                ? `Спросите что-нибудь у ${currentModelObj?.name || 'AI'} или вставьте скриншот (Ctrl+V)...`
                 : isReadOnlyMode
                 ? `Режим наблюдателя (Plan Only) — вопрос по «${projectName || 'проекту'}»...`
                 : projectName
                 ? `Задача для «${projectName}» (${currentEngineObj?.name || 'агент'})... (Enter для отправки)`
                 : `Задайте задачу для ${currentEngineObj?.name || 'агента'}... (Enter для отправки)`
             }
-            rows={2}
-            disabled={disabled || isUploading}
-            className="block w-full bg-transparent text-zinc-900 dark:text-zinc-100 text-base pl-4 pr-10 pt-3.5 pb-1.5 min-h-[58px] max-h-[196px] overflow-y-auto focus:outline-hidden resize-none placeholder:text-zinc-400 dark:placeholder:text-zinc-500 leading-relaxed font-sans"
+            onInput={syncEditorState}
+            onKeyDown={handleKeyDown}
+            onClick={(e) => {
+              const target = e.target as HTMLElement | null;
+              const removeBtn = target?.closest?.('[data-remove-attachment-id]') as HTMLElement | null;
+              if (removeBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                const attId = removeBtn.getAttribute('data-remove-attachment-id');
+                if (attId) handleRemoveAttachment(attId);
+              }
+            }}
+            onPaste={async (e) => {
+              if (e.clipboardData.files && e.clipboardData.files.length > 0) {
+                e.preventDefault();
+                await handleProcessFiles(e.clipboardData.files);
+                return;
+              }
+              // Force plain-text paste so formatted HTML from websites/editors never pollutes the composer
+              const text = e.clipboardData.getData('text/plain');
+              if (text) {
+                e.preventDefault();
+                document.execCommand('insertText', false, text);
+              }
+            }}
+            className={`rich-prompt-editor block w-full bg-transparent text-zinc-900 dark:text-zinc-100 text-base pl-4 pr-14 pt-3.5 pb-1.5 min-h-[58px] overflow-y-auto focus:outline-hidden leading-relaxed font-sans ${
+              isComposerExpanded ? 'max-h-[420px]' : 'max-h-[196px]'
+            } ${disabled || isUploading ? 'opacity-60 pointer-events-none' : ''}`}
           />
 
-          {/* Clear prompt button (sits cleanly inside pr-10 gutter, never overlapping text) */}
-          {prompt.length > 0 && (
+          {/* Top-right compact controls: expand height & clear */}
+          <div className="absolute top-2.5 right-2.5 flex items-center gap-0.5">
+            {(prompt.length > 0 || attachments.length > 0) && (
+              <button
+                type="button"
+                onClick={handleClearPrompt}
+                className="p-1.5 rounded-full text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition cursor-pointer"
+                title="Очистить ввод"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={handleClearPrompt}
-              className="absolute top-3 right-3 p-1.5 rounded-full text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition cursor-pointer"
-              title="Очистить ввод"
+              data-testid="expand-composer-btn"
+              onClick={() => setIsComposerExpanded((v) => !v)}
+              className="p-1.5 rounded-full text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition cursor-pointer"
+              title={isComposerExpanded ? 'Свернуть поле ввода' : 'Развернуть поле ввода'}
+              aria-label={isComposerExpanded ? 'Свернуть поле ввода' : 'Развернуть поле ввода'}
             >
-              <X className="w-4 h-4" />
+              {isComposerExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             </button>
-          )}
+          </div>
         </div>
 
         {/* Bottom controls toolbar in normal document flow below textarea */}
@@ -1522,8 +1782,151 @@ export const PromptInput: React.FC<PromptInputProps> = ({
             )}
           </div>
 
-          {/* Action button(s): Send, or Stop + Add to Queue when running */}
+          {/* Action button(s): Session Context pill + Send / Stop + Queue */}
           <div className="shrink-0 flex items-center gap-1.5">
+            {sessionContext && (() => {
+              const radius = 6.5;
+              const circumference = 2 * Math.PI * radius;
+              const dashOffset = circumference - (Math.min(100, Math.max(0, sessionContext.percent)) / 100) * circumference;
+              const ringStroke =
+                sessionContext.tone === 'danger'
+                  ? 'stroke-rose-500 dark:stroke-rose-400'
+                  : sessionContext.tone === 'warn'
+                  ? 'stroke-amber-500 dark:stroke-amber-400'
+                  : 'stroke-indigo-600 dark:stroke-indigo-400';
+              const barFill =
+                sessionContext.tone === 'danger'
+                  ? 'bg-rose-500'
+                  : sessionContext.tone === 'warn'
+                  ? 'bg-amber-500'
+                  : 'bg-indigo-600 dark:bg-indigo-500';
+              const pctText =
+                sessionContext.tone === 'danger'
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : sessionContext.tone === 'warn'
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-indigo-600 dark:text-indigo-400';
+
+              return (
+                <div ref={contextPopoverRef} className="relative">
+                  <button
+                    type="button"
+                    data-testid="session-context-btn"
+                    onClick={() => setShowContextPopover((prev) => !prev)}
+                    className={`h-9 sm:h-10 px-2.5 sm:px-3 rounded-full border text-xs font-semibold tabular-nums flex items-center gap-1.5 transition cursor-pointer active:scale-95 ${
+                      showContextPopover
+                        ? 'border-indigo-400 dark:border-indigo-500/60 bg-indigo-50/90 dark:bg-indigo-500/15 text-zinc-900 dark:text-zinc-100'
+                        : 'border-zinc-200/90 dark:border-white/12 bg-zinc-50/90 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.08] text-zinc-700 dark:text-zinc-200'
+                    }`}
+                    title={`Контекст сессии: ${sessionContext.percent}% (${formatTokensRu(sessionContext.usedTokens)} / ${formatTokensRu(sessionContext.maxTokens)} токенов)`}
+                    aria-label="Контекст сессии"
+                    aria-expanded={showContextPopover}
+                  >
+                    <svg className="w-4 h-4 -rotate-90 shrink-0" viewBox="0 0 18 18" aria-hidden="true">
+                      <circle
+                        cx="9"
+                        cy="9"
+                        r={radius}
+                        fill="none"
+                        strokeWidth="2.2"
+                        className="stroke-zinc-200 dark:stroke-zinc-700"
+                      />
+                      <circle
+                        cx="9"
+                        cy="9"
+                        r={radius}
+                        fill="none"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeDasharray={circumference}
+                        strokeDashoffset={dashOffset}
+                        className={`${ringStroke} transition-all duration-300`}
+                      />
+                    </svg>
+                    <span>{sessionContext.percent}%</span>
+                  </button>
+
+                  {showContextPopover && (
+                    <div
+                      data-testid="session-context-popover"
+                      className="fixed inset-x-3 bottom-24 sm:inset-auto sm:absolute sm:bottom-full sm:right-0 sm:mb-2.5 z-50 sm:w-[310px] rounded-2xl bg-white dark:bg-[#141724] border border-zinc-200/90 dark:border-white/12 shadow-2xl p-4 text-left animate-in fade-in duration-150"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-2.5">
+                        <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                          Контекст сессии
+                        </span>
+                        <span className={`text-sm font-bold tabular-nums ${pctText}`}>
+                          {sessionContext.percent}%
+                        </span>
+                      </div>
+
+                      {/* Horizontal progress bar */}
+                      <div className="w-full h-1.5 rounded-full bg-zinc-200/80 dark:bg-zinc-800 overflow-hidden mb-2">
+                        <div
+                          className={`h-full rounded-full ${barFill} transition-all duration-300`}
+                          style={{ width: `${Math.min(100, Math.max(sessionContext.percent > 0 ? 2 : 0, sessionContext.percent))}%` }}
+                        />
+                      </div>
+
+                      <div
+                        data-testid="session-context-tokens"
+                        className="text-xs font-medium text-zinc-600 dark:text-zinc-300 tabular-nums mb-3"
+                      >
+                        {sessionContext.isExact ? '' : '~'}
+                        {formatTokensRu(sessionContext.usedTokens)} / {formatTokensRu(sessionContext.maxTokens)} токенов
+                      </div>
+
+                      <p className="text-xs text-zinc-700 dark:text-zinc-200 leading-relaxed mb-2">
+                        {sessionContext.advice}
+                      </p>
+
+                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed mb-3.5">
+                        Агент сжимает контекст автоматически; для новой темы начните новую сессию.
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {onNewConversation && (
+                          <button
+                            type="button"
+                            data-testid="context-new-session-btn"
+                            onClick={() => {
+                              setShowContextPopover(false);
+                              onNewConversation();
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-white/15 bg-zinc-50 hover:bg-zinc-100 dark:bg-white/[0.05] dark:hover:bg-white/[0.1] text-xs font-medium text-zinc-800 dark:text-zinc-100 transition cursor-pointer active:scale-95"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Новая сессия</span>
+                          </button>
+                        )}
+                        {!isChatMode && !isReadOnlyMode && (engine === 'gemini' || engine === 'claude') && (
+                          <button
+                            type="button"
+                            data-testid="context-compact-btn"
+                            disabled={Boolean(isRunning || disabled || sessionContext.usedTokens === 0)}
+                            onClick={() => {
+                              setShowContextPopover(false);
+                              onSend('/compact', mode, effort, engine, model);
+                            }}
+                            title={
+                              isRunning
+                                ? 'Дождитесь завершения текущего шага'
+                                : sessionContext.usedTokens === 0
+                                ? 'Контекст пока пуст'
+                                : 'Отправить /compact — сжать историю сессии для экономии токенов'
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-xs font-medium text-indigo-700 dark:text-indigo-300 transition cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            <Minimize2 className="w-3.5 h-3.5" />
+                            <span>Сжать контекст</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             {isRunning ? (() => {
               const isBusy = Boolean(disabled || isUploading || isEnqueueing);
               return (

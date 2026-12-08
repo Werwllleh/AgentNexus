@@ -12,6 +12,7 @@ import cors from 'cors';
 import { WebSocketServer } from 'ws';
 import { scanProjects, getProjectById, CHAT_PROJECT_ID } from './projectManager.js';
 import { dbRepo } from './db.js';
+import { getAllJokes, startJokesScheduler } from './jokesManager.js';
 import {
   initAuth,
   attemptLogin,
@@ -1247,6 +1248,11 @@ setTimeout(() => {
   getUsageData().then(() => console.log('[Usage] Pre-warmed usage quotas cache')).catch((e) => console.warn('[Usage] Pre-warm failed:', e.message));
 }, 2500);
 
+app.get('/api/jokes', requireAuth, (req, res) => {
+  const jokes = getAllJokes();
+  res.json({ jokes, total: jokes.length });
+});
+
 app.get('/api/system/usage', requireAuth, requireSuperAdmin, async (req, res) => {
   const force = req.query.force === 'true';
   try {
@@ -1480,6 +1486,7 @@ if (fs.existsSync(publicDir)) {
 const PORT = process.env.PORT || 3050;
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[Gemini Project Management] Server listening on http://0.0.0.0:${PORT}`);
+  startJokesScheduler();
 });
 
 function gracefulShutdown() {

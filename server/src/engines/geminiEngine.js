@@ -83,6 +83,16 @@ export class GeminiEngine extends BaseEngine {
     return Boolean(val && /orchestrator/i.test(String(val)));
   }
 
+  doesCliDefaultSupportEffort(hint) {
+    if (!hint) return true;
+    const str = String(hint).trim();
+    if (!str) return true;
+    if (this.isOrchestratorModelIdOrName(str)) return false;
+    if (/\((?:low|medium|high|minimal|xhigh|max)\)\s*$/i.test(str)) return false;
+    if (/-(?:low|medium|high|minimal|xhigh|max)\s*$/i.test(str)) return false;
+    return true;
+  }
+
   getOrchestratorDefaults() {
     const settings = this.readCliSettings();
     const orch = settings?.orchestrator && typeof settings.orchestrator === 'object'
@@ -127,7 +137,7 @@ export class GeminiEngine extends BaseEngine {
       description: hint ? `Профиль CLI: ${hint}` : 'Автоматический выбор модели agy',
       default: true,
       ...(isOrch ? { isOrchestrator: true } : {}),
-      supportsEffort: true,
+      supportsEffort: this.doesCliDefaultSupportEffort(hint),
       supportsMode: true
     };
   }
@@ -348,15 +358,16 @@ export class GeminiEngine extends BaseEngine {
       args.push('--model', effectiveModel);
     }
 
-    // IMPORTANT: agy rejects --effort when a specific model is passed (baked effort or unsupported).
-    // Only pass --effort when using 'auto'.
-    if (effort && effectiveModel === 'auto') {
-      args.push('--effort', effort);
-    }
-
+    const defaultCliHint = effectiveModel === 'auto' ? this.readDefaultCliModelHint() : null;
     const isOrchestratorSession =
       (effectiveModel !== 'auto' && this.isOrchestratorModelIdOrName(effectiveModel)) ||
-      (effectiveModel === 'auto' && this.isOrchestratorModelIdOrName(this.readDefaultCliModelHint()));
+      (effectiveModel === 'auto' && this.isOrchestratorModelIdOrName(defaultCliHint));
+
+    // IMPORTANT: agy rejects --effort when a specific model is passed OR when the CLI default
+    // model is an Orchestrator / baked-effort model (e.g. "Orchestrator (Neon)").
+    if (effort && effectiveModel === 'auto' && !isOrchestratorSession && this.doesCliDefaultSupportEffort(defaultCliHint)) {
+      args.push('--effort', effort);
+    }
 
     let resolvedPlanner = null;
     let resolvedExecutor = null;

@@ -122,6 +122,13 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS status_jokes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL UNIQUE,
+    source TEXT NOT NULL DEFAULT 'seed',
+    created_at INTEGER NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_conversations_proj ON conversations(project_id);
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
   CREATE INDEX IF NOT EXISTS idx_steps_msg ON steps(message_id);
@@ -178,6 +185,9 @@ try {
 } catch {}
 try {
   db.exec('CREATE INDEX IF NOT EXISTS idx_conversations_owner ON conversations(owner_user_id)');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN context_tokens INTEGER');
 } catch {}
 
 // Repository helpers
@@ -298,7 +308,7 @@ export const dbRepo = {
     return res.changes > 0;
   },
 
-  updateConversation(id, { title, status, lastError, agyId, worktreePath, worktreeBranch, engine, model, mode, effort, plannerModel, executorModel }) {
+  updateConversation(id, { title, status, lastError, agyId, worktreePath, worktreeBranch, engine, model, mode, effort, plannerModel, executorModel, contextTokens }) {
     const now = Date.now();
     if (title !== undefined) {
       db.prepare('UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?').run(title, now, id);
@@ -335,6 +345,10 @@ export const dbRepo = {
     }
     if (executorModel !== undefined) {
       db.prepare('UPDATE conversations SET executor_model = ?, updated_at = ? WHERE id = ?').run(executorModel, now, id);
+    }
+    if (contextTokens !== undefined) {
+      const normalized = Number.isFinite(Number(contextTokens)) ? Math.max(0, Math.round(Number(contextTokens))) : null;
+      db.prepare('UPDATE conversations SET context_tokens = ? WHERE id = ?').run(normalized, id);
     }
   },
 
@@ -763,5 +777,33 @@ export const dbRepo = {
 
   getSecurityIncidentCountSince(sinceMs) {
     return db.prepare('SELECT COUNT(*) AS cnt FROM security_audit WHERE timestamp >= ?').get(sinceMs)?.cnt || 0;
+  },
+
+  // ==================== Status Jokes Collection ====================
+  getStatusJokes() {
+    return db.prepare('SELECT text, source, created_at FROM status_jokes ORDER BY id ASC').all();
+  },
+
+  addStatusJokes(jokes = [], source = 'seed') {
+    if (!Array.isArray(jokes) || jokes.length === 0) return 0;
+    const stmt = db.prepare(
+      'INSERT OR IGNORE INTO status_jokes (text, source, created_at) VALUES (?, ?, ?)'
+    );
+    const now = Date.now();
+    let added = 0;
+    for (const raw of jokes) {
+      const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+      if (clean.length < 8 || clean.length > 72) continue;
+      const res = stmt.run(clean, source, now);
+      if (res.changes > 0) added += 1;
+    }
+    return added;
+  },
+
+  getLastGeneratedJokeTime() {
+    const row = db
+      .prepare("SELECT MAX(created_at) AS ts FROM status_jokes WHERE source = 'auto'")
+      .get();
+    return row?.ts || 0;
   }
 };

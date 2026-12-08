@@ -998,8 +998,14 @@ export async function startTurn({
       agentPrompt;
   }
 
+  // Preserve native CLI /compact slash command without prepending scope wrapper
+  const isCompactSlashCommand =
+    !chatSandboxed &&
+    !readOnlyMode &&
+    /^\/compact(?:\s+[\s\S]*)?$/i.test((rawPrompt || '').trim());
+
   // Inject Project Scope Guard directive in project mode so the agent stops and suggests switching if task belongs elsewhere
-  if (!chatSandboxed && projectId && projectId !== 'chat-general' && Array.isArray(allProjects) && allProjects.length > 1) {
+  if (!isCompactSlashCommand && !chatSandboxed && projectId && projectId !== 'chat-general' && Array.isArray(allProjects) && allProjects.length > 1) {
     const scopeDirective = buildProjectScopeDirective({
       currentProject: {
         id: projectId,
@@ -1453,6 +1459,77 @@ export async function startTurn({
   }
 }
 
+function parseUsageTokens(u) {
+  if (!u || typeof u !== 'object') return null;
+  const explicitContext = Number(u.context_tokens);
+  if (Number.isFinite(explicitContext) && explicitContext > 0) {
+    return Math.round(explicitContext);
+  }
+  const input =
+    Number(u.input_tokens) ||
+    Number(u.prompt_tokens) ||
+    Number(u.promptTokenCount) ||
+    0;
+  const cacheRead =
+    Number(u.cache_read_tokens) ||
+    Number(u.cache_read_input_tokens) ||
+    Number(u.cachedContentTokenCount) ||
+    0;
+  const cacheCreate = Number(u.cache_creation_input_tokens) || 0;
+  const output =
+    Number(u.output_tokens) ||
+    Number(u.completion_tokens) ||
+    Number(u.candidatesTokenCount) ||
+    0;
+  const sum = input + cacheRead + cacheCreate + output;
+  if (Number.isFinite(sum) && sum > 0) {
+    return Math.round(sum);
+  }
+  const total = Number(u.total_tokens) || Number(u.totalTokens) || 0;
+  return Number.isFinite(total) && total > 0 ? Math.round(total) : null;
+}
+
+function extractContextTokensFromEvent(event, { hasStepContextUsage = false } = {}) {
+  if (!event || typeof event !== 'object') return null;
+
+  // 1. Prefer per-step usage (reflects actual single-call context window occupancy)
+  const stepUsage = event.step_update?.usage || event.step_update?.token_usage;
+  if (stepUsage) {
+    const tokens = parseUsageTokens(stepUsage);
+    if (tokens) return { tokens, isPerStep: true };
+  }
+
+  // 2. For final result events, agy reports CUMULATIVE total_tokens across all num_turns steps.
+  // Skip cumulative result usage whenever we already captured per-step usage or num_turns > 1.
+  if (event.event === 'result') {
+    const numTurns = Number(event.result?.num_turns) || 1;
+    if (hasStepContextUsage || numTurns > 1) {
+      return null;
+    }
+    const resUsage = event.result?.usage || event.result?.token_usage || event.result?.stats;
+    const tokens = parseUsageTokens(resUsage);
+    return tokens ? { tokens, isPerStep: false } : null;
+  }
+
+  // 3. Top-level usage/stats on non-result events
+  const topUsage = event.usage || event.token_usage || event.stats;
+  const tokens = parseUsageTokens(topUsage);
+  return tokens ? { tokens, isPerStep: true } : null;
+}
+
+function recordSessionContextTokens(convId, tokens) {
+  if (!convId || !Number.isFinite(tokens) || tokens <= 0) return;
+  const rounded = Math.round(tokens);
+  try {
+    dbRepo.updateConversation(convId, { contextTokens: rounded });
+  } catch {}
+  broadcastToConversation(convId, {
+    type: 'context_update',
+    conversationId: convId,
+    contextTokens: rounded
+  });
+}
+
 function handleStreamEvent(event, session) {
   const convId = session.conversationId;
   if (!convId) return;
@@ -1461,6 +1538,19 @@ function handleStreamEvent(event, session) {
   if (session.engineInstance && session.engineInstance.id !== 'gemini') {
     const norm = session.engineInstance.normalizeEvent(event);
     if (!norm) return;
+
+    if (norm.contextTokens && norm.contextTokens > 0) {
+      if (norm.type !== 'result') {
+        session.hasStepContextUsage = true;
+        recordSessionContextTokens(convId, norm.contextTokens);
+      } else if (!session.hasStepContextUsage) {
+        recordSessionContextTokens(convId, norm.contextTokens);
+      }
+    }
+
+    if (norm.type === 'usage') {
+      return;
+    }
 
     if (norm.type === 'init' && norm.conversationId) {
       dbRepo.updateConversation(convId, { agyId: norm.conversationId });
@@ -1497,10 +1587,15 @@ function handleStreamEvent(event, session) {
         session.hasQuestionNotified = true;
       }
 
-      const stepKey = `step_${norm.stepIndex || 1}`;
+      const stepKey = norm.toolId
+        ? `tool_${norm.toolId}`
+        : `step_${norm.stepIndex || (session.stepMap.size + 1)}`;
+      const computedStepIndex = norm.toolId
+        ? (session.stepMap.has(stepKey) ? session.stepMap.get(stepKey).stepIndex : session.stepMap.size + 1)
+        : (norm.stepIndex || 1);
       const existingStep = session.stepMap.get(stepKey) || {
         id: crypto.randomUUID(),
-        stepIndex: norm.stepIndex || 1,
+        stepIndex: computedStepIndex,
         stepType: 'tool',
         toolName: norm.toolName,
         toolParams: norm.toolParams || null,
@@ -1550,6 +1645,17 @@ function handleStreamEvent(event, session) {
       return;
     }
     return;
+  }
+
+  // Capture real single-step context window usage from Gemini / agy events (never cumulative multi-turn billing)
+  const extractedCtx = extractContextTokensFromEvent(event, {
+    hasStepContextUsage: Boolean(session.hasStepContextUsage)
+  });
+  if (extractedCtx && extractedCtx.tokens > 0 && convId) {
+    if (extractedCtx.isPerStep) {
+      session.hasStepContextUsage = true;
+    }
+    recordSessionContextTokens(convId, extractedCtx.tokens);
   }
 
   // 1. Init event (Gemini)

@@ -80,6 +80,33 @@ gemini-pro-orchestrator\tOrchestrator (Carbon)
   });
   assert.equal(spawnRegular.args.includes('--settings'), false, 'Must omit --settings for non-orchestrator model');
 
+  // Regression: when model='auto' and CLI default is Orchestrator (or baked-effort model), MUST NOT pass --effort
+  const origReadHint = engine.readDefaultCliModelHint.bind(engine);
+  engine.readDefaultCliModelHint = () => 'Orchestrator (Neon)';
+  const spawnAutoOrch = engine.buildSpawnArgs({
+    prompt: 'hello',
+    model: 'auto',
+    effort: 'high'
+  });
+  assert.equal(spawnAutoOrch.args.includes('--effort'), false, 'Must omit --effort when auto resolves to Orchestrator');
+
+  engine.readDefaultCliModelHint = () => 'Gemini 4 Neon (High)';
+  const spawnAutoBaked = engine.buildSpawnArgs({
+    prompt: 'hello',
+    model: 'auto',
+    effort: 'high'
+  });
+  assert.equal(spawnAutoBaked.args.includes('--effort'), false, 'Must omit --effort when auto resolves to baked-effort model');
+
+  engine.readDefaultCliModelHint = () => null;
+  const spawnAutoPlain = engine.buildSpawnArgs({
+    prompt: 'hello',
+    model: 'auto',
+    effort: 'high'
+  });
+  assert.equal(spawnAutoPlain.args.includes('--effort'), true, 'Should pass --effort when CLI default has no baked effort');
+  engine.readDefaultCliModelHint = origReadHint;
+
   // Reject orchestrator-as-executor
   assert.equal(engine.resolveSubModel('gemini-pro-orchestrator'), null, 'Must reject orchestrator as sub-model');
 

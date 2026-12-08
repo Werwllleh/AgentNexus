@@ -177,34 +177,57 @@ function findFirstTopLevelComma(text: string): number {
 }
 
 /**
- * Finds named option definitions earlier in the message (e.g. "- **Вариант А (описание):** ...").
+ * Finds named option definitions earlier in the message:
+ * - "- **Вариант А (описание):** ..."
+ * - "### Вариант 1. Название..."
+ * - "## Вариант 2 — Название..."
+ * - "**Вариант 3. Название...**"
+ * - "### Option 1: ..."
  */
 function findNamedVariantDefinitions(fullContent: string): InteractiveOption[] {
   const found: InteractiveOption[] = [];
   const seen = new Set<string>();
   const lines = fullContent.split('\n');
   for (const rawLine of lines) {
-    const line = rawLine.trim();
-    const m = line.match(/^[-*•]?\s*\*\*(Вариант\s+[А-ЯA-Z0-9]+(?:\s*\([^)]+\))?)\s*[:\—\-]?\*\*\s*[:\—\-]?\s*(.*)$/i);
-    if (m) {
-      const fullLabel = m[1].trim();
-      const extraDesc = stripMarkdown(m[2] || '').trim();
-      const parenMatch = fullLabel.match(/^(Вариант\s+[А-ЯA-Z0-9]+)\s*\(([^)]+)\)$/i);
-      const title = parenMatch ? parenMatch[1].trim() : fullLabel;
-      const desc = parenMatch ? parenMatch[2].trim() : (extraDesc || null);
-      const key = title.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        found.push({
-          raw: line,
-          cleanText: title,
-          number: null,
-          title,
-          description: desc,
-          isRecommended: /рекомендуется|recommended/i.test(line),
-          sendValue: desc ? `${title} (${desc})` : title
-        });
-      }
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // Strip leading markdown heading markers (#, ##, ###) or bullet markers (-, *, •)
+    const unprefixed = trimmed
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^[-*•]\s+/, '')
+      .trim();
+
+    // Strip markdown bold/code formatting so both "**Вариант 1. ...**" and "Вариант 1. ..." match uniformly
+    const plain = stripMarkdown(unprefixed);
+
+    const m = plain.match(/^((?:Вариант|Option)\s+[А-ЯA-Z0-9]+)(?:\s*\(([^)]+)\))?(?:\s*[:.\—–-]\s*(.*))?$/i);
+    if (!m) continue;
+
+    const title = m[1].trim();
+    const parenDesc = (m[2] || '').trim();
+    const tailDesc = (m[3] || '').trim();
+    // Avoid false positives on ordinary prose sentences mentioning "Вариант 1" without heading/list framing
+    const looksLikeHeadingOrBold =
+      /^#{1,6}\s+/.test(trimmed) ||
+      /^[-*•]\s+\*\*/.test(trimmed) ||
+      /^\*\*/.test(unprefixed);
+    if (!looksLikeHeadingOrBold) continue;
+
+    const rawDesc = parenDesc || tailDesc;
+    const desc = rawDesc ? rawDesc.replace(/[.:\s]+$/, '').trim() : null;
+    const key = title.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      found.push({
+        raw: trimmed,
+        cleanText: title,
+        number: null,
+        title,
+        description: desc,
+        isRecommended: /рекомендуется|recommended/i.test(trimmed),
+        sendValue: desc ? `${title} — ${desc}` : title
+      });
     }
   }
   return found;
@@ -316,10 +339,10 @@ function inferOptionsFromQuestionText(
   }
 
   // Case 4: Yes / No question (only when phrasing actually invites Yes/No, NOT open-ended "на какой год?")
-  const isOpenEnded = /^(?:на\s+какой|какой|какая|какие|сколько|где|когда|куда|почему|зачем|как\s+назвать|what|which|when|where|how\s+many)/i.test(mainSentence);
+  const isOpenEnded = /^(?:на\s+какой|какой|какая|какие|сколько|где|когда|куда|почему|зачем|как\s+назвать|кто|что\s+именно|what|which|when|where|how\s+many|who|why)/i.test(mainSentence);
   if (
     !isOpenEnded &&
-    /(?:верно ли|нужно ли|стоит ли|хотите ли|можно ли|должн\w*\s+ли|оставить|добавить|включить|подключить|подтвердить|согласн|is it|should we|do you want|would you like)/i.test(mainSentence)
+    /(?:верно\s+ли|нужно\s+ли|стоит\s+ли|хотите\s+ли|хочешь|можно\s+ли|должн\w*\s+ли|делаем|сделаем|делать|переделать|переделаем|приступаем|приступать|начинаем|начинать|продолжаем|продолжить|запускаем|запустить|применить|применяем|обновить|обновляем|исправить|поправить|оставить|добавить|включить|подключить|подтвердить|согласн|убрать|удалить|внедрить|перезапустить|задеплоить|сохранить|проверить|подходит|готов[аы]?|погнали|is\s+it|should\s+we|shall\s+we|do\s+you\s+want|would\s+you\s+like|go\s+ahead|proceed)/i.test(mainSentence)
   ) {
     return {
       options: [parseOptionItem('Да'), parseOptionItem('Нет')],
@@ -622,4 +645,77 @@ export function extractInteractiveQuestions(
   }
 
   return [];
+}
+
+export interface StructuredAnswerItem {
+  number: number;
+  question: string;
+  answer: string;
+}
+
+export interface ParsedStructuredAnswers {
+  items: StructuredAnswerItem[];
+  extraComment: string | null;
+}
+
+/**
+ * Formats wizard / quick-tab answers into a clean, agent-readable Q&A payload
+ * that MessageCard renders as a structured "Question -> Bold Answer" card.
+ */
+export function formatStructuredAnswers(
+  items: StructuredAnswerItem[],
+  extraComment?: string
+): string {
+  const blocks = items
+    .filter((item) => item.answer.trim().length > 0)
+    .map((item) => {
+      const qClean = item.question.replace(/\s+/g, ' ').trim();
+      const aClean = item.answer.trim();
+      return `${item.number}. ${qClean}\nОтвет: ${aClean}`;
+    });
+
+  const comment = (extraComment || '').trim();
+  if (comment) {
+    blocks.push(`Дополнительно: ${comment}`);
+  }
+
+  return blocks.join('\n\n').trim();
+}
+
+/**
+ * Parses a structured Q&A user message produced by formatStructuredAnswers.
+ * Returns null for ordinary free-form user prompts.
+ */
+export function parseStructuredAnswers(content: string): ParsedStructuredAnswers | null {
+  if (!content || typeof content !== 'string') return null;
+  const trimmed = content.trim();
+  if (!trimmed.includes('\nОтвет:')) return null;
+
+  const blocks = trimmed.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+  if (blocks.length === 0) return null;
+
+  const items: StructuredAnswerItem[] = [];
+  let extraComment: string | null = null;
+
+  for (const block of blocks) {
+    const extraMatch = block.match(/^Дополнительно:\s*([\s\S]+)$/);
+    if (extraMatch && items.length > 0) {
+      extraComment = extraMatch[1].trim();
+      continue;
+    }
+
+    const qaMatch = block.match(/^(\d+)\.\s+([^\n]+)\nОтвет:\s*([\s\S]+)$/);
+    if (!qaMatch) {
+      return null;
+    }
+
+    items.push({
+      number: Number(qaMatch[1]),
+      question: qaMatch[2].trim(),
+      answer: qaMatch[3].trim()
+    });
+  }
+
+  if (items.length === 0) return null;
+  return { items, extraComment };
 }

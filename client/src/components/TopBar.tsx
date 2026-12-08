@@ -13,11 +13,15 @@ import {
   ArrowUpCircle,
   Shield,
   User as UserIcon,
-  MessageSquarePlus
+  MessageSquarePlus,
+  Loader2,
+  WifiOff
 } from 'lucide-react';
 import { AppMode, AuthUser, SystemMetrics, UsageData, UserUsageCounts, VersionInfo } from '../types.ts';
 import { Theme } from '../services/theme.ts';
 import { fetchSystemMetrics, fetchUsage } from '../services/api.ts';
+import { useNetworkActivity } from '../services/networkActivity.ts';
+import { formatQuotaReset } from '../services/usageFormat.ts';
 import { ServerMetricsModal } from './ServerMetricsModal.tsx';
 
 interface TopBarProps {
@@ -71,6 +75,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [isUsageLoading, setIsUsageLoading] = useState(false);
   const [showUsagePopover, setShowUsagePopover] = useState(false);
   const usageRef = useRef<HTMLDivElement>(null);
+  const netActivity = useNetworkActivity();
 
   const loadServerMetrics = useCallback(async (force = false) => {
     setIsServerLoading(true);
@@ -266,6 +271,29 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Right: Clean essential actions on mobile; full utility strip on md+ */}
         <div data-testid="topbar-right" className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Live network / reconnection status pill (visible on slow internet or WS reconnect) */}
+          {!isConnected ? (
+            <div
+              data-testid="topbar-network-status"
+              role="status"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-500/15 border border-amber-200/90 dark:border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-medium shrink-0 animate-in fade-in duration-150"
+              title="Нет связи с сервером — переподключение..."
+            >
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Переподключение...</span>
+            </div>
+          ) : netActivity.isSlow ? (
+            <div
+              data-testid="topbar-network-status"
+              role="status"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/90 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 text-[11px] font-medium shrink-0 animate-in fade-in duration-150"
+              title={netActivity.label}
+            >
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span className="hidden sm:inline max-w-[145px] truncate">{netActivity.label}</span>
+            </div>
+          ) : null}
+
           {/* New Chat button directly in TopBar when in Chat mode */}
           {appMode === 'chat' && onNewChat && (
             <button
@@ -369,34 +397,66 @@ export const TopBar: React.FC<TopBarProps> = ({
                     {usage.groups.map((g) => (
                       <div key={g.name} className="space-y-1.5">
                         <div className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300">{g.name}</div>
-                        {g.fiveHour && (
-                          <div className="space-y-0.5">
-                            <div className="flex items-center justify-between text-[10.5px] font-mono text-zinc-500 dark:text-zinc-400">
-                              <span>5ч окно</span>
-                              <span>{Math.round(g.fiveHour.percent)}%</span>
+                        {g.fiveHour && (() => {
+                          const resetInfo = formatQuotaReset(g.fiveHour.resetTime);
+                          return (
+                            <div className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-zinc-500 dark:text-zinc-400">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span>5ч окно</span>
+                                  {resetInfo && (
+                                    <span
+                                      data-testid="usage-reset-5h"
+                                      title={resetInfo.exactTitle}
+                                      className="text-[10px] text-zinc-400 dark:text-zinc-500 truncate"
+                                    >
+                                      · {resetInfo.countdown}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="shrink-0 font-semibold text-zinc-700 dark:text-zinc-200">
+                                  {Math.round(g.fiveHour.percent)}%
+                                </span>
+                              </div>
+                              <div className="w-full h-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-indigo-500"
+                                  style={{ width: `${Math.min(100, Math.max(0, Math.round(g.fiveHour.percent)))}%` }}
+                                />
+                              </div>
                             </div>
-                            <div className="w-full h-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
-                              <div
-                                className="h-full rounded-full bg-indigo-500"
-                                style={{ width: `${Math.min(100, Math.max(0, Math.round(g.fiveHour.percent)))}%` }}
-                              />
+                          );
+                        })()}
+                        {g.weekly && (() => {
+                          const resetInfo = formatQuotaReset(g.weekly.resetTime);
+                          return (
+                            <div className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-zinc-500 dark:text-zinc-400">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span>Неделя</span>
+                                  {resetInfo && (
+                                    <span
+                                      data-testid="usage-reset-weekly"
+                                      title={resetInfo.exactTitle}
+                                      className="text-[10px] text-zinc-400 dark:text-zinc-500 truncate"
+                                    >
+                                      · {resetInfo.countdown}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="shrink-0 font-semibold text-zinc-700 dark:text-zinc-200">
+                                  {Math.round(g.weekly.percent)}%
+                                </span>
+                              </div>
+                              <div className="w-full h-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-emerald-500"
+                                  style={{ width: `${Math.min(100, Math.max(0, Math.round(g.weekly.percent)))}%` }}
+                                />
+                              </div>
                             </div>
-                          </div>
-                        )}
-                        {g.weekly && (
-                          <div className="space-y-0.5">
-                            <div className="flex items-center justify-between text-[10.5px] font-mono text-zinc-500 dark:text-zinc-400">
-                              <span>Неделя</span>
-                              <span>{Math.round(g.weekly.percent)}%</span>
-                            </div>
-                            <div className="w-full h-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
-                              <div
-                                className="h-full rounded-full bg-emerald-500"
-                                style={{ width: `${Math.min(100, Math.max(0, Math.round(g.weekly.percent)))}%` }}
-                              />
-                            </div>
-                          </div>
-                        )}
+                          );
+                        })()}
                       </div>
                     ))}
                   </div>

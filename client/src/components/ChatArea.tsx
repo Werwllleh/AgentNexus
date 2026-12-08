@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'react';
 import {
   FolderGit2,
   GitBranch,
@@ -24,12 +24,15 @@ import {
 import { Project, ConversationDetail, AIEngine, SecretPayload, QueuedTurn } from '../types.ts';
 import { MessageCard } from './MessageCard.tsx';
 import { PromptInput, RunningStatusInfo } from './PromptInput.tsx';
+import { extractAgentPlan } from '../services/agentPlan.ts';
+import { computeSessionContext } from '../services/sessionContext.ts';
 
 interface ChatAreaProps {
   project: Project | null;
   projects?: Project[];
   onSelectProject?: (id: string) => void;
   conversation: ConversationDetail | null;
+  isLoadingConversation?: boolean;
   isRunning: boolean;
   onSendPrompt: (
     prompt: string,
@@ -88,6 +91,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   projects,
   onSelectProject,
   conversation,
+  isLoadingConversation = false,
   isRunning,
   onSendPrompt,
   onStop,
@@ -230,6 +234,30 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     activeEngineObj?.models[0];
   const activeModelDisplayName = activeModelObj?.name || (selectedModel === 'auto' ? 'Auto' : selectedModel);
 
+  const isChat = isChatMode || !!project?.isSystemChat;
+  const messages = conversation?.messages || [];
+
+  const activeMsg = useMemo(() => {
+    if (!isRunning) return null;
+    return (
+      (activeAssistantMessageId
+        ? messages.find((m) => m.id === activeAssistantMessageId)
+        : null) ||
+      [...messages].reverse().find((m) => m.role === 'assistant' && m.status === 'streaming') ||
+      null
+    );
+  }, [isRunning, activeAssistantMessageId, messages]);
+
+  const activePlan = useMemo(() => {
+    if (!isRunning || !activeMsg) return null;
+    return extractAgentPlan(activeMsg.steps);
+  }, [isRunning, activeMsg]);
+
+  const sessionContext = useMemo(
+    () => computeSessionContext(conversation, selectedEngine, selectedModel, isChat),
+    [conversation, selectedEngine, selectedModel, isChat]
+  );
+
   if (!project) {
     return (
       <div className="flex-1 flex flex-col h-full min-h-0 bg-zinc-50 dark:bg-zinc-950 overflow-y-auto">
@@ -314,18 +342,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     );
   }
 
-  const isChat = isChatMode || !!project?.isSystemChat;
-  const messages = conversation?.messages || [];
-
   // Derive live running activity for the sticky status bar strictly above the prompt input
   const runningStatus: RunningStatusInfo | null = (() => {
     if (!isRunning) return null;
-    const activeMsg =
-      (activeAssistantMessageId
-        ? messages.find((m) => m.id === activeAssistantMessageId)
-        : null) ||
-      [...messages].reverse().find((m) => m.role === 'assistant' && m.status === 'streaming') ||
-      null;
 
     const steps = activeMsg?.steps || [];
     const activeStep = [...steps].reverse().find((s) => s.status === 'active');
@@ -339,7 +358,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     let detail: string | undefined;
 
     if (activeStep) {
-      label = `Выполняет: ${activeStep.toolName || 'действие'}`;
+      if (activeStep.toolName === 'update_steps' || activeStep.toolName === 'TodoWrite' || activeStep.toolName === 'todo_write') {
+        label = 'Обновляет план...';
+      } else {
+        label = `Выполняет: ${activeStep.toolName || 'действие'}`;
+      }
       const params = activeStep.toolParams;
       if (params && typeof params === 'object') {
         const hint =
@@ -355,10 +378,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           detail = hint.trim().slice(0, 120);
         }
       }
+      if (!detail && activePlan?.activeStep?.title) {
+        detail = activePlan.activeStep.title;
+      }
     } else if (cleanText.length > 0) {
       label = 'Генерирует ответ...';
     } else if (hasThinking) {
       label = 'Размышляет над задачей...';
+    } else if (activePlan?.activeStep?.title) {
+      detail = activePlan.activeStep.title;
     }
 
     const parsedStart =
@@ -693,7 +721,31 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </div>
         )}
 
-        {messages.length === 0 ? (
+        {isLoadingConversation && messages.length === 0 ? (
+          <div
+            data-testid="chat-messages-skeleton"
+            className="max-w-3xl mx-auto w-full space-y-5 py-6 px-2 animate-in fade-in duration-150"
+          >
+            <div className="flex justify-end">
+              <div className="w-2/3 sm:w-1/2 rounded-2xl bg-indigo-50/80 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 p-4 space-y-2 animate-pulse">
+                <div className="h-3.5 rounded bg-indigo-200/70 dark:bg-indigo-400/20 w-4/5" />
+                <div className="h-3.5 rounded bg-indigo-200/50 dark:bg-indigo-400/15 w-3/5" />
+              </div>
+            </div>
+            <div className="space-y-2.5 animate-pulse">
+              <div className="h-4 rounded bg-zinc-200/90 dark:bg-zinc-800/90 w-32" />
+              <div className="h-3.5 rounded bg-zinc-200/80 dark:bg-zinc-800/80 w-full" />
+              <div className="h-3.5 rounded bg-zinc-200/70 dark:bg-zinc-800/70 w-11/12" />
+              <div className="h-3.5 rounded bg-zinc-200/60 dark:bg-zinc-800/60 w-3/4" />
+            </div>
+            <div className="flex justify-center pt-2">
+              <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800/80 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />
+                <span>Загрузка диалога...</span>
+              </span>
+            </div>
+          </div>
+        ) : messages.length === 0 ? (
           <div className="max-w-2xl mx-auto my-10 sm:my-14 text-center space-y-4 px-2">
             <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-600/15 border border-indigo-200 dark:border-indigo-500/25 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto shadow-xs">
               <Sparkles className="w-7 h-7" />
@@ -748,7 +800,24 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             )}
           </div>
         ) : (
-          <div ref={messagesContentRef} className="max-w-3xl mx-auto w-full space-y-2 min-w-0" data-testid="messages-column">
+          <div
+            ref={messagesContentRef}
+            className={`max-w-3xl mx-auto w-full space-y-2 min-w-0 relative transition-opacity duration-150 ${
+              isLoadingConversation ? 'opacity-60' : 'opacity-100'
+            }`}
+            data-testid="messages-column"
+          >
+            {isLoadingConversation && (
+              <div
+                data-testid="chat-switching-loader"
+                className="sticky top-2 z-20 flex justify-center pointer-events-none"
+              >
+                <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/95 dark:bg-zinc-900/95 border border-indigo-200/80 dark:border-indigo-500/30 shadow-md text-xs font-medium text-indigo-700 dark:text-indigo-300 backdrop-blur-xs">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>Загрузка диалога...</span>
+                </span>
+              </div>
+            )}
             {messages.map((msg, index) => {
               const subsequentMessages = messages.slice(index + 1);
               const isHistoric = subsequentMessages.length > 0;
@@ -798,8 +867,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         <PromptInput
           onSend={onSendPrompt}
           onStop={onStop}
+          onNewConversation={onNewConversation}
+          sessionContext={sessionContext}
           isRunning={isRunning}
           runningStatus={runningStatus}
+          activePlan={activePlan}
           isChatMode={isChat}
           isReadOnlyMode={isReadOnlyMode}
           projectName={!isChat ? project?.name : undefined}

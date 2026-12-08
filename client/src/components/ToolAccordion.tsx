@@ -11,7 +11,8 @@ import {
   CheckCircle2,
   Loader2,
   Copy,
-  Check
+  Check,
+  ListChecks
 } from 'lucide-react';
 import { Step } from '../types.ts';
 
@@ -46,6 +47,10 @@ export const ToolAccordion: React.FC<ToolAccordionProps> = ({ step }) => {
         return <Globe className="w-4 h-4 text-purple-600 dark:text-purple-400" />;
       case 'ask_question':
         return <HelpCircle className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />;
+      case 'update_steps':
+      case 'TodoWrite':
+      case 'todo_write':
+        return <ListChecks className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />;
       default:
         return <Wrench className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />;
     }
@@ -65,6 +70,11 @@ export const ToolAccordion: React.FC<ToolAccordionProps> = ({ step }) => {
     if (step.toolName === 'ask_question') {
       const q = params.questions?.[0]?.question || params.question || 'Вопрос с выбором вариантов';
       return `Вопрос: "${q}"`;
+    }
+    if (step.toolName === 'update_steps' || step.toolName === 'TodoWrite' || step.toolName === 'todo_write') {
+      const list = Array.isArray(params.steps) ? params.steps : Array.isArray(params.todos) ? params.todos : [];
+      const done = list.filter((s: any) => s?.status === 'done' || s?.status === 'completed').length;
+      return list.length > 0 ? `План: ${done}/${list.length} выполнено` : 'Обновление плана';
     }
     return step.toolName || 'Вызов инструмента';
   };

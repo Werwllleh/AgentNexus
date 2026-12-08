@@ -28,6 +28,7 @@ import { Theme, getInitialTheme, applyTheme } from './services/theme.ts';
 import { Sidebar } from './components/Sidebar.tsx';
 import { SessionsInbox } from './components/SessionsInbox.tsx';
 import { TopBar } from './components/TopBar.tsx';
+import { GlobalLoadingBar } from './components/GlobalLoadingBar.tsx';
 import { ChatArea } from './components/ChatArea.tsx';
 import { LoginView } from './components/LoginView.tsx';
 import { DirectoryPickerModal } from './components/DirectoryPickerModal.tsx';
@@ -73,6 +74,9 @@ export const App: React.FC = () => {
   const sendingConvIdRef = useRef<string | null>(null);
   const lastPromptSentRef = useRef<{ convId: string; ts: number } | null>(null);
   const detailFetchSeqRef = useRef<number>(0);
+  const [isLoadingProjects, setIsLoadingProjects] = useState(true);
+  const [isLoadingConversations, setIsLoadingConversations] = useState(false);
+  const [isLoadingConversationDetail, setIsLoadingConversationDetail] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const isRunningRef = useRef(false);
   isRunningRef.current = isRunning;
@@ -395,6 +399,7 @@ export const App: React.FC = () => {
 
   // Load projects
   const loadProjects = useCallback(async () => {
+    setIsLoadingProjects(true);
     try {
       const data = await fetchProjects();
       setProjects(data);
@@ -417,6 +422,8 @@ export const App: React.FC = () => {
     } catch (err) {
       console.error('Error loading projects:', err);
       setIsProjectsLoaded(true);
+    } finally {
+      setIsLoadingProjects(false);
     }
   }, []);
 
@@ -434,6 +441,7 @@ export const App: React.FC = () => {
 
   // Load conversations for project
   const loadConversations = useCallback(async (projId: string) => {
+    setIsLoadingConversations(true);
     try {
       const list = await fetchConversations(projId);
       setConversations(list);
@@ -441,6 +449,8 @@ export const App: React.FC = () => {
     } catch (err) {
       console.error('Error loading conversations:', err);
       return [];
+    } finally {
+      setIsLoadingConversations(false);
     }
   }, []);
 
@@ -451,6 +461,7 @@ export const App: React.FC = () => {
         return;
       }
       const seq = ++detailFetchSeqRef.current;
+      setIsLoadingConversationDetail(true);
       try {
         const detail = await fetchConversation(convId);
         // Discard stale response if a newer fetch or prompt send happened while this GET was in flight
@@ -485,6 +496,10 @@ export const App: React.FC = () => {
         if (detail.effort) setSelectedEffort(detail.effort);
       } catch (err) {
         console.error('Error loading conversation detail:', err);
+      } finally {
+        if (seq === detailFetchSeqRef.current) {
+          setIsLoadingConversationDetail(false);
+        }
       }
     },
     [availableEngines]
@@ -978,6 +993,17 @@ export const App: React.FC = () => {
       showComposerNotice('error', data.error || 'Не удалось запустить задание из очереди', 6000);
     });
 
+    // 12. Real-time session context token usage update
+    const unsubContextUpdate = wsClient.on('context_update', (data) => {
+      if (!data.conversationId || typeof data.contextTokens !== 'number') return;
+      if (data.conversationId !== selectedConversationId) return;
+      setConversationDetail((prev) =>
+        prev && prev.id === data.conversationId
+          ? { ...prev, context_tokens: data.contextTokens }
+          : prev
+      );
+    });
+
     return () => {
       unsubSync();
       unsubDelta();
@@ -991,6 +1017,7 @@ export const App: React.FC = () => {
       unsubQueueUpdated();
       unsubQueuedTurnStarted();
       unsubQueueError();
+      unsubContextUpdate();
     };
   }, [selectedConversationId, selectedProjectId, isAuthenticated, loadConversations, loadConversationDetail, loadAllSessions]);
 
@@ -1991,6 +2018,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex flex-col fixed inset-0 bg-white dark:bg-[#090a10] overflow-hidden font-sans transition-colors duration-200">
+      <GlobalLoadingBar />
       <TopBar
         appMode={appMode}
         onToggleAppMode={handleToggleAppMode}
@@ -2038,6 +2066,8 @@ export const App: React.FC = () => {
         onOpenImportSession={canImportCli ? () => setIsImportSessionOpen(true) : undefined}
         onOpenCreateWorktree={canUseGitWrite ? () => setIsCreateWorktreeOpen(true) : undefined}
         appMode={appMode === 'chat' ? 'chat' : 'projects'}
+        isLoadingProjects={isLoadingProjects}
+        isLoadingConversations={isLoadingConversations}
       />
 
       {/* Mobile full-screen Project-Scoped Sessions Inbox (hidden on md+ where Sidebar handles it) */}
@@ -2057,6 +2087,7 @@ export const App: React.FC = () => {
             onNewSession={handleNewConversation}
             onOpenImportSession={canImportCli ? () => setIsImportSessionOpen(true) : undefined}
             onOpenDirectoryPicker={canManageProjects ? () => setIsDirectoryPickerOpen(true) : undefined}
+            isLoading={isLoadingConversations || isLoadingProjects}
           />
         </div>
       )}
@@ -2071,6 +2102,7 @@ export const App: React.FC = () => {
           setMobileView('chat');
         }}
         conversation={conversationDetail}
+        isLoadingConversation={isLoadingConversationDetail}
         isRunning={isRunning}
         onSendPrompt={handleSendPrompt}
         onStop={handleStop}

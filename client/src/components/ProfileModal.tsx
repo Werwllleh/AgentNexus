@@ -28,6 +28,7 @@ import {
 } from '../services/api.ts';
 import { UsageData, UserProfileData } from '../types.ts';
 import { Theme } from '../services/theme.ts';
+import { formatQuotaReset } from '../services/usageFormat.ts';
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -241,50 +242,72 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         <div key={g.name} className="space-y-1.5">
                           <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">{g.name}</div>
                           <div className="grid grid-cols-2 gap-3">
-                            {g.fiveHour && (
-                              <div className="space-y-1">
-                                <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
-                                  <span>5ч окно</span>
-                                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
-                                    {Math.round(g.fiveHour.percent)}%
-                                  </span>
+                            {g.fiveHour && (() => {
+                              const resetInfo = formatQuotaReset(g.fiveHour.resetTime);
+                              return (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                                    <span>5ч окно</span>
+                                    <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                                      {Math.round(g.fiveHour.percent)}%
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full ${
+                                        g.fiveHour.percent >= 85
+                                          ? 'bg-rose-500'
+                                          : g.fiveHour.percent >= 65
+                                          ? 'bg-amber-500'
+                                          : 'bg-indigo-500'
+                                      }`}
+                                      style={{ width: `${Math.min(100, Math.max(0, Math.round(g.fiveHour.percent)))}%` }}
+                                    />
+                                  </div>
+                                  {resetInfo && (
+                                    <div
+                                      title={resetInfo.exactTitle}
+                                      className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500"
+                                    >
+                                      Сброс {resetInfo.countdown}
+                                    </div>
+                                  )}
                                 </div>
-                                <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                                  <div
-                                    className={`h-full rounded-full ${
-                                      g.fiveHour.percent >= 85
-                                        ? 'bg-rose-500'
-                                        : g.fiveHour.percent >= 65
-                                        ? 'bg-amber-500'
-                                        : 'bg-indigo-500'
-                                    }`}
-                                    style={{ width: `${Math.min(100, Math.max(0, Math.round(g.fiveHour.percent)))}%` }}
-                                  />
+                              );
+                            })()}
+                            {g.weekly && (() => {
+                              const resetInfo = formatQuotaReset(g.weekly.resetTime);
+                              return (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                                    <span>Неделя</span>
+                                    <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                                      {Math.round(g.weekly.percent)}%
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full ${
+                                        g.weekly.percent >= 85
+                                          ? 'bg-rose-500'
+                                          : g.weekly.percent >= 65
+                                          ? 'bg-amber-500'
+                                          : 'bg-emerald-500'
+                                      }`}
+                                      style={{ width: `${Math.min(100, Math.max(0, Math.round(g.weekly.percent)))}%` }}
+                                    />
+                                  </div>
+                                  {resetInfo && (
+                                    <div
+                                      title={resetInfo.exactTitle}
+                                      className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500"
+                                    >
+                                      Сброс {resetInfo.countdown}
+                                    </div>
+                                  )}
                                 </div>
-                              </div>
-                            )}
-                            {g.weekly && (
-                              <div className="space-y-1">
-                                <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
-                                  <span>Неделя</span>
-                                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
-                                    {Math.round(g.weekly.percent)}%
-                                  </span>
-                                </div>
-                                <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                                  <div
-                                    className={`h-full rounded-full ${
-                                      g.weekly.percent >= 85
-                                        ? 'bg-rose-500'
-                                        : g.weekly.percent >= 65
-                                        ? 'bg-amber-500'
-                                        : 'bg-emerald-500'
-                                    }`}
-                                    style={{ width: `${Math.min(100, Math.max(0, Math.round(g.weekly.percent)))}%` }}
-                                  />
-                                </div>
-                              </div>
-                            )}
+                              );
+                            })()}
                           </div>
                         </div>
                       ))}

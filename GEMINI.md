@@ -14,9 +14,9 @@
 - `server/src/auth.js`, `rbac.js`, `adminRoutes.js` — авторизация, роли и администрирование
 - `server/src/guardrails.js`, `projectScopeGuard.js` — защита границ проектов и безопасности
 - `server/src/projectManager.js`, `fileExplorer.js`, `terminalManager.js`, `pty_bridge.py`, `worktreeManager.js`, `versionManager.js`, `devPreview.js` — работа с проектами, файлами, PTY-терминалом и git worktree
-- `server/src/db.js`, `systemMetrics.js`, `telegramBot.js`, `envLoader.js` — БД, метрики сервера и Telegram-бот
+- `server/src/db.js`, `systemMetrics.js`, `telegramBot.js`, `jokesManager.js`, `envLoader.js` — БД, метрики сервера, Telegram-бот и автопополняемая коллекция статусов (`/api/jokes`)
 - `client/src/` — React UI (`App.tsx`, `components/`, `services/`, `types.ts`, `index.css`)
-- `tests/` — автотесты (включая `test_server_metrics_e2e.py`)
+- `tests/` — автотесты и общий серверный хелпер `playwrightHelper.mjs` (глобальный Playwright + `~/.playwright-browsers`)
 
 ## Основные команды
 ```bash

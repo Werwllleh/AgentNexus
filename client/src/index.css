@@ -296,6 +296,111 @@ body,
   animation: agentStatusSlide 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+/* Living AI Sparkle Orb animations (agent running status) */
+@keyframes agentOrbAuraSpin {
+  0% {
+    transform: rotate(0deg) scale(0.9);
+    opacity: 0.55;
+  }
+  50% {
+    transform: rotate(180deg) scale(1.16);
+    opacity: 0.9;
+  }
+  100% {
+    transform: rotate(360deg) scale(0.9);
+    opacity: 0.55;
+  }
+}
+
+@keyframes agentStarBreathe {
+  0% {
+    transform: scale(0.9) rotate(0deg);
+  }
+  35% {
+    transform: scale(1.08) rotate(22deg);
+  }
+  65% {
+    transform: scale(0.96) rotate(72deg);
+  }
+  100% {
+    transform: scale(0.9) rotate(90deg);
+  }
+}
+
+@keyframes agentTwinkleA {
+  0%, 100% {
+    transform: scale(0.35) rotate(0deg);
+    opacity: 0.2;
+  }
+  45% {
+    transform: scale(1.15) rotate(45deg);
+    opacity: 1;
+  }
+  75% {
+    transform: scale(0.6) rotate(90deg);
+    opacity: 0.45;
+  }
+}
+
+@keyframes agentTwinkleB {
+  0%, 100% {
+    transform: scale(0.25) rotate(0deg);
+    opacity: 0.15;
+  }
+  50% {
+    transform: scale(1.1) rotate(-45deg);
+    opacity: 0.95;
+  }
+  80% {
+    transform: scale(0.5) rotate(-90deg);
+    opacity: 0.35;
+  }
+}
+
+.agent-orb-aura {
+  background: conic-gradient(
+    from 0deg,
+    rgba(236, 72, 153, 0.65),
+    rgba(168, 85, 247, 0.65),
+    rgba(99, 102, 241, 0.65),
+    rgba(56, 189, 248, 0.55),
+    rgba(236, 72, 153, 0.65)
+  );
+  filter: blur(5px);
+  animation: agentOrbAuraSpin 4.8s linear infinite;
+  will-change: transform, opacity;
+}
+
+.agent-star-main {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: agentStarBreathe 3.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  will-change: transform;
+}
+
+.agent-star-twinkle-a {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: agentTwinkleA 2.1s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.agent-star-twinkle-b {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: agentTwinkleB 2.7s ease-in-out 0.6s infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-orb-aura,
+  .agent-star-main,
+  .agent-star-twinkle-a,
+  .agent-star-twinkle-b {
+    animation: none;
+  }
+}
+
 /* Smooth entrance for newly queued prompt items */
 @keyframes queueItemEnter {
   0% {
@@ -388,6 +493,132 @@ body,
 }
 .strata-pulse-dot {
   animation: strata-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* Rich inline prompt editor (contentEditable with inline attachment chips) */
+.rich-prompt-editor {
+  position: relative;
+  white-space: pre-wrap;
+  word-break: break-word;
+  outline: none;
+}
+
+.rich-prompt-editor[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  color: rgb(161 161 170);
+  pointer-events: none;
+  position: absolute;
+  left: 1rem;
+  right: 2.75rem;
+  top: 0.875rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dark .rich-prompt-editor[data-empty="true"]::before {
+  color: rgb(113 113 122);
+}
+
+.inline-attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.5rem 0.25rem 0.3rem;
+  margin: 0.125rem 0.25rem;
+  border-radius: 0.75rem;
+  border: 1px solid rgba(228, 228, 231, 0.95);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  vertical-align: middle;
+  user-select: none;
+  max-width: 240px;
+  line-height: 1.2;
+}
+
+.dark .inline-attach-chip {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: #1c2030;
+}
+
+.inline-attach-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 0.5rem;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.inline-attach-file-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(99, 102, 241, 0.1);
+  color: rgb(79 70 229);
+  font-size: 11px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+.dark .inline-attach-file-badge {
+  background: rgba(129, 140, 248, 0.16);
+  color: rgb(165 180 252);
+}
+
+.inline-attach-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.inline-attach-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgb(24 24 27);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 135px;
+}
+
+.dark .inline-attach-name {
+  color: rgb(244 244 245);
+}
+
+.inline-attach-size {
+  font-size: 10.5px;
+  color: rgb(113 113 122);
+  font-variant-numeric: tabular-nums;
+}
+
+.dark .inline-attach-size {
+  color: rgb(161 161 170);
+}
+
+.inline-attach-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  color: rgb(113 113 122);
+  cursor: pointer;
+  flex-shrink: 0;
+  font-size: 15px;
+  line-height: 1;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.inline-attach-remove:hover {
+  background: rgba(244, 63, 94, 0.12);
+  color: rgb(225 29 72);
 }
 
 

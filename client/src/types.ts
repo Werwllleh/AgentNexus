@@ -218,6 +218,7 @@ export interface Conversation {
   lastMessagePreview?: string | null;
   lastMessageRole?: 'user' | 'assistant' | null;
   lastMessageStatus?: 'done' | 'streaming' | 'stopped' | 'error' | null;
+  context_tokens?: number | null;
 }
 
 export interface GitInfo {
