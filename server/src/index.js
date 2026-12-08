@@ -55,6 +55,7 @@ import {
   runNextQueuedTurn
 } from './sessionManager.js';
 import { engineRegistry } from './engines/engineRegistry.js';
+import { accountManager } from './accountManager.js';
 import {
   browseDirectory,
   readFileContent,
@@ -80,6 +81,7 @@ initAuth();
 
 // Clean up any stale active sessions on server start
 dbRepo.cleanupOrphanedSessions();
+accountManager.ensureDefaultAccounts();
 
 // Start Telegram bot (non-blocking)
 telegramBot.init().catch((err) => {
@@ -91,6 +93,61 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
 setWss(wss);
+
+const PUBLIC_DIR = path.resolve(__dirname, '../public');
+const PUBLIC_INDEX_PATH = path.join(PUBLIC_DIR, 'index.html');
+const SERVER_BOOT_ID = crypto.randomUUID().slice(0, 12);
+
+function computeClientBuildId() {
+  try {
+    if (!fs.existsSync(PUBLIC_INDEX_PATH)) return null;
+    const html = fs.readFileSync(PUBLIC_INDEX_PATH);
+    const stat = fs.statSync(PUBLIC_INDEX_PATH);
+    const hash = crypto.createHash('sha256').update(html).digest('hex').slice(0, 16);
+    return `${hash}-${Math.round(stat.mtimeMs)}`;
+  } catch {
+    return null;
+  }
+}
+
+let currentClientBuildId = computeClientBuildId() || SERVER_BOOT_ID;
+
+function broadcastClientBuildInfo(updatedAt = null) {
+  const payload = JSON.stringify({
+    type: 'client_build_info',
+    buildId: currentClientBuildId,
+    bootId: SERVER_BOOT_ID,
+    ...(updatedAt ? { updatedAt } : {})
+  });
+  for (const client of wss.clients) {
+    if (client.readyState === 1 && client.authenticated) {
+      client.send(payload);
+    }
+  }
+}
+
+if (fs.existsSync(PUBLIC_DIR)) {
+  let buildWatchTimer = null;
+  try {
+    const watcher = fs.watch(PUBLIC_DIR, (_eventType, filename) => {
+      if (filename && filename !== 'index.html') return;
+      if (buildWatchTimer) clearTimeout(buildWatchTimer);
+      buildWatchTimer = setTimeout(() => {
+        buildWatchTimer = null;
+        const nextBuildId = computeClientBuildId();
+        if (nextBuildId && nextBuildId !== currentClientBuildId) {
+          currentClientBuildId = nextBuildId;
+          console.log(`[BuildWatch] Client bundle updated (${currentClientBuildId}) — notifying connected tabs`);
+          broadcastClientBuildInfo(Date.now());
+        }
+      }, 400);
+      buildWatchTimer.unref?.();
+    });
+    watcher.unref?.();
+  } catch (err) {
+    console.warn('[BuildWatch] Failed to watch public dir:', err.message);
+  }
+}
 
 // Security Headers Middleware
 app.use((req, res, next) => {
@@ -108,10 +165,13 @@ app.use(express.json({ limit: '50mb' }));
 
 // Public Health & Auth Endpoints
 app.get('/api/health', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     status: 'ok',
     app: 'AgentNexus',
     version: versionManager.getPackageVersion(),
+    buildId: currentClientBuildId,
+    bootId: SERVER_BOOT_ID,
     uptime: Math.round(process.uptime()),
     timestamp: new Date().toISOString()
   });
@@ -1142,21 +1202,21 @@ app.post('/api/conversations/:id/stop', (req, res) => {
   }
 });
 
-// Dynamic Quotas / Usage API from agy /usage
-const execFileAsync = util.promisify(execFile);
+// Dynamic Quotas / Usage API from active Gemini account (agy)
 let usageCache = null;
 let usageCacheTime = 0;
 const USAGE_CACHE_TTL_MS = 60 * 1000; // 60s cache
 
-async function fetchUsageFromCLI() {
-  const geminiBin = engineRegistry.get('gemini')?.binPath || path.join(os.homedir(), '.local', 'bin', 'agy');
-  const { stdout } = await execFileAsync(
-    geminiBin,
-    ['-p', '/usage', '--output-format', 'json'],
-    { timeout: 15000, env: { ...process.env, TERM: 'dumb' } }
-  );
-  return stdout;
-}
+accountManager.onAccountActivated((account) => {
+  if (account?.engine === 'gemini') {
+    usageCache = null;
+    usageCacheTime = 0;
+    const gem = engineRegistry.get('gemini');
+    if (gem && typeof gem.invalidateModelsCache === 'function') {
+      gem.invalidateModelsCache();
+    }
+  }
+});
 
 async function getUsageData(force = false) {
   const now = Date.now();
@@ -1164,79 +1224,12 @@ async function getUsageData(force = false) {
     return { ...usageCache, cached: true };
   }
 
-  let stdout;
-  try {
-    stdout = await fetchUsageFromCLI();
-  } catch (err) {
-    console.warn('[Usage] Attempt 1 failed:', err.message, '- retrying in 700ms...');
-    await new Promise((r) => setTimeout(r, 700));
-    stdout = await fetchUsageFromCLI();
-  }
-
-  const parsed = JSON.parse(stdout);
-  let formattedGroups = [];
-
-  if (Array.isArray(parsed.command?.data?.groups) && parsed.command.data.groups.length > 0) {
-    formattedGroups = parsed.command.data.groups.map((grp) => {
-      const buckets = grp.buckets || [];
-      const weeklyBucket = buckets.find((b) => b.window === 'weekly') || buckets.find((b) => b.id?.includes('weekly')) || buckets[0];
-      const fiveHourBucket = buckets.find((b) => b.window === '5h') || buckets.find((b) => b.id?.includes('5h')) || buckets[1];
-
-      const parseBucket = (b) => {
-        if (!b) return null;
-        let frac = typeof b.remaining_fraction === 'number' ? b.remaining_fraction : 1;
-        frac = Math.max(0, Math.min(1, frac));
-        const percent = Math.round(frac * 100);
-        return {
-          id: b.id,
-          name: b.name,
-          percent,
-          fraction: frac,
-          resetTime: b.reset_time,
-          description: b.description
-        };
-      };
-
-      return {
-        name: grp.name,
-        description: grp.description,
-        weekly: parseBucket(weeklyBucket),
-        fiveHour: parseBucket(fiveHourBucket)
-      };
-    });
-  } else if (typeof parsed.response === 'string' && parsed.response.trim()) {
-    // Parse TSV fallback
-    const lines = parsed.response.split('\n');
-    const groupMap = new Map();
-    for (const line of lines) {
-      const parts = line.split('\t').map((s) => s.trim());
-      if (parts.length < 3) continue;
-      const [groupName, bucketName, percentStr, resetTime] = parts;
-      const num = parseInt(percentStr.replace('%', ''), 10);
-      const percent = isNaN(num) ? 100 : Math.max(0, Math.min(100, num));
-      if (!groupMap.has(groupName)) {
-        groupMap.set(groupName, { name: groupName, weekly: null, fiveHour: null });
-      }
-      const g = groupMap.get(groupName);
-      const isWeekly = bucketName.toLowerCase().includes('weekly') || bucketName.toLowerCase().includes('недел');
-      const bObj = {
-        name: bucketName,
-        percent,
-        fraction: percent / 100,
-        resetTime: resetTime || null
-      };
-      if (isWeekly) {
-        g.weekly = bObj;
-      } else {
-        g.fiveHour = bObj;
-      }
-    }
-    formattedGroups = Array.from(groupMap.values());
-  }
-
+  const data = await accountManager.getActiveGeminiUsage(force);
   usageCache = {
-    groups: formattedGroups,
-    updatedAt: now
+    groups: data.groups || [],
+    updatedAt: data.updatedAt || now,
+    activeAccount: data.activeAccount || null,
+    geminiAccounts: data.geminiAccounts || []
   };
   usageCacheTime = now;
 
@@ -1358,6 +1351,14 @@ wss.on('connection', (ws, req) => {
   ws.user = session;
   ws.subscribedConversationId = null;
 
+  ws.send(
+    JSON.stringify({
+      type: 'client_build_info',
+      buildId: currentClientBuildId,
+      bootId: SERVER_BOOT_ID
+    })
+  );
+
   ws.on('message', (data) => {
     try {
       const msg = JSON.parse(data.toString());
@@ -1475,11 +1476,19 @@ wss.on('connection', (ws, req) => {
 });
 
 // Serve frontend build if exists
-const publicDir = path.resolve(__dirname, '../public');
-if (fs.existsSync(publicDir)) {
-  app.use(express.static(publicDir));
+if (fs.existsSync(PUBLIC_DIR)) {
+  app.use(
+    express.static(PUBLIC_DIR, {
+      setHeaders(res, filePath) {
+        if (filePath.endsWith('index.html')) {
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        }
+      }
+    })
+  );
   app.use((req, res) => {
-    res.sendFile(path.join(publicDir, 'index.html'));
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(PUBLIC_INDEX_PATH);
   });
 }
 

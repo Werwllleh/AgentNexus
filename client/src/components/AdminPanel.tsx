@@ -27,8 +27,10 @@ import {
   Sparkles,
   Link2,
   Settings2,
-  AlertTriangle
+  AlertTriangle,
+  KeyRound
 } from 'lucide-react';
+import { AccountsManager } from './AccountsManager.tsx';
 import {
   AdminOverview,
   AdminCatalog,
@@ -60,7 +62,12 @@ import {
   createSuperAdminTelegramBindLink
 } from '../services/api.ts';
 
-type AdminTab = 'users' | 'sessions' | 'stats' | 'audit';
+type AdminTab = 'users' | 'accounts' | 'sessions' | 'stats' | 'audit';
+
+interface AdminPanelProps {
+  initialTab?: AdminTab;
+  onAccountActivated?: () => void;
+}
 
 interface UserFormState {
   id: string | null; // null = invite mode
@@ -164,8 +171,12 @@ function createInitialForm(preset?: RolePreset): UserFormState {
   };
 }
 
-export const AdminPanel: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<AdminTab>('users');
+export const AdminPanel: React.FC<AdminPanelProps> = ({ initialTab = 'users', onAccountActivated }) => {
+  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [catalog, setCatalog] = useState<AdminCatalog | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -628,6 +639,7 @@ export const AdminPanel: React.FC = () => {
           <div className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-zinc-200 dark:border-white/10">
             {[
               { id: 'users' as AdminTab, label: 'Пользователи', icon: Users, badge: users.length },
+              { id: 'accounts' as AdminTab, label: 'Аккаунты', icon: KeyRound },
               { id: 'sessions' as AdminTab, label: 'Сессии', icon: Activity, badge: webSessions.length + runningAgents.length },
               { id: 'stats' as AdminTab, label: 'Статистика', icon: BarChart3 },
               { id: 'audit' as AdminTab, label: 'Аудит и настройки', icon: Settings2, badge: overview?.incidents24h || undefined }
@@ -840,6 +852,11 @@ export const AdminPanel: React.FC = () => {
                 })}
               </div>
             </div>
+          )}
+
+          {/* ==================== TAB 1b: ACCOUNTS ==================== */}
+          {activeTab === 'accounts' && (
+            <AccountsManager onAccountActivated={() => onAccountActivated?.()} />
           )}
 
           {/* ==================== TAB 2: SESSIONS ==================== */}

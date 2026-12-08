@@ -11,7 +11,7 @@
 ## Карта ключевых модулей
 - `server/src/index.js` — HTTP/WebSocket сервер и API-роуты
 - `server/src/sessionManager.js`, `engines/`, `cliSessionImporter.js` — управление AI-сессиями и адаптеры CLI-движков
-- `server/src/auth.js`, `rbac.js`, `adminRoutes.js` — авторизация, роли и администрирование
+- `server/src/auth.js`, `rbac.js`, `adminRoutes.js`, `accountManager.js` — авторизация, роли, администрирование и мультиаккаунты подписок (`agy`, `claude`, `openai`)
 - `server/src/guardrails.js`, `projectScopeGuard.js` — защита границ проектов и безопасности
 - `server/src/projectManager.js`, `fileExplorer.js`, `terminalManager.js`, `pty_bridge.py`, `worktreeManager.js`, `versionManager.js`, `devPreview.js` — работа с проектами, файлами, PTY-терминалом и git worktree
 - `server/src/db.js`, `systemMetrics.js`, `telegramBot.js`, `jokesManager.js`, `envLoader.js` — БД, метрики сервера, Telegram-бот и автопополняемая коллекция статусов (`/api/jokes`)

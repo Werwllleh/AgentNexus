@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { BaseEngine } from './baseEngine.js';
+import { accountManager } from '../accountManager.js';
 
 function resolveBinary(envVar, binaryName) {
   if (envVar && fs.existsSync(envVar)) return envVar;
@@ -203,6 +204,12 @@ export class GeminiEngine extends BaseEngine {
     return list;
   }
 
+  invalidateModelsCache() {
+    this.lastFetchTime = 0;
+    this.cachedModels = null;
+    this.hasLiveModels = false;
+  }
+
   async refreshModels(force = false) {
     if (!this.isAvailable()) {
       this.cachedModels = this.getFallbackModels();
@@ -225,7 +232,7 @@ export class GeminiEngine extends BaseEngine {
       execFile(
         this.binPath,
         ['models'],
-        { timeout: 10000, maxBuffer: 1024 * 1024, env: { ...process.env, TERM: 'dumb' } },
+        { timeout: 10000, maxBuffer: 1024 * 1024, env: { ...accountManager.getActiveAccountEnv('gemini'), TERM: 'dumb' } },
         (err, stdout) => {
           this.fetchPromise = null;
           if (err) {
@@ -397,7 +404,8 @@ export class GeminiEngine extends BaseEngine {
     executorModel = null,
     redactLogs = false,
     chatSandboxed = false,
-    readOnlyMode = false
+    readOnlyMode = false,
+    envOverrides = null
   }) {
     const { args } = this.buildSpawnArgs({
       prompt,
@@ -418,7 +426,7 @@ export class GeminiEngine extends BaseEngine {
 
     return spawn(this.binPath, args, {
       cwd: projectPath,
-      env: { ...process.env, TERM: 'xterm-256color' },
+      env: { ...(envOverrides || accountManager.getActiveAccountEnv('gemini')), TERM: 'xterm-256color' },
       detached: true
     });
   }

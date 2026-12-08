@@ -84,6 +84,7 @@ interface ChatAreaProps {
   onRunNextQueuedTurn?: () => void;
   composerNotice?: { id: number; type: 'info' | 'success' | 'error'; text: string } | null;
   onDismissComposerNotice?: () => void;
+  onOpenAdminAccounts?: () => void;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
@@ -135,7 +136,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onClearQueue,
   onRunNextQueuedTurn,
   composerNotice = null,
-  onDismissComposerNotice
+  onDismissComposerNotice,
+  onOpenAdminAccounts
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const messagesContentRef = useRef<HTMLDivElement>(null);
@@ -821,6 +823,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             {messages.map((msg, index) => {
               const subsequentMessages = messages.slice(index + 1);
               const isHistoric = subsequentMessages.length > 0;
+              let prevUserPrompt = '';
+              if (msg.role === 'assistant') {
+                for (let j = index - 1; j >= 0; j -= 1) {
+                  if (messages[j].role === 'user' && messages[j].content) {
+                    prevUserPrompt = messages[j].content;
+                    break;
+                  }
+                }
+              }
               return (
                 <MessageCard
                   key={msg.id}
@@ -831,6 +842,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   projects={projects}
                   currentProjectId={project?.id || null}
                   onSwitchProject={onSelectProject}
+                  onOpenAccounts={onOpenAdminAccounts}
+                  onRetry={
+                    prevUserPrompt && !isRunning && !isReadOnlyMode
+                      ? () => onSendPrompt(prevUserPrompt)
+                      : undefined
+                  }
                   onSelectOption={(optionText) => {
                     if (!isRunning) {
                       onSendPrompt(optionText);

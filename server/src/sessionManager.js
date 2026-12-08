@@ -7,6 +7,7 @@ import { dbRepo } from './db.js';
 import { validatePrompt, validateToolCommand, logSecurityIncident } from './guardrails.js';
 import { inspectCrossProjectBoundary, buildProjectScopeDirective } from './projectScopeGuard.js';
 import { engineRegistry } from './engines/engineRegistry.js';
+import { accountManager } from './accountManager.js';
 import {
   canAccessProject,
   canAccessConversation,
@@ -241,7 +242,7 @@ function inspectToolCallSecurity(session, toolName, toolParams) {
   // 5. Non-superadmin shell command sensitive/escape inspection
   if ((toolName === 'run_command' || toolName === 'Bash') && cmd) {
     if (
-      /(\.env\b|\.secrets|auth\.json|pm\.db|agentnexus\.db|\/etc\/|\/root\/|\/home\/alex\/\.ssh|\/home\/alex\/apps\/project-management\/\.env|antigravity-oauth-token)/i.test(cmd)
+      /(\.env\b|\.secrets|auth\.json|pm\.db|agentnexus\.db|\/etc\/|\/root\/|\/home\/alex\/\.ssh|\/home\/alex\/apps\/project-management\/\.env|antigravity-oauth-token|server\/data\/accounts|\.account_key|\.credentials\.json)/i.test(cmd)
     ) {
       return {
         safe: false,
@@ -1116,6 +1117,9 @@ export async function startTurn({
     modelDisplayName = `${modelDisplayName} · ${pLabel} → ${eLabel}`;
   }
 
+  const activeAccountCtx = accountManager.getActiveAccountForExecution(engineInstance.id);
+  const activeAccountId = activeAccountCtx?.account?.id || null;
+
   const userMsgId = crypto.randomUUID();
   const assistantMsgId = crypto.randomUUID();
   let actualConversationId = conversationId;
@@ -1138,7 +1142,8 @@ export async function startTurn({
         effort,
         plannerModel: effectivePlannerModel,
         executorModel: effectiveExecutorModel,
-        ownerUserId: actorUserId
+        ownerUserId: actorUserId,
+        accountId: activeAccountId
       });
       existing = dbRepo.getConversation(actualConversationId);
     } else {
@@ -1152,7 +1157,8 @@ export async function startTurn({
         mode: effectiveMode,
         effort,
         plannerModel: effectivePlannerModel,
-        executorModel: effectiveExecutorModel
+        executorModel: effectiveExecutorModel,
+        accountId: activeAccountId
       });
       if (shouldAutoRename) {
         broadcast({
@@ -1180,18 +1186,21 @@ export async function startTurn({
     console.warn('[Session] Failed to record usage event:', err.message);
   }
 
-  // Cross-engine resume protection: never pass another engine's session/conversation ID
+  // Cross-engine or cross-account resume protection: never pass another engine/account session ID
   const isCrossEngineSwitch = Boolean(existing?.engine && existing.engine !== engineInstance.id);
+  const isAccountSwitch = Boolean(
+    existing?.account_id && activeAccountId && existing.account_id !== activeAccountId
+  );
   let safeResumeId = existing?.agy_id || null;
   let effectivePrompt = agentPrompt;
 
-  if (isCrossEngineSwitch) {
+  if (isCrossEngineSwitch || isAccountSwitch) {
     console.log(
-      `[Session] Engine switched (${existing.engine} -> ${engineInstance.id}) in conversation ${actualConversationId}; resetting resumeId and preserving context.`
+      `[Session] ${isCrossEngineSwitch ? `Engine switched (${existing.engine} -> ${engineInstance.id})` : `Account switched (${existing.account_id} -> ${activeAccountId})`} in conversation ${actualConversationId}; resetting resumeId and preserving context.`
     );
     safeResumeId = null;
     if (actualConversationId) {
-      dbRepo.updateConversation(actualConversationId, { agyId: null });
+      dbRepo.updateConversation(actualConversationId, { agyId: null, accountId: activeAccountId });
     }
     if (engineInstance.id !== 'openai') {
       effectivePrompt = buildCrossEngineContextPrompt(previousMessages, agentPrompt);
@@ -1229,7 +1238,9 @@ export async function startTurn({
     history: previousMessages,
     redactLogs: hasSecret,
     chatSandboxed,
-    readOnlyMode
+    readOnlyMode,
+    envOverrides: activeAccountCtx?.envOverrides || null,
+    apiKeyOverride: activeAccountCtx?.apiKeyOverride || null
   });
 
   let lastDbSaveTime = 0;
@@ -1249,6 +1260,7 @@ export async function startTurn({
     hasQuestionNotified: false,
     prompt: displayPrompt,
     engine: engineInstance.id,
+    accountId: activeAccountId,
     model: effectiveModel,
     modelDisplayName,
     engineInstance,
@@ -1334,10 +1346,14 @@ export async function startTurn({
       });
       dbRepo.updateConversation(sessionData.conversationId, { status: 'error', lastError: err.message });
       activeSessions.delete(sessionData.conversationId);
+      const isQuotaErr = /rate.?limit|quota|limit.?reached|usage.?limit|429|resource_exhausted/i.test(
+        String(err.message || '')
+      );
       broadcastToConversation(sessionData.conversationId, {
         type: 'error',
         conversationId: sessionData.conversationId,
-        error: err.message
+        error: err.message,
+        ...(isQuotaErr ? { isQuotaError: true } : {})
       });
       broadcast({
         type: 'project_status',
@@ -1397,6 +1413,12 @@ export async function startTurn({
 
       activeSessions.delete(sessionData.conversationId);
 
+      const isQuotaErr =
+        finalStatus === 'error' &&
+        /rate.?limit|quota|limit.?reached|usage.?limit|429|resource_exhausted/i.test(
+          `${finalContent}\n${sessionData.stderrBuffer || ''}`
+        );
+
       broadcastToConversation(sessionData.conversationId, {
         type: finalStatus === 'error' ? 'error' : 'done',
         conversationId: sessionData.conversationId,
@@ -1404,7 +1426,8 @@ export async function startTurn({
         finalContent,
         engine: sessionData.engine,
         model: sessionData.modelDisplayName,
-        error: finalStatus === 'error' ? finalContent : undefined
+        error: finalStatus === 'error' ? finalContent : undefined,
+        ...(isQuotaErr ? { isQuotaError: true } : {})
       });
 
       broadcast({
@@ -1447,6 +1470,7 @@ export async function startTurn({
     userMessageId: userMsgId,
     displayPrompt,
     engine: engineInstance.id,
+    accountId: activeAccountId,
     model: effectiveModel,
     plannerModel: effectivePlannerModel,
     executorModel: effectiveExecutorModel,
@@ -1634,12 +1658,32 @@ function handleStreamEvent(event, session) {
     }
 
     if (norm.type === 'error') {
-      session.accumulatedText += `\n\n⚠️ **[${session.engineInstance.name}]**: ${norm.error}`;
+      const errText = String(norm.error || '').trim();
+      const errLine = `⚠️ **[${session.engineInstance.name}]**: ${errText}`;
+      if (
+        errText &&
+        (session.lastNormalizedError === errText || session.accumulatedText.includes(errLine))
+      ) {
+        return;
+      }
+      session.lastNormalizedError = errText;
+      if (
+        session.accountId &&
+        /account is on hold|claude\.ai\/restricted|account.*suspended|account.*disabled/i.test(errText)
+      ) {
+        try {
+          dbRepo.updateEngineAccount(session.accountId, {
+            last_status: 'error',
+            last_error: errText.slice(0, 240)
+          });
+        } catch {}
+      }
+      session.accumulatedText += `\n\n${errLine}`;
       broadcastToConversation(convId, {
         type: 'text_delta',
         conversationId: convId,
         messageId: session.assistantMessageId,
-        delta: norm.error,
+        delta: errText,
         fullContent: session.accumulatedText
       });
       return;

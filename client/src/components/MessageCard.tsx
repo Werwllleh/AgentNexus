@@ -27,8 +27,10 @@ import { ToolAccordion } from './ToolAccordion.tsx';
 import { InteractiveQuestionsCard } from './InteractiveQuestionsCard.tsx';
 import { MarkdownViewerModal } from './MarkdownViewerModal.tsx';
 import { AgentPlanCard } from './AgentPlanCard.tsx';
+import { ExecutionErrorCard } from './ExecutionErrorCard.tsx';
 import { extractInteractiveQuestions, parseStructuredAnswers } from '../services/interactiveQuestions.ts';
 import { extractAgentPlan } from '../services/agentPlan.ts';
+import { parseExecutionError } from '../services/executionError.ts';
 import { buildProcessSummary } from '../services/processSummary.ts';
 
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
@@ -69,6 +71,8 @@ interface MessageCardProps {
   projects?: Project[];
   currentProjectId?: string | null;
   onSwitchProject?: (projectId: string) => void;
+  onRetry?: () => void;
+  onOpenAccounts?: () => void;
 }
 
 // Grammatically correct step counts in Russian
@@ -317,7 +321,9 @@ export const MessageCard: React.FC<MessageCardProps> = ({
   onSelectOption,
   projects = [],
   currentProjectId = null,
-  onSwitchProject
+  onSwitchProject,
+  onRetry,
+  onOpenAccounts
 }) => {
   const [copied, setCopied] = useState(false);
   const [mdViewer, setMdViewer] = useState<{ src: string; name?: string } | null>(null);
@@ -392,16 +398,23 @@ export const MessageCard: React.FC<MessageCardProps> = ({
   const isProcessActive = Boolean(isMessageActive && (activeStep || hasThinking || !cleanContent));
   const hasProcess = Boolean(hasThinking || hasSteps || (isStreaming && !cleanContent));
 
+  const parsedError = useMemo(() => {
+    if (isUser) return null;
+    return parseExecutionError(cleanContent || '', message.status);
+  }, [isUser, cleanContent, message.status]);
+
+  const markdownContent = parsedError ? parsedError.leadingContent : cleanContent;
+
   const htmlContent = useMemo(() => {
     if (isUser) return '';
     try {
-      const normalized = normalizeChatFileUrls(cleanContent || '');
+      const normalized = normalizeChatFileUrls(markdownContent || '');
       const raw = marked.parse(normalized) as string;
       return raw;
     } catch {
-      return cleanContent || '';
+      return markdownContent || '';
     }
-  }, [cleanContent, isUser]);
+  }, [markdownContent, isUser]);
 
   // Extract attached files mentioned in user prompt
   const userAttachments = useMemo(() => {
@@ -821,9 +834,15 @@ export const MessageCard: React.FC<MessageCardProps> = ({
               </span>
             )}
             {message.status === 'error' && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300">
+              <span
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] ${
+                  parsedError?.kind === 'quota' || parsedError?.kind === 'unavailable'
+                    ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                }`}
+              >
                 <AlertCircle className="w-3 h-3" />
-                ошибка
+                {parsedError?.kind === 'quota' ? 'лимит' : 'ошибка'}
               </span>
             )}
             {relativeTime && (
@@ -962,13 +981,13 @@ export const MessageCard: React.FC<MessageCardProps> = ({
         )}
 
         {/* Clean Final Result / Message Output */}
-        {cleanContent ? (
+        {markdownContent ? (
           <div
             data-testid="message-result-content"
             className="markdown-body overflow-x-hidden break-words max-w-full text-sm leading-relaxed"
             dangerouslySetInnerHTML={{ __html: htmlContent }}
           />
-        ) : isProcessActive ? null : hasSteps ? (
+        ) : parsedError ? null : isProcessActive ? null : hasSteps ? (
           <div className="text-zinc-500 dark:text-zinc-400 text-xs font-mono py-1">
             Действия успешно выполнены.
           </div>
@@ -978,7 +997,16 @@ export const MessageCard: React.FC<MessageCardProps> = ({
           </div>
         )}
 
-        {isProcessActive && cleanContent && (
+        {parsedError && (
+          <ExecutionErrorCard
+            error={parsedError}
+            disabled={disabled}
+            onRetry={onRetry}
+            onOpenAccounts={onOpenAccounts}
+          />
+        )}
+
+        {isProcessActive && markdownContent && (
           <span className="streaming-cursor" />
         )}
 

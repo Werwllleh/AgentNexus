@@ -129,6 +129,24 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS engine_accounts (
+    id TEXT PRIMARY KEY,
+    engine TEXT NOT NULL,
+    label TEXT NOT NULL,
+    email TEXT,
+    account_type TEXT NOT NULL DEFAULT 'profile',
+    profile_dir TEXT,
+    secret_enc TEXT,
+    is_active INTEGER NOT NULL DEFAULT 0,
+    last_quota_json TEXT,
+    last_quota_at INTEGER,
+    last_status TEXT DEFAULT 'unknown',
+    last_error TEXT,
+    subscription_tier TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_conversations_proj ON conversations(project_id);
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
   CREATE INDEX IF NOT EXISTS idx_steps_msg ON steps(message_id);
@@ -139,6 +157,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_usage_user_ts ON usage_events(user_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(created_at);
   CREATE INDEX IF NOT EXISTS idx_chat_uploads_owner ON chat_uploads(owner_user_id);
+  CREATE INDEX IF NOT EXISTS idx_engine_accounts_engine ON engine_accounts(engine);
 `);
 
 // Safe migration for agy_id and worktree columns
@@ -188,6 +207,9 @@ try {
 } catch {}
 try {
   db.exec('ALTER TABLE conversations ADD COLUMN context_tokens INTEGER');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN account_id TEXT');
 } catch {}
 
 // Repository helpers
@@ -290,13 +312,13 @@ export const dbRepo = {
     id,
     projectId,
     title = 'Новый диалог',
-    { worktreePath = null, worktreeBranch = null, engine = null, model = null, mode = null, effort = null, plannerModel = null, executorModel = null, ownerUserId = 'superadmin' } = {}
+    { worktreePath = null, worktreeBranch = null, engine = null, model = null, mode = null, effort = null, plannerModel = null, executorModel = null, ownerUserId = 'superadmin', accountId = null } = {}
   ) {
     const now = Date.now();
     db.prepare(`
-      INSERT INTO conversations (id, project_id, title, created_at, updated_at, status, worktree_path, worktree_branch, engine, model, mode, effort, planner_model, executor_model, owner_user_id)
-      VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, projectId, title, now, now, worktreePath, worktreeBranch, engine, model, mode, effort, plannerModel, executorModel, ownerUserId || 'superadmin');
+      INSERT INTO conversations (id, project_id, title, created_at, updated_at, status, worktree_path, worktree_branch, engine, model, mode, effort, planner_model, executor_model, owner_user_id, account_id)
+      VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, projectId, title, now, now, worktreePath, worktreeBranch, engine, model, mode, effort, plannerModel, executorModel, ownerUserId || 'superadmin', accountId || null);
     db.prepare('UPDATE projects SET last_activity = ? WHERE id = ?').run(now, projectId);
     return this.getConversation(id);
   },
@@ -308,7 +330,7 @@ export const dbRepo = {
     return res.changes > 0;
   },
 
-  updateConversation(id, { title, status, lastError, agyId, worktreePath, worktreeBranch, engine, model, mode, effort, plannerModel, executorModel, contextTokens }) {
+  updateConversation(id, { title, status, lastError, agyId, worktreePath, worktreeBranch, engine, model, mode, effort, plannerModel, executorModel, contextTokens, accountId }) {
     const now = Date.now();
     if (title !== undefined) {
       db.prepare('UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?').run(title, now, id);
@@ -349,6 +371,9 @@ export const dbRepo = {
     if (contextTokens !== undefined) {
       const normalized = Number.isFinite(Number(contextTokens)) ? Math.max(0, Math.round(Number(contextTokens))) : null;
       db.prepare('UPDATE conversations SET context_tokens = ? WHERE id = ?').run(normalized, id);
+    }
+    if (accountId !== undefined) {
+      db.prepare('UPDATE conversations SET account_id = ?, updated_at = ? WHERE id = ?').run(accountId, now, id);
     }
   },
 
@@ -805,5 +830,119 @@ export const dbRepo = {
       .prepare("SELECT MAX(created_at) AS ts FROM status_jokes WHERE source = 'auto'")
       .get();
     return row?.ts || 0;
+  },
+
+  // ==================== Engine Subscription Accounts ====================
+  listEngineAccounts(engine = null) {
+    if (engine) {
+      return db
+        .prepare('SELECT * FROM engine_accounts WHERE engine = ? ORDER BY is_active DESC, created_at ASC')
+        .all(engine);
+    }
+    return db
+      .prepare('SELECT * FROM engine_accounts ORDER BY engine ASC, is_active DESC, created_at ASC')
+      .all();
+  },
+
+  getEngineAccount(id) {
+    if (!id) return null;
+    return db.prepare('SELECT * FROM engine_accounts WHERE id = ?').get(id);
+  },
+
+  getActiveEngineAccount(engine) {
+    if (!engine) return null;
+    return (
+      db.prepare('SELECT * FROM engine_accounts WHERE engine = ? AND is_active = 1 LIMIT 1').get(engine) ||
+      db.prepare('SELECT * FROM engine_accounts WHERE engine = ? ORDER BY created_at ASC LIMIT 1').get(engine) ||
+      null
+    );
+  },
+
+  createEngineAccount({
+    id,
+    engine,
+    label,
+    email = null,
+    accountType = 'profile',
+    profileDir = null,
+    secretEnc = null,
+    isActive = false,
+    lastStatus = 'unknown',
+    subscriptionTier = null
+  }) {
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO engine_accounts (
+        id, engine, label, email, account_type, profile_dir, secret_enc,
+        is_active, last_status, subscription_tier, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      engine,
+      label,
+      email,
+      accountType,
+      profileDir,
+      secretEnc,
+      isActive ? 1 : 0,
+      lastStatus,
+      subscriptionTier,
+      now,
+      now
+    );
+    return this.getEngineAccount(id);
+  },
+
+  updateEngineAccount(id, patch = {}) {
+    const allowed = new Set([
+      'label',
+      'email',
+      'profile_dir',
+      'secret_enc',
+      'is_active',
+      'last_quota_json',
+      'last_quota_at',
+      'last_status',
+      'last_error',
+      'subscription_tier'
+    ]);
+    const sets = [];
+    const params = [];
+    for (const [k, v] of Object.entries(patch)) {
+      if (!allowed.has(k)) continue;
+      sets.push(`${k} = ?`);
+      if (k === 'is_active') {
+        params.push(v ? 1 : 0);
+      } else {
+        params.push(v ?? null);
+      }
+    }
+    if (sets.length === 0) return this.getEngineAccount(id);
+    sets.push('updated_at = ?');
+    params.push(Date.now());
+    params.push(id);
+    db.prepare(`UPDATE engine_accounts SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    return this.getEngineAccount(id);
+  },
+
+  setActiveEngineAccount(engine, id) {
+    const now = Date.now();
+    db.exec('BEGIN');
+    try {
+      db.prepare('UPDATE engine_accounts SET is_active = 0, updated_at = ? WHERE engine = ?').run(now, engine);
+      db.prepare('UPDATE engine_accounts SET is_active = 1, updated_at = ? WHERE id = ? AND engine = ?').run(now, id, engine);
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {}
+      throw err;
+    }
+    return this.getEngineAccount(id);
+  },
+
+  deleteEngineAccount(id) {
+    const res = db.prepare('DELETE FROM engine_accounts WHERE id = ?').run(id);
+    return res.changes > 0;
   }
 };

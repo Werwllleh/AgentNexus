@@ -25,7 +25,9 @@ import {
   AuditLogEntry,
   UsageStatsResponse,
   UserProfileData,
-  QueuedTurn
+  QueuedTurn,
+  EngineAccount,
+  EngineAccountAuthSession
 } from '../types.ts';
 import { networkActivity } from './networkActivity.ts';
 
@@ -85,8 +87,8 @@ async function resilientFetch(url: string, options: RequestInit = {}, maxRetries
   throw lastErr;
 }
 
-async function request(url: string, options: RequestInit = {}): Promise<any> {
-  const reqId = networkActivity.begin(url, options.method);
+async function request(url: string, options: RequestInit = {}, meta?: { silent?: boolean }): Promise<any> {
+  const reqId = networkActivity.begin(url, options.method, meta);
   try {
     const headers = new Headers(options.headers || {});
     const token = getAuthToken();
@@ -243,24 +245,24 @@ export async function refreshSession(): Promise<boolean> {
 }
 
 // Protected App API
-export async function fetchProjects(): Promise<Project[]> {
-  return request('/api/projects');
+export async function fetchProjects(opts?: { silent?: boolean }): Promise<Project[]> {
+  return request('/api/projects', {}, opts);
 }
 
 export async function fetchProject(id: string): Promise<Project> {
   return request(`/api/projects/${id}`);
 }
 
-export async function fetchAllConversations(limit = 150): Promise<Conversation[]> {
-  return request(`/api/conversations?limit=${limit}`);
+export async function fetchAllConversations(limit = 150, opts?: { silent?: boolean }): Promise<Conversation[]> {
+  return request(`/api/conversations?limit=${limit}`, {}, opts);
 }
 
-export async function fetchConversations(projectId: string): Promise<Conversation[]> {
-  return request(`/api/projects/${projectId}/conversations`);
+export async function fetchConversations(projectId: string, opts?: { silent?: boolean }): Promise<Conversation[]> {
+  return request(`/api/projects/${projectId}/conversations`, {}, opts);
 }
 
-export async function fetchConversation(id: string): Promise<ConversationDetail> {
-  return request(`/api/conversations/${id}`);
+export async function fetchConversation(id: string, opts?: { silent?: boolean }): Promise<ConversationDetail> {
+  return request(`/api/conversations/${id}`, {}, opts);
 }
 
 export async function createConversation(
@@ -520,6 +522,24 @@ export async function checkHealth(): Promise<boolean> {
   }
 }
 
+export async function fetchHealthInfo(): Promise<{
+  status: string;
+  buildId?: string;
+  bootId?: string;
+  version?: string;
+} | null> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/health`, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(3000)
+    });
+    if (!res.ok) return null;
+    return res.json();
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchDevPorts(): Promise<DevPortInfo[]> {
   try {
     const res = await request('/api/system/dev-ports');
@@ -682,5 +702,100 @@ export async function updateAdminSettings(payload: {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
+  });
+}
+
+// ==================== Engine Subscription Accounts API ====================
+export async function fetchAdminAccounts(opts?: {
+  engine?: string | null;
+  refresh?: boolean;
+}): Promise<{ accounts: EngineAccount[] }> {
+  const qs = new URLSearchParams();
+  if (opts?.engine) qs.set('engine', opts.engine);
+  if (opts?.refresh) qs.set('refresh', 'true');
+  const str = qs.toString();
+  return request(`/api/admin/accounts${str ? `?${str}` : ''}`);
+}
+
+export async function createAdminAccount(payload: {
+  engine: 'gemini' | 'claude' | 'openai';
+  label: string;
+  email?: string;
+  apiKey?: string;
+  oauthToken?: string;
+  makeActive?: boolean;
+}): Promise<{ success: boolean; account: EngineAccount }> {
+  return request('/api/admin/accounts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateAdminAccount(
+  id: string,
+  payload: { label?: string; email?: string; apiKey?: string; oauthToken?: string }
+): Promise<{ success: boolean; account: EngineAccount }> {
+  return request(`/api/admin/accounts/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function activateAdminAccount(
+  id: string
+): Promise<{ success: boolean; account: EngineAccount }> {
+  return request(`/api/admin/accounts/${encodeURIComponent(id)}/activate`, {
+    method: 'POST'
+  });
+}
+
+export async function checkAdminAccount(
+  id: string
+): Promise<{ success: boolean; account: EngineAccount }> {
+  return request(`/api/admin/accounts/${encodeURIComponent(id)}/check`, {
+    method: 'POST'
+  });
+}
+
+export async function deleteAdminAccount(id: string): Promise<{ success: boolean }> {
+  return request(`/api/admin/accounts/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+}
+
+export async function startAdminAccountAuth(
+  id: string
+): Promise<{ success: boolean } & EngineAccountAuthSession> {
+  return request(`/api/admin/accounts/${encodeURIComponent(id)}/auth/start`, {
+    method: 'POST'
+  });
+}
+
+export async function fetchAdminAccountAuthStatus(
+  id: string
+): Promise<{ success: boolean } & EngineAccountAuthSession> {
+  return request(
+    `/api/admin/accounts/${encodeURIComponent(id)}/auth/status`,
+    {},
+    { silent: true }
+  );
+}
+
+export async function sendAdminAccountAuthInput(
+  id: string,
+  input: string
+): Promise<{ success: boolean }> {
+  return request(`/api/admin/accounts/${encodeURIComponent(id)}/auth/input`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ input })
+  });
+}
+
+export async function cancelAdminAccountAuth(id: string): Promise<{ success: boolean }> {
+  return request(`/api/admin/accounts/${encodeURIComponent(id)}/auth/cancel`, {
+    method: 'POST'
   });
 }

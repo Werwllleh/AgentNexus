@@ -11,9 +11,15 @@ type Listener = (state: NetworkActivityState) => void;
 
 const SILENT_POLL_PATTERNS = [
   /\/api\/system\/metrics(?:\?|$)/,
-  /\/api\/usage(?:\?|$)/,
-  /\/api\/version(?:\?|$)/
+  /\/api\/system\/usage(?:\?|$)/,
+  /\/api\/system\/version(?:\?|$)/,
+  /\/api\/system\/dev-ports(?:\?|$)/,
+  /\/api\/system\/update-status(?:\?|$)/,
+  /\/api\/jokes(?:\?|$)/,
+  /\/api\/health(?:\?|$)/
 ];
+
+const MAX_TRACKED_MS = 25_000;
 
 function isSilentBackgroundRequest(url: string, method?: string): boolean {
   if (method && method.toUpperCase() !== 'GET') return false;
@@ -43,7 +49,7 @@ function getHumanLoadingLabel(url: string, method?: string): string {
 }
 
 class NetworkActivityTracker {
-  private activeRequests = new Map<number, string>();
+  private activeRequests = new Map<number, { label: string; timeout: ReturnType<typeof setTimeout> }>();
   private nextId = 1;
   private listeners = new Set<Listener>();
 
@@ -68,18 +74,21 @@ class NetworkActivityTracker {
 
   private getLatestLabel(): string {
     let last = 'Загрузка данных...';
-    for (const lbl of this.activeRequests.values()) {
-      last = lbl;
+    for (const entry of this.activeRequests.values()) {
+      last = entry.label;
     }
     return last;
   }
 
-  begin(url: string, method?: string): number | null {
-    if (isSilentBackgroundRequest(url, method)) return null;
+  begin(url: string, method?: string, opts?: { silent?: boolean }): number | null {
+    if (opts?.silent || isSilentBackgroundRequest(url, method)) return null;
 
     const id = this.nextId++;
     const label = getHumanLoadingLabel(url, method);
-    this.activeRequests.set(id, label);
+    const timeout = setTimeout(() => {
+      this.end(id);
+    }, MAX_TRACKED_MS);
+    this.activeRequests.set(id, { label, timeout });
 
     if (this.hideTimer) {
       clearTimeout(this.hideTimer);
@@ -132,6 +141,9 @@ class NetworkActivityTracker {
 
   end(id: number | null) {
     if (id === null) return;
+    const entry = this.activeRequests.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timeout);
     this.activeRequests.delete(id);
 
     if (this.activeRequests.size > 0) {

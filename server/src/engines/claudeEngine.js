@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { BaseEngine } from './baseEngine.js';
+import { accountManager } from '../accountManager.js';
 
 function resolveBinary(envVar, binaryName) {
   if (envVar && fs.existsSync(envVar)) return envVar;
@@ -28,11 +29,29 @@ export class ClaudeEngine extends BaseEngine {
   }
 
   isAvailable() {
-    return fs.existsSync(this.binPath);
+    if (!fs.existsSync(this.binPath)) return false;
+    const active = accountManager.getActiveAccount('claude');
+    if (!active) return false;
+    if (!accountManager.hasAccountCredentials(active)) return false;
+    if (
+      active.last_status === 'error' ||
+      active.last_status === 'needs_auth' ||
+      active.last_status === 'disabled'
+    ) {
+      return false;
+    }
+    return true;
   }
 
   getUnavailableReason() {
-    return this.isAvailable() ? undefined : 'CLI-утилита claude не найдена в системе';
+    if (!fs.existsSync(this.binPath)) {
+      return 'CLI-утилита claude не найдена в системе';
+    }
+    const active = accountManager.getActiveAccount('claude');
+    if (active?.last_error) {
+      return active.last_error;
+    }
+    return 'Подключите рабочий аккаунт Claude в Админ → Аккаунты';
   }
 
   getModels() {
@@ -127,7 +146,8 @@ export class ClaudeEngine extends BaseEngine {
     model = 'sonnet',
     redactLogs = false,
     chatSandboxed = false,
-    readOnlyMode = false
+    readOnlyMode = false,
+    envOverrides = null
   }) {
     const { args } = this.buildSpawnArgs({
       prompt,
@@ -146,7 +166,7 @@ export class ClaudeEngine extends BaseEngine {
 
     return spawn(this.binPath, args, {
       cwd: projectPath,
-      env: { ...process.env, TERM: 'xterm-256color' },
+      env: { ...(envOverrides || accountManager.getActiveAccountEnv('claude')), TERM: 'xterm-256color' },
       detached: true
     });
   }

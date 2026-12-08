@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { AppMode, AuthUser, SystemMetrics, UsageData, UserUsageCounts, VersionInfo } from '../types.ts';
 import { Theme } from '../services/theme.ts';
-import { fetchSystemMetrics, fetchUsage } from '../services/api.ts';
+import { fetchSystemMetrics, fetchUsage, activateAdminAccount } from '../services/api.ts';
 import { useNetworkActivity } from '../services/networkActivity.ts';
 import { formatQuotaReset } from '../services/usageFormat.ts';
 import { ServerMetricsModal } from './ServerMetricsModal.tsx';
@@ -41,6 +41,9 @@ interface TopBarProps {
   chatTitle?: string | null;
   currentUser?: AuthUser | null;
   userUsage?: UserUsageCounts | null;
+  usageRefreshKey?: number;
+  onOpenAdminAccounts?: () => void;
+  onAccountSwitched?: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -59,7 +62,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   onNewChat,
   chatTitle,
   currentUser,
-  userUsage
+  userUsage,
+  usageRefreshKey = 0,
+  onOpenAdminAccounts,
+  onAccountSwitched
 }) => {
   const canSeeProjects = !currentUser || currentUser.isSuperAdmin || currentUser.accessScope !== 'chat_only';
   const canSeeChat = !currentUser || currentUser.isSuperAdmin || currentUser.canUseChat;
@@ -73,6 +79,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const [usage, setUsage] = useState<UsageData | null>(null);
   const [isUsageLoading, setIsUsageLoading] = useState(false);
+  const [switchingAccountId, setSwitchingAccountId] = useState<string | null>(null);
   const [showUsagePopover, setShowUsagePopover] = useState(false);
   const usageRef = useRef<HTMLDivElement>(null);
   const netActivity = useNetworkActivity();
@@ -110,8 +117,21 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   useEffect(() => {
     if (!isSuperAdmin) return;
-    loadUsage();
-  }, [loadUsage, isSuperAdmin]);
+    loadUsage(usageRefreshKey > 0);
+  }, [loadUsage, isSuperAdmin, usageRefreshKey]);
+
+  const handleQuickSwitchAccount = async (accountId: string) => {
+    setSwitchingAccountId(accountId);
+    try {
+      await activateAdminAccount(accountId);
+      await loadUsage(true);
+      onAccountSwitched?.();
+    } catch {
+      // ignore
+    } finally {
+      setSwitchingAccountId(null);
+    }
+  };
 
   useEffect(() => {
     if (!showUsagePopover) return;
@@ -379,7 +399,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                 className="fixed left-3 right-3 top-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-2 sm:w-76 rounded-2xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-[#12141e] shadow-2xl p-4 z-[90] text-xs"
               >
                 <div className="flex items-center justify-between mb-2.5">
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">Лимиты AI (/usage)</span>
+                  <div className="min-w-0">
+                    <span className="font-semibold text-zinc-800 dark:text-zinc-200 block">Лимиты AI (/usage)</span>
+                    {usage?.activeAccount && (
+                      <span
+                        data-testid="topbar-active-account-label"
+                        className="text-[10.5px] text-indigo-600 dark:text-indigo-400 truncate block"
+                      >
+                        Аккаунт: {usage.activeAccount.label}
+                        {usage.activeAccount.email ? ` (${usage.activeAccount.email})` : ''}
+                      </span>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => loadUsage(true)}
@@ -459,6 +490,51 @@ export const TopBar: React.FC<TopBarProps> = ({
                         })()}
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {isSuperAdmin && (
+                  <div className="mt-3 pt-2.5 border-t border-zinc-200/80 dark:border-white/10 space-y-2">
+                    {usage?.geminiAccounts && usage.geminiAccounts.length > 1 && (
+                      <div className="space-y-1">
+                        <div className="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                          Быстрое переключение Gemini:
+                        </div>
+                        <div className="space-y-1 max-h-32 overflow-y-auto">
+                          {usage.geminiAccounts.map((acc) => (
+                            <button
+                              key={acc.id}
+                              type="button"
+                              disabled={acc.isActive || switchingAccountId === acc.id}
+                              onClick={() => handleQuickSwitchAccount(acc.id)}
+                              className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11px] transition cursor-pointer ${
+                                acc.isActive
+                                  ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold'
+                                  : 'hover:bg-zinc-100 dark:hover:bg-white/5 text-zinc-700 dark:text-zinc-300'
+                              }`}
+                            >
+                              <span className="truncate">{acc.label}</span>
+                              <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                                {acc.fiveHourPercent !== null ? `${acc.fiveHourPercent}%` : acc.status === 'needs_auth' ? 'вход' : '—'}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {onOpenAdminAccounts && (
+                      <button
+                        type="button"
+                        data-testid="topbar-manage-accounts-btn"
+                        onClick={() => {
+                          setShowUsagePopover(false);
+                          onOpenAdminAccounts();
+                        }}
+                        className="w-full py-1.5 px-2.5 rounded-lg bg-zinc-100 dark:bg-white/[0.06] hover:bg-zinc-200 dark:hover:bg-white/[0.1] text-[11px] font-medium text-zinc-700 dark:text-zinc-200 transition text-center cursor-pointer"
+                      >
+                        Управление аккаунтами →
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { BaseEngine } from './baseEngine.js';
+import { accountManager } from '../accountManager.js';
 
 export class OpenAIEngine extends BaseEngine {
   constructor() {
@@ -7,11 +8,13 @@ export class OpenAIEngine extends BaseEngine {
   }
 
   isAvailable() {
-    return !!process.env.OPENAI_API_KEY;
+    return Boolean(accountManager.getActiveOpenAIKey());
   }
 
   getUnavailableReason() {
-    return this.isAvailable() ? undefined : 'Не задан OPENAI_API_KEY в .env';
+    return this.isAvailable()
+      ? undefined
+      : 'Добавьте OpenAI аккаунт в Админ-панели или задайте OPENAI_API_KEY в .env';
   }
 
   getModels() {
@@ -51,8 +54,8 @@ export class OpenAIEngine extends BaseEngine {
    * Spawns or initiates a streaming turn for OpenAI API.
    * Returns a mockable child process interface with stdout and event emitter.
    */
-  spawnProcess({ projectPath, prompt, model = 'gpt-4o', effort = 'high', history = [] }) {
-    const apiKey = process.env.OPENAI_API_KEY;
+  spawnProcess({ projectPath, prompt, model = 'gpt-4o', effort = 'high', history = [], apiKeyOverride = null }) {
+    const apiKey = apiKeyOverride || accountManager.getActiveOpenAIKey();
     const effectiveModel = this.resolveEffectiveModel(model);
     const abortController = new AbortController();
     const child = new EventEmitter();

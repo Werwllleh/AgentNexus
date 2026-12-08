@@ -18,10 +18,12 @@ import {
 } from './auth.js';
 import {
   getAllActiveSessionsSummary,
-  stopSession
+  stopSession,
+  broadcast
 } from './sessionManager.js';
 import { scanProjects } from './projectManager.js';
 import { engineRegistry } from './engines/engineRegistry.js';
+import { accountManager } from './accountManager.js';
 import { telegramBot } from './telegramBot.js';
 import { logSecurityIncident } from './guardrails.js';
 
@@ -547,6 +549,148 @@ export function createAdminRouter() {
         dbRepo.setAdminSetting('default_weekly_limit', parseOptionalLimit(defaultWeeklyLimit));
       }
       res.json({ success: true, settings: dbRepo.getAllAdminSettings() });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ==================== Engine Subscription Accounts (SuperAdmin) ====================
+  router.get('/accounts', async (req, res) => {
+    try {
+      const engine = req.query.engine ? String(req.query.engine) : null;
+      const refresh = req.query.refresh === 'true';
+      const accounts = refresh
+        ? await accountManager.refreshAllAccountsQuotas({ engine, force: true })
+        : accountManager.listAccounts(engine);
+      res.json({ accounts });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.post('/accounts', (req, res) => {
+    try {
+      const { engine, label, email, apiKey, oauthToken, makeActive } = req.body || {};
+      const account = accountManager.createAccount({
+        engine,
+        label,
+        email,
+        apiKey,
+        oauthToken,
+        makeActive: Boolean(makeActive)
+      });
+      logSecurityIncident({
+        ip: req.ip || 'unknown',
+        userId: req.user?.id || 'superadmin',
+        category: 'account_management',
+        reason: `Создан аккаунт подписки ${account.engine}: ${account.label} (${account.id})`
+      });
+      res.json({ success: true, account });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.patch('/accounts/:id', (req, res) => {
+    try {
+      const { label, email, apiKey, oauthToken } = req.body || {};
+      const account = accountManager.updateAccount(req.params.id, { label, email, apiKey, oauthToken });
+      logSecurityIncident({
+        ip: req.ip || 'unknown',
+        userId: req.user?.id || 'superadmin',
+        category: 'account_management',
+        reason: `Обновлён аккаунт ${account.engine}: ${account.label} (${account.id})`
+      });
+      res.json({ success: true, account });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/accounts/:id/activate', (req, res) => {
+    try {
+      const account = accountManager.activateAccount(req.params.id);
+      if (account.engine === 'gemini') {
+        const gem = engineRegistry.get('gemini');
+        gem?.invalidateModelsCache?.();
+      }
+      logSecurityIncident({
+        ip: req.ip || 'unknown',
+        userId: req.user?.id || 'superadmin',
+        category: 'account_management',
+        reason: `Переключён активный аккаунт ${account.engine} -> ${account.label} (${account.id})`
+      });
+      broadcast({
+        type: 'account_switched',
+        engine: account.engine,
+        accountId: account.id,
+        label: account.label
+      });
+      res.json({ success: true, account });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/accounts/:id/check', async (req, res) => {
+    try {
+      const account = await accountManager.checkAccountStatus(req.params.id, { force: true });
+      res.json({ success: true, account });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/accounts/:id', (req, res) => {
+    try {
+      const existing = dbRepo.getEngineAccount(req.params.id);
+      accountManager.deleteAccount(req.params.id);
+      if (existing) {
+        logSecurityIncident({
+          ip: req.ip || 'unknown',
+          userId: req.user?.id || 'superadmin',
+          category: 'account_management',
+          reason: `Удалён аккаунт ${existing.engine}: ${existing.label} (${existing.id})`
+        });
+      }
+      res.json({ success: true });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/accounts/:id/auth/start', (req, res) => {
+    try {
+      const status = accountManager.startAccountAuth(req.params.id);
+      res.json({ success: true, ...status });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/accounts/:id/auth/status', async (req, res) => {
+    try {
+      const status = await accountManager.getAccountAuthStatus(req.params.id);
+      res.json({ success: true, ...status });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/accounts/:id/auth/input', (req, res) => {
+    try {
+      const { input } = req.body || {};
+      const result = accountManager.sendAccountAuthInput(req.params.id, input);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/accounts/:id/auth/cancel', (req, res) => {
+    try {
+      const cancelled = accountManager.cancelAccountAuth(req.params.id);
+      res.json({ success: cancelled });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }

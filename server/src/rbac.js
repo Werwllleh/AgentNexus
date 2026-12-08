@@ -524,7 +524,9 @@ const SENSITIVE_PATH_PATTERNS = [
   /id_ed25519/i,
   /\/etc\/shadow/i,
   /\/etc\/sudoers/i,
-  /antigravity-oauth-token/i
+  /antigravity-oauth-token/i,
+  /server\/data\/accounts/i,
+  /\.account_key$/i
 ];
 
 export function isSensitivePath(targetPath) {

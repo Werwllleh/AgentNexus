@@ -116,7 +116,7 @@ function getEngineBrandLabel(engId: string): string {
     case 'openai':
       return 'OpenAI';
     case 'claude':
-      return 'Claude';
+      return 'Claude Code';
     case 'gemini':
       return 'Gemini';
     default:
@@ -124,7 +124,7 @@ function getEngineBrandLabel(engId: string): string {
   }
 }
 
-function getCompactModelLabel(modelName: string, modelId: string): string {
+function getCompactModelLabel(modelName: string, modelId: string, engineId?: string): string {
   if (modelId === 'auto') return 'Auto';
   const cleaned = modelName
     .replace(/^Orchestrator\s*\(/i, 'Orch (')
@@ -137,7 +137,10 @@ function getCompactModelLabel(modelName: string, modelId: string): string {
     .replace(/\s*\(Low\)/i, ' · Low')
     .replace(/\s*\(Minimal\)/i, ' · Min')
     .trim();
-  return cleaned || modelName;
+  const base = cleaned || modelName;
+  if (engineId === 'claude') return `Claude Code · ${base}`;
+  if (engineId === 'openai') return `OpenAI · ${base}`;
+  return base;
 }
 
 export const PromptInput: React.FC<PromptInputProps> = ({
@@ -475,8 +478,8 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   );
 
   const compactModelLabel = useMemo(
-    () => getCompactModelLabel(currentModelObj?.name || model, model),
-    [currentModelObj, model]
+    () => getCompactModelLabel(currentModelObj?.name || model, model, engine),
+    [currentModelObj, model, engine]
   );
 
   const isOrchestratorSelected = engine === 'gemini' && Boolean(currentModelObj?.isOrchestrator);
@@ -1614,13 +1617,13 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                               : 'bg-zinc-50 dark:bg-zinc-800/50 border-zinc-200 dark:border-zinc-700/60 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer'
                           }`}
                         >
-                          <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-1 min-w-0 max-w-full">
                             {getEngineIcon(eng.id)}
-                            <span>{getEngineBrandLabel(eng.id)}</span>
+                            <span className="truncate">{getEngineBrandLabel(eng.id)}</span>
                           </div>
                           {unavailable && (
                             <span className="text-[9px] font-mono text-zinc-400 dark:text-zinc-500 leading-none">
-                              нет ключа
+                              {eng.id === 'openai' ? 'нет ключа' : 'недоступен'}
                             </span>
                           )}
                         </button>

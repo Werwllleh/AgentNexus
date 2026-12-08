@@ -323,10 +323,27 @@ export interface UsageGroup {
   fiveHour: UsageBucket | null;
 }
 
+export interface UsageAccountSummary {
+  id: string;
+  label: string;
+  email?: string | null;
+  isActive: boolean;
+  status: string;
+  fiveHourPercent: number | null;
+  weeklyPercent: number | null;
+}
+
 export interface UsageData {
   groups: UsageGroup[];
   updatedAt: number;
   cached?: boolean;
+  activeAccount?: {
+    id: string;
+    label: string;
+    email?: string | null;
+    status?: string;
+  } | null;
+  geminiAccounts?: UsageAccountSummary[];
 }
 
 export interface EngineModel {
@@ -495,4 +512,34 @@ export interface SystemMetrics {
     command: string;
   }>;
   timestamp: number;
+}
+
+export interface EngineAccount {
+  id: string;
+  engine: 'gemini' | 'claude' | 'openai';
+  label: string;
+  email?: string | null;
+  accountType: 'system' | 'profile' | 'api_key';
+  isActive: boolean;
+  status: 'authorized' | 'needs_auth' | 'error' | 'unknown';
+  subscriptionTier?: string | null;
+  lastError?: string | null;
+  lastQuota?: UsageData | null;
+  lastQuotaAt?: number | null;
+  hasCredentials: boolean;
+  maskedKey?: string | null;
+  manualAuthCommand?: string | null;
+  canDelete: boolean;
+  authFlowActive: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EngineAccountAuthSession {
+  accountId: string;
+  active: boolean;
+  status: 'running' | 'authorized' | 'exited' | 'cancelled' | 'idle';
+  authUrl?: string | null;
+  output: string;
+  manualCommand?: string | null;
 }
