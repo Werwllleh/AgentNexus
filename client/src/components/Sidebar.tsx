@@ -11,9 +11,11 @@ import {
   X,
   Loader2,
   CheckCircle2,
-  ListOrdered
+  ListOrdered,
+  Link2
 } from 'lucide-react';
 import { Project, Conversation } from '../types.ts';
+import { buildSessionHref, buildSessionAbsoluteUrl } from '../services/sessionUrl.ts';
 
 function formatShortTime(timestamp?: number): string {
   if (!timestamp) return '';
@@ -33,6 +35,7 @@ interface SidebarProps {
   selectedProjectId: string | null;
   onSelectProject: (projectId: string) => void;
   conversations: Conversation[];
+  allSessions?: Conversation[];
   selectedConversationId: string | null;
   onSelectConversation: (conversationId: string) => void;
   onOpenSession?: (conv: Conversation) => void;
@@ -55,6 +58,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedProjectId,
   onSelectProject,
   conversations,
+  allSessions = [],
   selectedConversationId,
   onSelectConversation,
   onOpenSession,
@@ -72,10 +76,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isLoadingConversations = false
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [sidebarScope, setSidebarScope] = useState<'projects' | 'recent'>('projects');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'waiting'>('all');
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [deletingConvId, setDeletingConvId] = useState<string | null>(null);
+  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Ctrl+K focuses sidebar search
@@ -101,21 +107,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   }, [projects, searchQuery]);
 
-  // Strictly scoped to the currently selected project (or AI Chat in chat mode)
+  const projectNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const p of projects) map[p.id] = p.name;
+    map['chat-general'] = 'AI Чат';
+    return map;
+  }, [projects]);
+
+  const isRecentScope = appMode === 'projects' && sidebarScope === 'recent';
+
+  // Scoped to selected project, OR global recent sessions across all projects when sidebarScope === 'recent'
+  const scopedBaseSessions = useMemo(() => {
+    if (isRecentScope) {
+      const source = allSessions.length > 0 ? allSessions : conversations;
+      return [...source].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+    }
+    return conversations;
+  }, [isRecentScope, allSessions, conversations]);
+
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return conversations.filter((c) => {
+    return scopedBaseSessions.filter((c) => {
       const isRunning = Boolean(c.isRunning || c.status === 'running');
       if (statusFilter === 'active' && !isRunning) return false;
       if (statusFilter === 'waiting' && isRunning) return false;
       if (!q) return true;
+      const projName = (c.projectName || projectNameById[c.project_id] || c.project_id || '').toLowerCase();
       return (
         (c.title || '').toLowerCase().includes(q) ||
         (c.lastMessagePreview || '').toLowerCase().includes(q) ||
+        (isRecentScope && projName.includes(q)) ||
         (c.worktree_branch && c.worktree_branch.toLowerCase().includes(q))
       );
     });
-  }, [conversations, statusFilter, searchQuery]);
+  }, [scopedBaseSessions, statusFilter, searchQuery, projectNameById, isRecentScope]);
 
   const activeList = useMemo(
     () => filteredConversations.filter((c) => c.isRunning || c.status === 'running'),
@@ -128,9 +153,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   );
 
   const totalActiveCount = useMemo(
-    () => conversations.filter((c) => c.isRunning || c.status === 'running').length,
-    [conversations]
+    () => scopedBaseSessions.filter((c) => c.isRunning || c.status === 'running').length,
+    [scopedBaseSessions]
   );
+
+  const handleCopySessionLink = (e: React.MouseEvent, convId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const url = buildSessionAbsoluteUrl(convId);
+    navigator.clipboard?.writeText(url).then(() => {
+      setCopiedLinkId(convId);
+      setTimeout(() => setCopiedLinkId((prev) => (prev === convId ? null : prev)), 1600);
+    });
+  };
 
   const handleProjectClick = (projId: string) => {
     onSelectProject(projId);
@@ -264,14 +299,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       );
     }
 
+    const sessionHref = buildSessionHref(conv.id);
+    const displayProjectName = conv.projectName || projectNameById[conv.project_id] || null;
+
     return (
-      <button
+      <a
         key={conv.id}
-        type="button"
+        href={sessionHref}
         data-testid="conversation-item"
+        data-session-id={conv.id}
         data-session-state={isRunning ? 'active' : 'waiting'}
-        onClick={() => handleConversationClick(conv)}
-        className={`w-full text-left px-3 py-3 rounded-xl text-sm transition group cursor-pointer relative ${
+        onClick={(e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+          e.preventDefault();
+          handleConversationClick(conv);
+        }}
+        className={`block w-full text-left px-3 py-3 rounded-xl text-sm transition group cursor-pointer relative no-underline ${
           isSelected
             ? 'bg-indigo-50/95 dark:bg-indigo-500/15 text-zinc-900 dark:text-zinc-100 shadow-2xs'
             : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/50 dark:hover:bg-zinc-800/50'
@@ -306,9 +349,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               )}
               <div className="flex items-center gap-1.5 mt-0.5 text-[11.5px] text-zinc-400 dark:text-zinc-500 truncate">
-                {conv.projectName && (
+                {displayProjectName && (
                   <span className="truncate font-medium text-zinc-500 dark:text-zinc-400">
-                    {conv.projectName}
+                    {displayProjectName}
                   </span>
                 )}
                 {(conv.queuedCount ?? 0) > 0 && (
@@ -337,11 +380,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
               data-testid="conversation-actions"
               className="flex md:hidden md:group-hover:flex items-center gap-0.5"
             >
+              <span
+                role="button"
+                tabIndex={0}
+                data-testid="copy-session-link-btn"
+                onClick={(e) => handleCopySessionLink(e, conv.id)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 cursor-pointer"
+                title={copiedLinkId === conv.id ? 'Ссылка скопирована' : 'Копировать прямую ссылку'}
+              >
+                {copiedLinkId === conv.id ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500 pointer-events-none" />
+                ) : (
+                  <Link2 className="w-3.5 h-3.5 pointer-events-none" />
+                )}
+              </span>
               {onRenameConversation && (
                 <span
                   role="button"
                   tabIndex={0}
-                  onClick={(e) => handleStartRename(e, conv)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleStartRename(e, conv);
+                  }}
                   className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 hover:bg-zinc-200/70 dark:hover:bg-zinc-700 cursor-pointer"
                   title="Переименовать"
                 >
@@ -352,7 +412,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span
                   role="button"
                   tabIndex={0}
-                  onClick={(e) => handleStartDelete(e, conv.id)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleStartDelete(e, conv.id);
+                  }}
                   className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
                   title="Удалить"
                 >
@@ -362,7 +425,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
         </div>
-      </button>
+      </a>
     );
   };
 
@@ -442,6 +505,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
+        {/* Top Scope Switcher (Projects mode): Проекты | Последние */}
+        {appMode === 'projects' && (
+          <div className="px-3 pb-2 shrink-0">
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-zinc-200/60 dark:bg-white/[0.05] border border-zinc-200/70 dark:border-white/[0.06] text-[12.5px]">
+              <button
+                type="button"
+                data-testid="sidebar-scope-projects"
+                onClick={() => setSidebarScope('projects')}
+                className={`py-1.5 px-2.5 rounded-lg font-medium transition cursor-pointer ${
+                  sidebarScope === 'projects'
+                    ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                }`}
+              >
+                Проекты
+              </button>
+              <button
+                type="button"
+                data-testid="sidebar-scope-recent"
+                onClick={() => setSidebarScope('recent')}
+                className={`py-1.5 px-2.5 rounded-lg font-medium transition cursor-pointer ${
+                  sidebarScope === 'recent'
+                    ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                }`}
+              >
+                Последние
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Filter Tabs: Все | Активные | Ждут вас */}
         <div className="px-3 pb-2.5 flex items-center gap-1 text-[13px] shrink-0">
           <button
@@ -487,8 +582,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
-        {/* Compact Projects Selector (Projects mode) */}
-        {appMode === 'projects' && (
+        {/* Compact Projects Selector (hidden when "Последние" scope is active so user isn't confused) */}
+        {appMode === 'projects' && !isRecentScope && (
           <div
             data-testid="projects-sidebar-section"
             className="px-2.5 pb-2.5 border-b border-zinc-200/70 dark:border-white/5 shrink-0 max-h-[32%] flex flex-col min-h-0"
@@ -569,9 +664,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center justify-between px-1.5 pb-1.5 shrink-0 gap-1.5">
             <span
               className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
-              title="Сессии диалогов"
+              title={isRecentScope ? 'Последние сессии по всем проектам' : 'Сессии диалогов'}
             >
-              <span>Сессии</span>
+              <span>{isRecentScope ? 'Последние сессии' : 'Сессии'}</span>
               {filteredConversations.length > 0 && (
                 <span className="text-[11px] font-normal text-zinc-400 dark:text-zinc-500 tabular-nums">
                   {filteredConversations.length}
@@ -608,11 +703,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           ) : filteredConversations.length === 0 ? (
             <div className="flex-1 flex items-center justify-center text-center px-3 py-6 text-zinc-400 dark:text-zinc-500 text-xs">
-              {appMode === 'projects' && !selectedProjectId ? (
+              {isRecentScope ? (
+                <span>Нет недавних сессий</span>
+              ) : appMode === 'projects' && !selectedProjectId ? (
                 <span>Выберите проект выше</span>
               ) : (
                 <span>Нет сессий в этом проекте</span>
               )}
+            </div>
+          ) : isRecentScope ? (
+            <div
+              data-testid="conversations-list-container"
+              className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5 overscroll-contain"
+            >
+              <div data-testid="sidebar-group-recent" className="space-y-0.5">
+                {filteredConversations.map(renderConvItem)}
+              </div>
             </div>
           ) : (
             <div

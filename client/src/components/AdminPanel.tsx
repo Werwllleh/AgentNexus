@@ -16,6 +16,7 @@ import {
   LogOut,
   Square,
   RotateCw,
+  RefreshCw,
   Send,
   ExternalLink,
   X,
@@ -58,9 +59,11 @@ import {
   stopAdminAgentSession,
   fetchAdminAudit,
   fetchAdminStats,
+  syncAdminTokenStats,
   updateAdminSettings,
   createSuperAdminTelegramBindLink
 } from '../services/api.ts';
+import { TokenStatsPanel } from './TokenStatsPanel.tsx';
 
 type AdminTab = 'users' | 'accounts' | 'sessions' | 'stats' | 'audit';
 
@@ -184,7 +187,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ initialTab = 'users', on
   const [runningAgents, setRunningAgents] = useState<RunningAgentSession[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [stats, setStats] = useState<UsageStatsResponse | null>(null);
-  const [statsRange, setStatsRange] = useState<'24h' | '7d' | '30d'>('7d');
+  const [statsRange, setStatsRange] = useState<'24h' | '7d' | '30d' | 'all'>('7d');
+  const [syncingTokens, setSyncingTokens] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -959,23 +963,58 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ initialTab = 'users', on
                 <div className="text-xs text-zinc-500 dark:text-zinc-400">
                   Всего запросов за период: <strong className="text-zinc-900 dark:text-zinc-100 font-mono">{stats?.total || 0}</strong>
                 </div>
-                <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#11131d] border border-zinc-200 dark:border-white/10">
-                  {(['24h', '7d', '30d'] as const).map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      onClick={() => setStatsRange(r)}
-                      className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition ${
-                        statsRange === r
-                          ? 'bg-indigo-600 text-white'
-                          : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
-                      }`}
-                    >
-                      {r === '24h' ? '24 часа' : r === '7d' ? '7 дней' : '30 дней'}
-                    </button>
-                  ))}
+                <div className="flex items-center flex-wrap gap-2">
+                  <button
+                    type="button"
+                    data-testid="admin-stats-sync-btn"
+                    disabled={syncingTokens}
+                    onClick={async () => {
+                      setSyncingTokens(true);
+                      setBannerError(null);
+                      try {
+                        const res = await syncAdminTokenStats();
+                        const fresh = await fetchAdminStats(statsRange);
+                        setStats(fresh);
+                        setBannerSuccess(
+                          `Логи agy синхронизированы: ${res.scannedFiles} файлов, ${res.importedTurns} ходов, обновлено ${res.updatedMessages} сообщений`
+                        );
+                      } catch (err: any) {
+                        setBannerError(err.message || 'Ошибка синхронизации логов');
+                      } finally {
+                        setSyncingTokens(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white dark:bg-[#11131d] border border-zinc-200 dark:border-white/10 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingTokens ? 'animate-spin' : ''}`} />
+                    <span>{syncingTokens ? 'Синхронизация...' : 'Синхронизировать логи'}</span>
+                  </button>
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#11131d] border border-zinc-200 dark:border-white/10">
+                    {(['24h', '7d', '30d', 'all'] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        data-testid={`admin-stats-range-${r}`}
+                        onClick={() => setStatsRange(r)}
+                        className={`px-2.5 sm:px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition ${
+                          statsRange === r
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                        }`}
+                      >
+                        {r === '24h' ? '24 часа' : r === '7d' ? '7 дней' : r === '30d' ? '30 дней' : 'Всё время'}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
+
+              <TokenStatsPanel
+                tokens={stats?.tokens}
+                projectNames={Object.fromEntries(
+                  (catalog?.projects || []).map((p) => [p.id, p.name])
+                )}
+              />
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <div className="p-4 rounded-2xl bg-white dark:bg-[#11131d] border border-zinc-200/80 dark:border-white/10 space-y-3">

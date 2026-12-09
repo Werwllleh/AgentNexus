@@ -689,8 +689,18 @@ export async function fetchAdminAudit(params?: { limit?: number; userId?: string
   return request(`/api/admin/audit${str ? `?${str}` : ''}`);
 }
 
-export async function fetchAdminStats(range: '24h' | '7d' | '30d' = '7d'): Promise<UsageStatsResponse> {
+export async function fetchAdminStats(range: '24h' | '7d' | '30d' | 'all' = '7d'): Promise<UsageStatsResponse> {
   return request(`/api/admin/stats?range=${range}`);
+}
+
+export async function syncAdminTokenStats(): Promise<{
+  success: boolean;
+  scannedFiles: number;
+  updatedFiles: number;
+  importedTurns: number;
+  updatedMessages: number;
+}> {
+  return request('/api/admin/stats/sync', { method: 'POST' });
 }
 
 export async function updateAdminSettings(payload: {

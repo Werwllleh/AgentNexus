@@ -20,6 +20,7 @@ import {
   Image as ImageIcon,
   FolderGit2,
   ArrowRight,
+  Cpu,
   X
 } from 'lucide-react';
 import { Message, Project } from '../types.ts';
@@ -28,6 +29,7 @@ import { InteractiveQuestionsCard } from './InteractiveQuestionsCard.tsx';
 import { MarkdownViewerModal } from './MarkdownViewerModal.tsx';
 import { AgentPlanCard } from './AgentPlanCard.tsx';
 import { ExecutionErrorCard } from './ExecutionErrorCard.tsx';
+import { formatCompactTokens } from './TokenStatsPanel.tsx';
 import { extractInteractiveQuestions, parseStructuredAnswers } from '../services/interactiveQuestions.ts';
 import { extractAgentPlan } from '../services/agentPlan.ts';
 import { parseExecutionError } from '../services/executionError.ts';
@@ -73,6 +75,7 @@ interface MessageCardProps {
   onSwitchProject?: (projectId: string) => void;
   onRetry?: () => void;
   onOpenAccounts?: () => void;
+  suppressInteractiveQuestions?: boolean;
 }
 
 // Grammatically correct step counts in Russian
@@ -323,9 +326,11 @@ export const MessageCard: React.FC<MessageCardProps> = ({
   currentProjectId = null,
   onSwitchProject,
   onRetry,
-  onOpenAccounts
+  onOpenAccounts,
+  suppressInteractiveQuestions = false
 }) => {
   const [copied, setCopied] = useState(false);
+  const [tokenDetailsOpen, setTokenDetailsOpen] = useState(false);
   const [mdViewer, setMdViewer] = useState<{ src: string; name?: string } | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
 
@@ -1059,8 +1064,8 @@ export const MessageCard: React.FC<MessageCardProps> = ({
           </div>
         )}
 
-        {/* Interactive Questions & Options Card */}
-        {interactiveQuestions.length > 0 && (
+        {/* Interactive Questions & Options Card (inline fallback when not docked above composer) */}
+        {!suppressInteractiveQuestions && interactiveQuestions.length > 0 && (
           <InteractiveQuestionsCard
             questions={interactiveQuestions}
             isStreaming={isStreaming}
@@ -1069,6 +1074,99 @@ export const MessageCard: React.FC<MessageCardProps> = ({
             onSelectOption={onSelectOption}
           />
         )}
+
+        {/* Compact Per-Turn Token Usage Badge */}
+        {!isStreaming &&
+          message.tokenUsage &&
+          message.tokenUsage.inputTokens +
+            message.tokenUsage.cacheReadTokens +
+            message.tokenUsage.outputTokens >
+            0 && (() => {
+            const tu = message.tokenUsage;
+            const denom = tu.inputTokens + tu.cacheReadTokens;
+            const hitPct = denom > 0 ? Math.round((tu.cacheReadTokens / denom) * 100) : 0;
+            const modelEntries = tu.models ? Object.entries(tu.models) : [];
+            const hitColorClass =
+              hitPct >= 95
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : hitPct >= 85
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-rose-600 dark:text-rose-400';
+
+            return (
+              <div className="mt-2 pt-1.5" data-testid="message-token-usage-wrap">
+                <button
+                  type="button"
+                  data-testid="message-token-usage"
+                  onClick={() => setTokenDetailsOpen((v) => !v)}
+                  title="Показать подробный расход токенов за этот ход"
+                  className="inline-flex items-center flex-wrap gap-x-2 gap-y-0.5 px-2.5 py-1 rounded-xl border border-zinc-200/75 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-white/[0.03] hover:bg-zinc-100/90 dark:hover:bg-white/[0.06] text-[11px] font-mono text-zinc-500 dark:text-zinc-400 transition cursor-pointer max-w-full"
+                >
+                  <Cpu className="w-3 h-3 text-indigo-500/80 shrink-0" />
+                  <span>
+                    in <strong className="text-zinc-700 dark:text-zinc-200 font-semibold">{formatCompactTokens(tu.inputTokens)}</strong>
+                  </span>
+                  <span className="text-zinc-300 dark:text-zinc-600">·</span>
+                  <span>
+                    cache {formatCompactTokens(tu.cacheReadTokens)}{' '}
+                    <span className={`font-semibold ${hitColorClass}`}>({hitPct}%)</span>
+                  </span>
+                  <span className="text-zinc-300 dark:text-zinc-600">·</span>
+                  <span>
+                    out <strong className="text-zinc-700 dark:text-zinc-200 font-semibold">{formatCompactTokens(tu.outputTokens)}</strong>
+                  </span>
+                  {tu.stepsCount > 1 && (
+                    <>
+                      <span className="text-zinc-300 dark:text-zinc-600">·</span>
+                      <span>{tu.stepsCount} ш.</span>
+                    </>
+                  )}
+                  {tu.isOrchestrator && (
+                    <span className="px-1.5 py-0.2 rounded bg-purple-500/15 text-purple-700 dark:text-purple-300 text-[10px] font-sans font-semibold">
+                      орк.
+                    </span>
+                  )}
+                  {tokenDetailsOpen ? (
+                    <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
+                  ) : (
+                    <ChevronRight className="w-3 h-3 shrink-0 opacity-70" />
+                  )}
+                </button>
+
+                {tokenDetailsOpen && (
+                  <div
+                    data-testid="message-token-usage-details"
+                    className="mt-1.5 p-2.5 rounded-xl border border-zinc-200/80 dark:border-white/10 bg-zinc-50/90 dark:bg-black/30 text-[11px] font-mono text-zinc-600 dark:text-zinc-300 space-y-1.5 max-w-full overflow-x-auto"
+                  >
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      <span>Uncached In: <strong>{tu.inputTokens.toLocaleString('ru-RU')}</strong></span>
+                      <span>Cache Read: <strong>{tu.cacheReadTokens.toLocaleString('ru-RU')}</strong></span>
+                      <span>Output: <strong>{tu.outputTokens.toLocaleString('ru-RU')}</strong></span>
+                      <span>Шагов LLM: <strong>{tu.stepsCount}</strong></span>
+                    </div>
+                    {modelEntries.length > 0 && (
+                      <div className="pt-1.5 border-t border-zinc-200/70 dark:border-white/10 space-y-1">
+                        {modelEntries.map(([mId, ms]) => {
+                          const mDenom = (ms.inputTokens || 0) + (ms.cacheReadTokens || 0);
+                          const mHit = mDenom > 0 ? Math.round(((ms.cacheReadTokens || 0) / mDenom) * 100) : 0;
+                          return (
+                            <div key={mId} className="flex items-center justify-between flex-wrap gap-2 text-[10.5px]">
+                              <span className="font-sans font-medium text-zinc-800 dark:text-zinc-200">
+                                {ms.label || mId} ({ms.steps} ш.)
+                              </span>
+                              <span className="text-zinc-500 dark:text-zinc-400">
+                                in {formatCompactTokens(ms.inputTokens)} · cache {formatCompactTokens(ms.cacheReadTokens)} ({mHit}%) · out {formatCompactTokens(ms.outputTokens)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
       </div>
 
       <MarkdownViewerModal

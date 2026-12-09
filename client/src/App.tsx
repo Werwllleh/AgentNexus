@@ -26,6 +26,7 @@ import {
 } from './services/api.ts';
 import { wsClient } from './services/websocket.ts';
 import { Theme, getInitialTheme, applyTheme } from './services/theme.ts';
+import { buildSessionHref, isUuid, parseUrlRoute } from './services/sessionUrl.ts';
 import { Sidebar } from './components/Sidebar.tsx';
 import { SessionsInbox } from './components/SessionsInbox.tsx';
 import { TopBar } from './components/TopBar.tsx';
@@ -61,14 +62,20 @@ export const App: React.FC = () => {
   const [projects, setProjects] = useState<Project[]>([]);
   const [chatProject, setChatProject] = useState<Project | null>(null);
   const [isProjectsLoaded, setIsProjectsLoaded] = useState(false);
+  const initialRouteRef = useRef(parseUrlRoute());
+  const initialUrlSessionRef = useRef<string | null>(initialRouteRef.current.sessionId);
+  const isPopStateNavRef = useRef(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    return new URLSearchParams(window.location.search).get('project');
+    return initialRouteRef.current.projectId;
   });
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [allSessions, setAllSessions] = useState<Conversation[]>([]);
-  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
-  const [mobileView, setMobileView] = useState<'sessions' | 'chat'>('sessions');
+  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(() => {
+    return initialRouteRef.current.sessionId;
+  });
+  const [mobileView, setMobileView] = useState<'sessions' | 'chat'>(() =>
+    initialRouteRef.current.sessionId ? 'chat' : 'sessions'
+  );
   const pendingConversationIdRef = useRef<string | null>(null);
   const [conversationDetail, setConversationDetail] = useState<ConversationDetail | null>(null);
   const conversationDetailRef = useRef<ConversationDetail | null>(null);
@@ -376,47 +383,83 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isPreviewOpen, currentUser]);
 
-  // Helper to read project from URL
-  const getUrlProject = (): string | null => {
-    if (typeof window === 'undefined') return null;
-    return new URLSearchParams(window.location.search).get('project');
-  };
+  // Open a session directly by UUID (used for direct /s/<uuid> links and browser Back/Forward)
+  const openSessionById = useCallback(async (sessionId: string) => {
+    if (!sessionId || !isUuid(sessionId)) return false;
+    setIsLoadingConversationDetail(true);
+    try {
+      const detail = await fetchConversation(sessionId);
+      if (!detail || !detail.id) return false;
+      pendingConversationIdRef.current = detail.id;
+      const isChatConv = detail.project_id === 'chat-general';
+      setAppMode(isChatConv ? 'chat' : 'projects');
+      setSelectedProjectId(detail.project_id);
+      setSelectedConversationId(detail.id);
+      setConversationDetail(detail);
+      setIsRunning(detail.isRunning);
+      setMobileView('chat');
+      wsClient.subscribe(detail.id);
+      if (detail.isRunning) {
+        const streamingMsg = detail.messages.find((m) => m.role === 'assistant' && m.status === 'streaming');
+        setActiveAssistantMsgId(streamingMsg?.id || null);
+      } else {
+        setActiveAssistantMsgId(null);
+      }
+      return true;
+    } catch (err) {
+      console.warn('[URL Route] Could not open session by UUID:', sessionId, err);
+      return false;
+    } finally {
+      initialUrlSessionRef.current = null;
+      setIsLoadingConversationDetail(false);
+    }
+  }, []);
 
-  // Sync URL when selectedProjectId changes (only after projects have loaded)
+  // Sync URL with active session UUID (/s/<uuid>) or selected project (/?project=<id>)
   useEffect(() => {
     if (typeof window === 'undefined' || !isProjectsLoaded) return;
-    const params = new URLSearchParams(window.location.search);
-    const currentInUrl = params.get('project');
+    if (initialUrlSessionRef.current) return;
+    if (appMode === 'admin') return;
 
-    if (selectedProjectId) {
-      if (currentInUrl !== selectedProjectId) {
-        params.set('project', selectedProjectId);
-        const newUrl = `${window.location.pathname}?${params.toString()}`;
-        window.history.replaceState(null, '', newUrl);
-      }
-    } else {
-      if (currentInUrl) {
-        params.delete('project');
-        const qs = params.toString();
-        const newUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
-        window.history.replaceState(null, '', newUrl);
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    let targetUrl = '/';
+
+    if (selectedConversationId && isUuid(selectedConversationId)) {
+      targetUrl = buildSessionHref(selectedConversationId);
+    } else if (selectedProjectId) {
+      const params = new URLSearchParams();
+      params.set('project', selectedProjectId);
+      targetUrl = `/?${params.toString()}`;
+    }
+
+    if (currentFull !== targetUrl) {
+      if (isPopStateNavRef.current) {
+        isPopStateNavRef.current = false;
+      } else if (selectedConversationId && isUuid(selectedConversationId) && window.location.pathname.startsWith('/s/')) {
+        window.history.pushState(null, '', targetUrl);
+      } else {
+        window.history.replaceState(null, '', targetUrl);
       }
     }
-  }, [selectedProjectId, isProjectsLoaded]);
+  }, [selectedProjectId, selectedConversationId, appMode, isProjectsLoaded]);
 
   // Handle browser Back / Forward navigation
   useEffect(() => {
     const handlePopState = () => {
-      const projInUrl = getUrlProject();
-      if (projInUrl) {
-        setSelectedProjectId(projInUrl);
+      isPopStateNavRef.current = true;
+      const { sessionId, projectId } = parseUrlRoute();
+      if (sessionId) {
+        openSessionById(sessionId);
       } else {
-        setSelectedProjectId(null);
+        setSelectedConversationId(null);
+        setConversationDetail(null);
+        setSelectedProjectId(projectId);
+        setMobileView('sessions');
       }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  }, [openSessionById]);
 
   // Load projects
   const loadProjects = useCallback(async () => {
@@ -426,18 +469,18 @@ export const App: React.FC = () => {
       setProjects(data);
       setIsProjectsLoaded(true);
 
-      const urlProj = getUrlProject();
+      const { sessionId: urlSession, projectId: urlProj } = parseUrlRoute();
+      // Do not clear selected project if we are restoring a direct /s/<uuid> session URL
+      if (urlSession || initialUrlSessionRef.current) {
+        return;
+      }
       if (urlProj && data.some((p) => p.id === urlProj)) {
         setSelectedProjectId(urlProj);
       } else {
         // Preserve chat-general for chat_only / AI Chat mode!
         setSelectedProjectId((prev) => (prev === 'chat-general' ? prev : null));
         if (urlProj && urlProj !== 'chat-general') {
-          const params = new URLSearchParams(window.location.search);
-          params.delete('project');
-          const qs = params.toString();
-          const newUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
-          window.history.replaceState(null, '', newUrl);
+          window.history.replaceState(null, '', '/');
         }
       }
     } catch (err) {
@@ -552,6 +595,18 @@ export const App: React.FC = () => {
       wsClient.connect();
       loadProjects();
       loadAllSessions();
+      if (initialUrlSessionRef.current) {
+        const targetSessionId = initialUrlSessionRef.current;
+        openSessionById(targetSessionId).then((opened) => {
+          if (!opened) {
+            setSelectedConversationId(null);
+            setMobileView('sessions');
+            if (typeof window !== 'undefined') {
+              window.history.replaceState(null, '', '/');
+            }
+          }
+        });
+      }
       fetchProject('chat-general').then(setChatProject).catch(() => {});
       fetchHealthInfo().then((info) => handleIncomingBuildId(info?.buildId));
 
@@ -849,6 +904,7 @@ export const App: React.FC = () => {
               status: 'done' as const,
               engine: data.engine || m.engine,
               model: data.model || m.model,
+              tokenUsage: data.tokenUsage ?? m.tokenUsage,
               steps
             };
           }
@@ -2065,8 +2121,8 @@ export const App: React.FC = () => {
     setSecurityError(null);
     setAppMode('projects');
     setMobileView('sessions');
-    if (typeof window !== 'undefined' && window.location.search) {
-      window.history.replaceState(null, '', window.location.pathname);
+    if (typeof window !== 'undefined' && (window.location.search || window.location.pathname !== '/')) {
+      window.history.replaceState(null, '', '/');
     }
     setIsAuthenticated(false);
   };
@@ -2181,6 +2237,7 @@ export const App: React.FC = () => {
           setMobileView('sessions');
         }}
         conversations={conversations}
+        allSessions={allSessions}
         selectedConversationId={selectedConversationId}
         onSelectConversation={(convId) => {
           setSelectedConversationId(convId);
@@ -2208,6 +2265,7 @@ export const App: React.FC = () => {
             project={selectedProject}
             projects={projects}
             sessions={conversations}
+            allSessions={allSessions}
             selectedConversationId={selectedConversationId}
             onSelectProject={(projId) => {
               setAppMode('projects');

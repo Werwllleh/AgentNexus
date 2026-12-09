@@ -147,6 +147,28 @@ db.exec(`
     updated_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS token_usage_turns (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL DEFAULT 'live',
+    agy_id TEXT,
+    conversation_id TEXT,
+    message_id TEXT,
+    project_id TEXT,
+    user_id TEXT DEFAULT 'superadmin',
+    engine TEXT NOT NULL DEFAULT 'gemini',
+    mode_key TEXT NOT NULL,
+    is_orchestrator INTEGER NOT NULL DEFAULT 0,
+    primary_model TEXT,
+    models_json TEXT,
+    steps_count INTEGER NOT NULL DEFAULT 0,
+    tool_calls_count INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_create_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_conversations_proj ON conversations(project_id);
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
   CREATE INDEX IF NOT EXISTS idx_steps_msg ON steps(message_id);
@@ -158,6 +180,10 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(created_at);
   CREATE INDEX IF NOT EXISTS idx_chat_uploads_owner ON chat_uploads(owner_user_id);
   CREATE INDEX IF NOT EXISTS idx_engine_accounts_engine ON engine_accounts(engine);
+  CREATE INDEX IF NOT EXISTS idx_token_turns_ts ON token_usage_turns(created_at);
+  CREATE INDEX IF NOT EXISTS idx_token_turns_conv ON token_usage_turns(conversation_id);
+  CREATE INDEX IF NOT EXISTS idx_token_turns_msg ON token_usage_turns(message_id);
+  CREATE INDEX IF NOT EXISTS idx_token_turns_agy ON token_usage_turns(agy_id);
 `);
 
 // Safe migration for agy_id and worktree columns
@@ -210,6 +236,9 @@ try {
 } catch {}
 try {
   db.exec('ALTER TABLE conversations ADD COLUMN account_id TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE messages ADD COLUMN token_usage TEXT');
 } catch {}
 
 // Repository helpers
@@ -387,7 +416,7 @@ export const dbRepo = {
     db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(Date.now(), conversationId);
   },
 
-  updateMessage(id, { content, status, conversationId, role = 'assistant', engine, model }) {
+  updateMessage(id, { content, status, conversationId, role = 'assistant', engine, model, tokenUsage }) {
     let res;
     if (content !== undefined && status !== undefined) {
       res = db.prepare('UPDATE messages SET content = ?, status = ? WHERE id = ?').run(content, status, id);
@@ -403,13 +432,18 @@ export const dbRepo = {
         id
       );
     }
+    if (tokenUsage !== undefined) {
+      const serialized = tokenUsage ? (typeof tokenUsage === 'string' ? tokenUsage : JSON.stringify(tokenUsage)) : null;
+      db.prepare('UPDATE messages SET token_usage = ? WHERE id = ?').run(serialized, id);
+    }
     // If the message row was missing for any reason, safely insert it
     if (res && res.changes === 0 && conversationId) {
       const now = Date.now();
+      const serialized = tokenUsage ? (typeof tokenUsage === 'string' ? tokenUsage : JSON.stringify(tokenUsage)) : null;
       db.prepare(`
-        INSERT OR IGNORE INTO messages (id, conversation_id, role, content, created_at, status, engine, model)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, conversationId, role, content || '', now, status || 'done', engine ?? null, model ?? null);
+        INSERT OR IGNORE INTO messages (id, conversation_id, role, content, created_at, status, engine, model, token_usage)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, conversationId, role, content || '', now, status || 'done', engine ?? null, model ?? null, serialized);
     }
   },
 
@@ -420,6 +454,15 @@ export const dbRepo = {
   getMessagesByConversation(conversationId) {
     const messages = db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC').all(conversationId);
     for (const msg of messages) {
+      if (msg.token_usage) {
+        try {
+          msg.tokenUsage = JSON.parse(msg.token_usage);
+        } catch {
+          msg.tokenUsage = null;
+        }
+      } else {
+        msg.tokenUsage = null;
+      }
       const rawSteps = db.prepare('SELECT * FROM steps WHERE message_id = ? ORDER BY step_index ASC').all(msg.id);
       msg.steps = rawSteps.map((step) => {
         let parsedParams = null;
@@ -736,6 +779,107 @@ export const dbRepo = {
 
     const total = db.prepare('SELECT COUNT(*) AS cnt FROM usage_events WHERE created_at >= ?').get(sinceTimestamp)?.cnt || 0;
     return { total, byUser, byModel, byProject };
+  },
+
+  // ==================== Token Usage Analytics ====================
+  upsertTokenUsageTurn({
+    id,
+    source = 'live',
+    agyId = null,
+    conversationId = null,
+    messageId = null,
+    projectId = null,
+    userId = 'superadmin',
+    engine = 'gemini',
+    modeKey,
+    isOrchestrator = false,
+    primaryModel = null,
+    models = null,
+    stepsCount = 0,
+    toolCallsCount = 0,
+    inputTokens = 0,
+    cacheReadTokens = 0,
+    cacheCreateTokens = 0,
+    outputTokens = 0,
+    createdAt = Date.now()
+  }) {
+    const modelsJson = models ? (typeof models === 'string' ? models : JSON.stringify(models)) : null;
+    db.prepare(`
+      INSERT INTO token_usage_turns (
+        id, source, agy_id, conversation_id, message_id, project_id, user_id,
+        engine, mode_key, is_orchestrator, primary_model, models_json,
+        steps_count, tool_calls_count, input_tokens, cache_read_tokens, cache_create_tokens, output_tokens, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        conversation_id = COALESCE(excluded.conversation_id, token_usage_turns.conversation_id),
+        message_id = COALESCE(excluded.message_id, token_usage_turns.message_id),
+        project_id = COALESCE(excluded.project_id, token_usage_turns.project_id),
+        user_id = COALESCE(excluded.user_id, token_usage_turns.user_id),
+        mode_key = excluded.mode_key,
+        is_orchestrator = excluded.is_orchestrator,
+        primary_model = excluded.primary_model,
+        models_json = excluded.models_json,
+        steps_count = excluded.steps_count,
+        tool_calls_count = excluded.tool_calls_count,
+        input_tokens = excluded.input_tokens,
+        cache_read_tokens = excluded.cache_read_tokens,
+        cache_create_tokens = excluded.cache_create_tokens,
+        output_tokens = excluded.output_tokens,
+        created_at = CASE WHEN excluded.created_at > 0 THEN excluded.created_at ELSE token_usage_turns.created_at END
+    `).run(
+      id,
+      source,
+      agyId,
+      conversationId,
+      messageId,
+      projectId,
+      userId || 'superadmin',
+      engine || 'gemini',
+      modeKey || primaryModel || 'unknown',
+      isOrchestrator ? 1 : 0,
+      primaryModel,
+      modelsJson,
+      Math.max(0, Math.round(Number(stepsCount) || 0)),
+      Math.max(0, Math.round(Number(toolCallsCount) || 0)),
+      Math.max(0, Math.round(Number(inputTokens) || 0)),
+      Math.max(0, Math.round(Number(cacheReadTokens) || 0)),
+      Math.max(0, Math.round(Number(cacheCreateTokens) || 0)),
+      Math.max(0, Math.round(Number(outputTokens) || 0)),
+      typeof createdAt === 'number' && !Number.isNaN(createdAt) ? createdAt : Date.now()
+    );
+  },
+
+  getTokenUsageTurns(sinceTimestamp = 0) {
+    return db.prepare(`
+      SELECT *
+      FROM token_usage_turns
+      WHERE created_at >= ?
+      ORDER BY created_at DESC
+    `).all(sinceTimestamp || 0);
+  },
+
+  getConversationsAgyMap() {
+    return db.prepare(`
+      SELECT id, agy_id, project_id, owner_user_id, engine, model, planner_model, executor_model
+      FROM conversations
+      WHERE agy_id IS NOT NULL AND agy_id != ''
+    `).all();
+  },
+
+  getAssistantMessagesForConversation(conversationId) {
+    return db.prepare(`
+      SELECT id, created_at, status, token_usage
+      FROM messages
+      WHERE conversation_id = ? AND role = 'assistant'
+      ORDER BY created_at ASC
+    `).all(conversationId);
+  },
+
+  setMessageTokenUsage(messageId, tokenUsage) {
+    if (!messageId || !tokenUsage) return;
+    const serialized = typeof tokenUsage === 'string' ? tokenUsage : JSON.stringify(tokenUsage);
+    db.prepare('UPDATE messages SET token_usage = ? WHERE id = ?').run(serialized, messageId);
   },
 
   // ==================== Chat Uploads Ownership ====================

@@ -37,6 +37,8 @@ import { AIEngine, Project, QueuedTurn, SecretPayload } from '../types.ts';
 import { uploadChatFiles } from '../services/api.ts';
 import { AgentPlan } from '../services/agentPlan.ts';
 import { AgentPlanCard } from './AgentPlanCard.tsx';
+import { ExtractedQuestion } from '../services/interactiveQuestions.ts';
+import { InteractiveQuestionsCard } from './InteractiveQuestionsCard.tsx';
 import { SessionContextInfo, formatTokensRu } from '../services/sessionContext.ts';
 import { getActiveJokes, loadServerJokes, pickNextJokeIndex } from '../services/agentHumor.ts';
 
@@ -77,6 +79,12 @@ interface PromptInputProps {
   isRunning: boolean;
   runningStatus?: RunningStatusInfo | null;
   activePlan?: AgentPlan | null;
+  activeQuestionDock?: {
+    messageId: string;
+    agentLabel: string;
+    questions: ExtractedQuestion[];
+  } | null;
+  onAnswerQuestion?: (answerText: string) => void;
   disabled?: boolean;
   isChatMode?: boolean;
   isReadOnlyMode?: boolean;
@@ -151,6 +159,8 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   isRunning,
   runningStatus = null,
   activePlan = null,
+  activeQuestionDock = null,
+  onAnswerQuestion,
   disabled,
   isChatMode,
   isReadOnlyMode = false,
@@ -959,6 +969,18 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         />
       )}
 
+      {/* Docked Interactive Question Card (pinned above input composer when agent awaits user choice) */}
+      {!isRunning && activeQuestionDock && activeQuestionDock.questions.length > 0 && (
+        <InteractiveQuestionsCard
+          key={activeQuestionDock.messageId}
+          questions={activeQuestionDock.questions}
+          variant="dock"
+          agentLabel={activeQuestionDock.agentLabel}
+          disabled={isRunning || isReadOnlyMode}
+          onSelectOption={onAnswerQuestion}
+        />
+      )}
+
       {/* Queued Prompts Panel (shown when 1+ tasks are queued for this conversation) */}
       {queuedTurns.length > 0 && (
         <div
@@ -1379,6 +1401,8 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                   : projectName && !isChatMode
                   ? `Добавить следующее задание в очередь для «${projectName}»... (Enter — в очередь)`
                   : 'Добавить следующее сообщение в очередь... (Enter — в очередь)'
+                : activeQuestionDock && activeQuestionDock.questions.length > 0
+                ? 'Ответьте на вопрос агента выше — или напишите своё'
                 : isMobileKeyboard()
                 ? (projectName && !isChatMode ? `Задача для «${projectName}»...` : 'Сообщение...')
                 : isChatMode

@@ -25,6 +25,7 @@ import { Project, ConversationDetail, AIEngine, SecretPayload, QueuedTurn } from
 import { MessageCard } from './MessageCard.tsx';
 import { PromptInput, RunningStatusInfo } from './PromptInput.tsx';
 import { extractAgentPlan } from '../services/agentPlan.ts';
+import { extractInteractiveQuestions } from '../services/interactiveQuestions.ts';
 import { computeSessionContext } from '../services/sessionContext.ts';
 
 interface ChatAreaProps {
@@ -254,6 +255,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     if (!isRunning || !activeMsg) return null;
     return extractAgentPlan(activeMsg.steps);
   }, [isRunning, activeMsg]);
+
+  const activeQuestionDock = useMemo(() => {
+    if (isRunning || messages.length === 0) return null;
+    const lastMsg = messages[messages.length - 1];
+    if (!lastMsg || lastMsg.role !== 'assistant' || lastMsg.status === 'streaming') return null;
+    const extracted = extractInteractiveQuestions(lastMsg.content || '', lastMsg.steps);
+    if (!extracted.length) return null;
+    const rawLabel = lastMsg.model || (lastMsg.engine === 'claude' ? 'Claude' : lastMsg.engine === 'openai' ? 'OpenAI' : 'Агент');
+    const cleanLabel = String(rawLabel).replace(/\s*\((?:Low|Medium|High|XHigh|Max)\)\s*$/i, '').trim() || 'Агент';
+    return {
+      messageId: lastMsg.id,
+      agentLabel: cleanLabel,
+      questions: extracted
+    };
+  }, [isRunning, messages]);
 
   const sessionContext = useMemo(
     () => computeSessionContext(conversation, selectedEngine, selectedModel, isChat),
@@ -848,6 +864,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       ? () => onSendPrompt(prevUserPrompt)
                       : undefined
                   }
+                  suppressInteractiveQuestions={activeQuestionDock?.messageId === msg.id}
                   onSelectOption={(optionText) => {
                     if (!isRunning) {
                       onSendPrompt(optionText);
@@ -889,6 +906,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           isRunning={isRunning}
           runningStatus={runningStatus}
           activePlan={activePlan}
+          activeQuestionDock={activeQuestionDock}
+          onAnswerQuestion={(answerText) => {
+            if (!isRunning) {
+              onSendPrompt(answerText);
+            }
+          }}
           isChatMode={isChat}
           isReadOnlyMode={isReadOnlyMode}
           projectName={!isChat ? project?.name : undefined}

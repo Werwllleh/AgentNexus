@@ -172,6 +172,101 @@ export interface AdminCatalog {
   };
 }
 
+export interface MessageTokenUsageModel {
+  label?: string;
+  steps: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+}
+
+export interface MessageTokenUsage {
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheCreateTokens?: number;
+  outputTokens: number;
+  stepsCount: number;
+  isOrchestrator?: boolean;
+  models?: Record<string, MessageTokenUsageModel>;
+}
+
+export interface TokenAnalyticsSummary {
+  totalTurns: number;
+  workTurns: number;
+  totalSteps: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheCreateTokens: number;
+  outputTokens: number;
+  cacheHitRate: number;
+}
+
+export interface TokenModeComparisonRow {
+  modeKey: string;
+  label: string;
+  isOrchestrator: boolean;
+  turns: number;
+  totalSteps: number;
+  avgSteps: number;
+  inputPerTurn: number;
+  cachePerTurn: number;
+  outputPerTurn: number;
+  inputPer10Steps: number;
+  cachePer10Steps: number;
+  outputPer10Steps: number;
+  nonCachedPer10Steps: number;
+  cacheHitRate: number;
+  modelBreakdown: Array<{
+    model: string;
+    label: string;
+    stepsPer10: number;
+    inputPer10: number;
+    cachePer10: number;
+    outputPer10: number;
+    cacheHitRate: number;
+  }>;
+}
+
+export interface TokenByModelRow {
+  model: string;
+  label: string;
+  turns: number;
+  steps: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  nonCachedTokens: number;
+  cacheHitRate: number;
+}
+
+export interface TokenByProjectRow {
+  projectId: string;
+  turns: number;
+  steps: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  nonCachedTokens: number;
+  cacheHitRate: number;
+}
+
+export interface TokenByDayRow {
+  date: string;
+  turns: number;
+  steps: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+}
+
+export interface TokenAnalyticsData {
+  summary: TokenAnalyticsSummary;
+  modeComparison: TokenModeComparisonRow[];
+  byModel: TokenByModelRow[];
+  byProject: TokenByProjectRow[];
+  byDay: TokenByDayRow[];
+}
+
 export interface UsageStatsResponse {
   range: string;
   total: number;
@@ -185,6 +280,14 @@ export interface UsageStatsResponse {
   }>;
   byModel: Array<{ engine: string; model: string; requests: number }>;
   byProject: Array<{ project_id: string; requests: number }>;
+  tokens?: TokenAnalyticsData;
+  syncInfo?: {
+    scannedFiles: number;
+    updatedFiles: number;
+    importedTurns: number;
+    updatedMessages: number;
+    cached?: boolean;
+  };
 }
 
 export interface UserProfileData {
@@ -262,6 +365,7 @@ export interface Message {
   status: 'done' | 'streaming' | 'stopped' | 'error';
   engine?: string | null;
   model?: string | null;
+  tokenUsage?: MessageTokenUsage | null;
   steps?: Step[];
 }
 

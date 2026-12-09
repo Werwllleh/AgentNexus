@@ -23,6 +23,7 @@ import {
 } from './sessionManager.js';
 import { scanProjects } from './projectManager.js';
 import { engineRegistry } from './engines/engineRegistry.js';
+import { syncAgyTranscripts, getTokenAnalytics } from './tokenStatsManager.js';
 import { accountManager } from './accountManager.js';
 import { telegramBot } from './telegramBot.js';
 import { logSecurityIncident } from './guardrails.js';
@@ -517,7 +518,7 @@ export function createAdminRouter() {
     }
   });
 
-  // Usage Statistics (24h / 7d / 30d)
+  // Usage & Token Statistics (24h / 7d / 30d / all)
   router.get('/stats', (req, res) => {
     try {
       const range = String(req.query.range || '7d');
@@ -527,9 +528,21 @@ export function createAdminRouter() {
         '7d': 7 * 24 * 60 * 60 * 1000,
         '30d': 30 * 24 * 60 * 60 * 1000
       };
-      const windowMs = msMap[range] || msMap['7d'];
-      const stats = dbRepo.getUsageStats(now - windowMs);
-      res.json({ range, ...stats });
+      const sinceTs = range === 'all' ? 0 : now - (msMap[range] || msMap['7d']);
+      const syncInfo = syncAgyTranscripts();
+      const stats = dbRepo.getUsageStats(sinceTs);
+      const tokens = getTokenAnalytics({ sinceTimestamp: sinceTs });
+      res.json({ range, ...stats, tokens, syncInfo });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Force resync all agy transcript logs into token statistics DB
+  router.post('/stats/sync', (req, res) => {
+    try {
+      const syncInfo = syncAgyTranscripts({ force: true });
+      res.json({ success: true, ...syncInfo });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }

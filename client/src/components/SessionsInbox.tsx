@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Search,
   X,
@@ -18,6 +18,7 @@ import {
   ListOrdered
 } from 'lucide-react';
 import { Conversation, Project } from '../types.ts';
+import { buildSessionHref } from '../services/sessionUrl.ts';
 
 function formatRelativeCompact(timestamp?: number): string {
   if (!timestamp) return '';
@@ -69,6 +70,7 @@ interface SessionsInboxProps {
   project: Project | null;
   projects: Project[];
   sessions: Conversation[];
+  allSessions?: Conversation[];
   selectedConversationId: string | null;
   onSelectProject: (projectId: string) => void;
   onOpenSession: (conv: Conversation) => void;
@@ -83,6 +85,7 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
   project,
   projects,
   sessions,
+  allSessions = [],
   selectedConversationId,
   onSelectProject,
   onOpenSession,
@@ -92,28 +95,106 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
   onOpenDirectoryPicker,
   isLoading = false
 }) => {
+  const [inboxScope, setInboxScope] = useState<'projects' | 'recent'>('projects');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'waiting'>('all');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const projectsStripRef = useRef<HTMLDivElement>(null);
 
-  // Sessions are strictly scoped to the selected project
-  const filteredSessions = useMemo(() => {
+  const isRecentScope = inboxScope === 'recent';
+
+  // Scroll horizontal project strip back to start when selected project changes so it's always first & visible
+  useEffect(() => {
+    if (project?.id && projectsStripRef.current) {
+      projectsStripRef.current.scrollTo({ left: 0, behavior: 'smooth' });
+    }
+  }, [project?.id]);
+
+  const projectNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const p of projects) map[p.id] = p.name;
+    map['chat-general'] = 'AI Чат';
+    return map;
+  }, [projects]);
+
+  // Compute project activity state and sort mobile horizontal strip:
+  // 0: selected project -> 1: projects with running agent -> 2: projects where agent awaits reply -> 3: rest
+  const sortedProjects = useMemo(() => {
+    const runningSet = new Set<string>();
+    const waitingSet = new Set<string>();
+    const latestActivity = new Map<string, number>();
+
+    const source = allSessions.length > 0 ? allSessions : sessions;
+    for (const s of source) {
+      if (!s.project_id) continue;
+      const ts = s.updated_at || s.created_at || 0;
+      if (ts > (latestActivity.get(s.project_id) || 0)) {
+        latestActivity.set(s.project_id, ts);
+      }
+      if (s.isRunning || s.status === 'running') {
+        runningSet.add(s.project_id);
+      } else if (s.status !== 'error') {
+        waitingSet.add(s.project_id);
+      }
+    }
+
+    return projects
+      .map((p, idx) => {
+        const isSelected = project?.id === p.id;
+        const isRunning = Boolean(p.hasRunningSession || runningSet.has(p.id));
+        const isWaiting = !isRunning && waitingSet.has(p.id);
+        const priority = isSelected ? 0 : isRunning ? 1 : isWaiting ? 2 : 3;
+        const sortGroup: 'selected' | 'running' | 'waiting' | 'idle' = isSelected
+          ? 'selected'
+          : isRunning
+          ? 'running'
+          : isWaiting
+          ? 'waiting'
+          : 'idle';
+        return {
+          project: p,
+          idx,
+          priority,
+          sortGroup,
+          isRunning,
+          isWaiting,
+          latestTs: latestActivity.get(p.id) || 0
+        };
+      })
+      .sort((a, b) => {
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        if (a.latestTs !== b.latestTs) return b.latestTs - a.latestTs;
+        return a.idx - b.idx;
+      });
+  }, [projects, project?.id, allSessions, sessions]);
+
+  // Sessions are scoped to selected project, OR global recent across all projects when inboxScope === 'recent'
+  const scopedBaseSessions = useMemo(() => {
+    if (isRecentScope) {
+      const source = allSessions.length > 0 ? allSessions : sessions;
+      return [...source].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+    }
     if (!project) return [];
+    return sessions.filter((s) => s.project_id === project.id);
+  }, [isRecentScope, project, sessions, allSessions]);
+
+  const filteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return sessions.filter((s) => {
-      if (s.project_id !== project.id) return false;
+    return scopedBaseSessions.filter((s) => {
       const isRunning = Boolean(s.isRunning || s.status === 'running');
       if (statusFilter === 'active' && !isRunning) return false;
       if (statusFilter === 'waiting' && isRunning) return false;
       if (!q) return true;
+      const pName = (s.projectName || projectNameById[s.project_id] || s.project_id || '').toLowerCase();
       return (
         (s.title || '').toLowerCase().includes(q) ||
         (s.lastMessagePreview || '').toLowerCase().includes(q) ||
+        (isRecentScope && pName.includes(q)) ||
         (s.worktree_branch || '').toLowerCase().includes(q)
       );
     });
-  }, [project, sessions, statusFilter, searchQuery]);
+  }, [scopedBaseSessions, statusFilter, searchQuery, projectNameById, isRecentScope]);
 
   const activeSessions = useMemo(
     () => filteredSessions.filter((s) => s.isRunning || s.status === 'running'),
@@ -125,12 +206,9 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
     [filteredSessions]
   );
 
-  const totalActiveInProject = useMemo(
-    () =>
-      project
-        ? sessions.filter((s) => s.project_id === project.id && (s.isRunning || s.status === 'running')).length
-        : 0,
-    [project, sessions]
+  const totalActiveInScope = useMemo(
+    () => scopedBaseSessions.filter((s) => s.isRunning || s.status === 'running').length,
+    [scopedBaseSessions]
   );
 
   const renderSessionRow = (conv: Conversation) => {
@@ -139,7 +217,9 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
     const isStopped = conv.lastMessageStatus === 'stopped';
     const isSelected = conv.id === selectedConversationId;
     const isDeleting = deletingId === conv.id;
-    const projLabel = project?.name || conv.projectName || conv.project_id;
+    const projLabel = isRecentScope
+      ? conv.projectName || projectNameById[conv.project_id] || conv.project_id
+      : project?.name || conv.projectName || conv.project_id;
     const initial = projLabel.trim().charAt(0).toUpperCase() || 'S';
 
     if (isDeleting) {
@@ -184,21 +264,19 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
     }
 
     return (
-      <div
+      <a
         key={conv.id}
-        role="button"
-        tabIndex={0}
+        href={buildSessionHref(conv.id)}
         data-testid={`inbox-session-item-${conv.id}`}
+        data-session-id={conv.id}
         data-project-id={conv.project_id}
         data-session-state={isRunning ? 'active' : 'waiting'}
-        onClick={() => onOpenSession(conv)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onOpenSession(conv);
-          }
+        onClick={(e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+          e.preventDefault();
+          onOpenSession(conv);
         }}
-        className={`w-full text-left px-3.5 py-3 flex items-start gap-3 border-b border-zinc-100 dark:border-white/5 transition active:bg-zinc-100 dark:active:bg-zinc-800/70 cursor-pointer ${
+        className={`w-full text-left px-3.5 py-3 flex items-start gap-3 border-b border-zinc-100 dark:border-white/5 transition active:bg-zinc-100 dark:active:bg-zinc-800/70 cursor-pointer no-underline ${
           isSelected
             ? 'bg-indigo-50/70 dark:bg-indigo-500/10'
             : 'bg-white dark:bg-[#090a10] hover:bg-zinc-50 dark:hover:bg-zinc-900/60'
@@ -233,6 +311,7 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
                   type="button"
                   data-testid={`inbox-delete-session-btn-${conv.id}`}
                   onClick={(e) => {
+                    e.preventDefault();
                     e.stopPropagation();
                     setDeletingId(conv.id);
                   }}
@@ -272,10 +351,15 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
             <span>{conv.lastMessagePreview || 'Нажмите, чтобы открыть диалог'}</span>
           </div>
 
-          {/* Branch & Queue footer */}
-          {(conv.worktree_branch || project?.gitBranch || (conv.queuedCount ?? 0) > 0) && (
+          {/* Project / Branch & Queue footer */}
+          {(isRecentScope || conv.worktree_branch || project?.gitBranch || (conv.queuedCount ?? 0) > 0) && (
             <div className="mt-1.5 flex items-center gap-2 text-[11px] text-zinc-400 dark:text-zinc-500 font-mono truncate">
-              {(conv.worktree_branch || project?.gitBranch) && (
+              {isRecentScope && (
+                <span className="inline-flex items-center gap-1 font-sans font-medium text-zinc-500 dark:text-zinc-400 truncate">
+                  {projLabel}
+                </span>
+              )}
+              {(conv.worktree_branch || (!isRecentScope && project?.gitBranch)) && (
                 <span className="inline-flex items-center gap-1 truncate">
                   <GitBranch className="w-2.5 h-2.5 shrink-0" />
                   <span className="truncate">{conv.worktree_branch || project?.gitBranch}</span>
@@ -290,7 +374,7 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
             </div>
           )}
         </div>
-      </div>
+      </a>
     );
   };
 
@@ -299,49 +383,92 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
       data-testid="mobile-sessions-inbox"
       className="flex-1 flex flex-col h-full min-h-0 bg-white dark:bg-[#090a10] relative overflow-hidden"
     >
-      {/* Horizontal Project Switcher Strip (hidden in chat-only mode when user has no projects and cannot add folders) */}
+      {/* Top Scope Switcher: Проекты | Последние */}
       {(projects.length > 0 || onOpenDirectoryPicker) && (
-      <div className="px-3 pt-2.5 pb-2 border-b border-zinc-100 dark:border-white/5 bg-[#f8f9fb] dark:bg-[#0d0f16] shrink-0">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {projects.map((p) => {
-            const isActive = project?.id === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                data-testid={`mobile-project-pill-${p.id}`}
-                onClick={() => onSelectProject(p.id)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition shrink-0 flex items-center gap-1.5 cursor-pointer ${
-                  isActive
-                    ? 'bg-indigo-600 text-white shadow-2xs'
-                    : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-200/80 dark:border-white/10'
-                }`}
-              >
-                {p.hasRunningSession && (
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full animate-pulse ${
-                      isActive ? 'bg-white' : 'bg-indigo-500'
-                    }`}
-                  />
-                )}
-                <span>{p.name}</span>
-              </button>
-            );
-          })}
-          {onOpenDirectoryPicker && (
+        <div className="px-3 pt-2.5 pb-2 border-b border-zinc-100 dark:border-white/5 bg-[#f8f9fb] dark:bg-[#0d0f16] shrink-0 space-y-2">
+          <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-zinc-200/60 dark:bg-white/[0.05] border border-zinc-200/70 dark:border-white/[0.06] text-xs">
             <button
               type="button"
-              data-testid="inbox-add-project-btn"
-              onClick={onOpenDirectoryPicker}
-              className="p-1.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-white/10 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 shrink-0 cursor-pointer"
-              title="Добавить проект"
-              aria-label="Добавить проект"
+              data-testid="inbox-scope-projects"
+              onClick={() => setInboxScope('projects')}
+              className={`py-1.5 px-2.5 rounded-lg font-medium transition cursor-pointer ${
+                inboxScope === 'projects'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
             >
-              <FolderPlus className="w-4 h-4" />
+              Проекты
             </button>
+            <button
+              type="button"
+              data-testid="inbox-scope-recent"
+              onClick={() => setInboxScope('recent')}
+              className={`py-1.5 px-2.5 rounded-lg font-medium transition cursor-pointer ${
+                inboxScope === 'recent'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs'
+                  : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              Последние
+            </button>
+          </div>
+
+          {/* Horizontal Project Switcher Strip (only shown in "Проекты" scope, never in "Последние") */}
+          {!isRecentScope && (
+            <div
+              ref={projectsStripRef}
+              data-testid="mobile-projects-strip"
+              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+            >
+              {sortedProjects.map(({ project: p, sortGroup, isRunning, isWaiting }) => {
+                const isActive = project?.id === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    data-testid={`mobile-project-pill-${p.id}`}
+                    data-project-pill="true"
+                    data-project-id={p.id}
+                    data-project-sort-group={sortGroup}
+                    onClick={() => onSelectProject(p.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-medium transition shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                      isActive
+                        ? 'bg-indigo-600 text-white shadow-2xs'
+                        : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-200/80 dark:border-white/10'
+                    }`}
+                  >
+                    {isRunning ? (
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                          isActive ? 'bg-white' : 'bg-indigo-500'
+                        }`}
+                      />
+                    ) : isWaiting ? (
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          isActive ? 'bg-emerald-200' : 'bg-emerald-500'
+                        }`}
+                      />
+                    ) : null}
+                    <span>{p.name}</span>
+                  </button>
+                );
+              })}
+              {onOpenDirectoryPicker && (
+                <button
+                  type="button"
+                  data-testid="inbox-add-project-btn"
+                  onClick={onOpenDirectoryPicker}
+                  className="p-1.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-white/10 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 shrink-0 cursor-pointer"
+                  title="Добавить проект"
+                  aria-label="Добавить проект"
+                >
+                  <FolderPlus className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           )}
         </div>
-      </div>
       )}
 
       {/* Header: Project Name + Session count + quick actions */}
@@ -349,16 +476,16 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
         <div className="flex items-center justify-between gap-2 mb-2.5">
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="text-xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100 truncate">
-              {project ? project.name : 'Проекты'}
+              {isRecentScope ? 'Последние сессии' : project ? project.name : 'Проекты'}
             </h1>
-            {project && (
+            {(project || isRecentScope) && (
               <span className="inline-flex items-center justify-center min-w-[22px] h-5.5 px-1.5 rounded-full bg-indigo-600 text-white text-xs font-semibold tabular-nums shrink-0">
                 {filteredSessions.length}
               </span>
             )}
           </div>
 
-          {project && (
+          {(project || isRecentScope) && (
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
@@ -369,11 +496,11 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
                     ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400'
                     : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'
                 }`}
-                title="Поиск сессий проекта"
+                title={isRecentScope ? 'Поиск последних сессий' : 'Поиск сессий проекта'}
               >
                 <Search className="w-4.5 h-4.5" />
               </button>
-              {onOpenImportSession && (
+              {!isRecentScope && project && onOpenImportSession && (
                 <button
                   type="button"
                   onClick={onOpenImportSession}
@@ -389,7 +516,7 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
         </div>
 
         {/* Collapsible Search input */}
-        {searchOpen && project && (
+        {searchOpen && (project || isRecentScope) && (
           <div className="relative mb-2.5">
             <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -397,7 +524,7 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               autoFocus
-              placeholder={`Поиск в ${project.name}...`}
+              placeholder={isRecentScope ? 'Поиск по всем проектам...' : `Поиск в ${project?.name || ''}...`}
               className="w-full pl-9 pr-8 py-2 rounded-xl text-xs bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-hidden focus:border-indigo-500"
             />
             {searchQuery && (
@@ -413,13 +540,13 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
         )}
 
         {/* Segmented Filter Tabs: Все | Активные | Ждут вас */}
-        {project && (
-          <div className="inline-flex items-center p-0.5 rounded-xl bg-zinc-100 dark:bg-zinc-900">
+        {(project || isRecentScope) && (
+          <div className="inline-flex items-center p-0.5 rounded-xl bg-zinc-100 dark:bg-zinc-900 max-w-full overflow-x-auto no-scrollbar">
             <button
               type="button"
               data-testid="inbox-tab-all"
               onClick={() => setStatusFilter('all')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                 statusFilter === 'all'
                   ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs'
                   : 'text-zinc-500 dark:text-zinc-400'
@@ -431,16 +558,16 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
               type="button"
               data-testid="inbox-tab-active"
               onClick={() => setStatusFilter('active')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1 cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                 statusFilter === 'active'
                   ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs'
                   : 'text-zinc-500 dark:text-zinc-400'
               }`}
             >
               <span>Активные</span>
-              {totalActiveInProject > 0 && (
+              {totalActiveInScope > 0 && (
                 <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-indigo-600 text-white text-[10px] font-semibold">
-                  {totalActiveInProject}
+                  {totalActiveInScope}
                 </span>
               )}
             </button>
@@ -448,7 +575,7 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
               type="button"
               data-testid="inbox-tab-waiting"
               onClick={() => setStatusFilter('waiting')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                 statusFilter === 'waiting'
                   ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs'
                   : 'text-zinc-500 dark:text-zinc-400'
@@ -460,9 +587,9 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
         )}
       </div>
 
-      {/* Scrollable Project-Scoped Sessions List */}
+      {/* Scrollable Project-Scoped or Recent Sessions List */}
       <div className="flex-1 min-h-0 overflow-y-auto pb-20 overscroll-contain">
-        {!project ? (
+        {!project && !isRecentScope ? (
           <div className="p-4 space-y-2">
             <div className="text-xs text-zinc-500 dark:text-zinc-400 mb-2">
               {isLoading && projects.length === 0
@@ -523,8 +650,14 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
           </div>
         ) : filteredSessions.length === 0 ? (
           <div className="py-16 px-6 text-center text-xs text-zinc-400 dark:text-zinc-500">
-            В проекте «{project.name}» пока нет сессий. Нажмите «+» внизу, чтобы начать новый диалог.
+            {isRecentScope
+              ? 'Пока нет недавних сессий.'
+              : `В проекте «${project?.name || ''}» пока нет сессий. Нажмите «+» внизу, чтобы начать новый диалог.`}
           </div>
+        ) : isRecentScope ? (
+          <section data-testid="inbox-group-recent">
+            {filteredSessions.map(renderSessionRow)}
+          </section>
         ) : (
           <>
             {/* Active Group ("Активные") */}

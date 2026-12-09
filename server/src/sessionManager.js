@@ -9,6 +9,10 @@ import { inspectCrossProjectBoundary, buildProjectScopeDirective } from './proje
 import { engineRegistry } from './engines/engineRegistry.js';
 import { accountManager } from './accountManager.js';
 import {
+  syncLatestAgyTurnForMessage,
+  recordDirectTurnTokenUsage
+} from './tokenStatsManager.js';
+import {
   canAccessProject,
   canAccessConversation,
   checkUserQuota,
@@ -1261,6 +1265,10 @@ export async function startTurn({
     prompt: displayPrompt,
     engine: engineInstance.id,
     accountId: activeAccountId,
+    accountProfileDir: activeAccountCtx?.envOverrides?.HOME || null,
+    agyId: safeResumeId || null,
+    tokenUsage: null,
+    directTokenAccum: { steps: 0, input: 0, cacheRead: 0, cacheCreate: 0, output: 0 },
     model: effectiveModel,
     modelDisplayName,
     engineInstance,
@@ -1401,10 +1409,47 @@ export async function startTurn({
         }
       }
 
+      // Sync final turn token usage if not yet captured
+      if (!sessionData.tokenUsage) {
+        try {
+          if (sessionData.engine === 'gemini' && sessionData.agyId) {
+            sessionData.tokenUsage = syncLatestAgyTurnForMessage({
+              agyId: sessionData.agyId,
+              conversationId: sessionData.conversationId,
+              messageId: sessionData.assistantMessageId,
+              projectId: sessionData.projectId,
+              userId: sessionData.ownerUserId || sessionData.user?.id || 'superadmin',
+              accountProfileDir: sessionData.accountProfileDir
+            });
+          } else if (sessionData.directTokenAccum) {
+            const acc = sessionData.directTokenAccum;
+            if (acc.input + acc.cacheRead + acc.cacheCreate + acc.output > 0) {
+              sessionData.tokenUsage = recordDirectTurnTokenUsage({
+                conversationId: sessionData.conversationId,
+                messageId: sessionData.assistantMessageId,
+                projectId: sessionData.projectId,
+                userId: sessionData.ownerUserId || sessionData.user?.id || 'superadmin',
+                engine: sessionData.engine,
+                model: sessionData.model || sessionData.modelDisplayName,
+                stepsCount: acc.steps || 1,
+                toolCallsCount: sessionData.stepMap.size,
+                inputTokens: acc.input,
+                cacheReadTokens: acc.cacheRead,
+                cacheCreateTokens: acc.cacheCreate,
+                outputTokens: acc.output
+              });
+            }
+          }
+        } catch (err) {
+          console.warn('[TokenStats] Failed to sync turn usage on close:', err.message);
+        }
+      }
+
       dbRepo.updateMessage(sessionData.assistantMessageId, {
         content: finalContent,
         status: finalStatus,
-        conversationId: sessionData.conversationId
+        conversationId: sessionData.conversationId,
+        ...(sessionData.tokenUsage ? { tokenUsage: sessionData.tokenUsage } : {})
       });
       dbRepo.updateConversation(sessionData.conversationId, {
         status: finalStatus === 'error' ? 'error' : 'idle',
@@ -1426,6 +1471,7 @@ export async function startTurn({
         finalContent,
         engine: sessionData.engine,
         model: sessionData.modelDisplayName,
+        ...(sessionData.tokenUsage ? { tokenUsage: sessionData.tokenUsage } : {}),
         error: finalStatus === 'error' ? finalContent : undefined,
         ...(isQuotaErr ? { isQuotaError: true } : {})
       });
@@ -1471,6 +1517,10 @@ export async function startTurn({
     displayPrompt,
     engine: engineInstance.id,
     accountId: activeAccountId,
+    accountProfileDir: activeAccountCtx?.envOverrides?.HOME || null,
+    agyId: safeResumeId || null,
+    tokenUsage: null,
+    directTokenAccum: { steps: 0, input: 0, cacheRead: 0, cacheCreate: 0, output: 0 },
     model: effectiveModel,
     plannerModel: effectivePlannerModel,
     executorModel: effectiveExecutorModel,
@@ -1560,6 +1610,24 @@ function handleStreamEvent(event, session) {
 
   // Non-Gemini Engine Normalization (Claude Code / OpenAI)
   if (session.engineInstance && session.engineInstance.id !== 'gemini') {
+    // Accumulate direct token usage from Claude / OpenAI raw events
+    const rawUsage = event?.message?.usage || (event?.type === 'result' ? event?.usage : null);
+    if (rawUsage && session.directTokenAccum) {
+      if (event?.type === 'assistant') {
+        session.directTokenAccum.steps += 1;
+        session.directTokenAccum.input += Number(rawUsage.input_tokens) || Number(rawUsage.prompt_tokens) || 0;
+        session.directTokenAccum.cacheRead += Number(rawUsage.cache_read_input_tokens) || Number(rawUsage.cache_read_tokens) || 0;
+        session.directTokenAccum.cacheCreate += Number(rawUsage.cache_creation_input_tokens) || 0;
+        session.directTokenAccum.output += Number(rawUsage.output_tokens) || Number(rawUsage.completion_tokens) || 0;
+      } else if (event?.type === 'result' && session.directTokenAccum.steps === 0) {
+        session.directTokenAccum.steps = Number(event.num_turns) || 1;
+        session.directTokenAccum.input = Number(rawUsage.input_tokens) || Number(rawUsage.prompt_tokens) || 0;
+        session.directTokenAccum.cacheRead = Number(rawUsage.cache_read_input_tokens) || Number(rawUsage.cache_read_tokens) || 0;
+        session.directTokenAccum.cacheCreate = Number(rawUsage.cache_creation_input_tokens) || 0;
+        session.directTokenAccum.output = Number(rawUsage.output_tokens) || Number(rawUsage.completion_tokens) || 0;
+      }
+    }
+
     const norm = session.engineInstance.normalizeEvent(event);
     if (!norm) return;
 
@@ -1705,6 +1773,9 @@ function handleStreamEvent(event, session) {
   // 1. Init event (Gemini)
   if (event.event === 'init') {
     const cid = event.conversation_id;
+    if (cid) {
+      session.agyId = cid;
+    }
     if (cid && session.conversationId) {
       dbRepo.updateConversation(session.conversationId, { agyId: cid });
     }
@@ -1846,10 +1917,27 @@ function handleStreamEvent(event, session) {
       }
     }
 
+    // Sync exact per-turn token usage from agy transcript right on completion
+    if (session.agyId) {
+      try {
+        session.tokenUsage = syncLatestAgyTurnForMessage({
+          agyId: session.agyId,
+          conversationId: convId,
+          messageId: session.assistantMessageId,
+          projectId: session.projectId,
+          userId: session.ownerUserId || session.user?.id || 'superadmin',
+          accountProfileDir: session.accountProfileDir
+        });
+      } catch (err) {
+        console.warn('[TokenStats] Failed to sync turn usage on result:', err.message);
+      }
+    }
+
     dbRepo.updateMessage(session.assistantMessageId, {
       content: finalContent,
       status: 'done',
-      conversationId: convId
+      conversationId: convId,
+      ...(session.tokenUsage ? { tokenUsage: session.tokenUsage } : {})
     });
     dbRepo.updateConversation(convId, { status: 'idle' });
 
@@ -1859,7 +1947,8 @@ function handleStreamEvent(event, session) {
       messageId: session.assistantMessageId,
       finalContent,
       engine: session.engine,
-      model: session.modelDisplayName
+      model: session.modelDisplayName,
+      ...(session.tokenUsage ? { tokenUsage: session.tokenUsage } : {})
     });
 
     broadcast({

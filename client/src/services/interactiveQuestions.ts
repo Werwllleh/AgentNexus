@@ -33,11 +33,12 @@ function stripMarkdown(str: string): string {
  * Parses an individual option string into structured display and submission tokens.
  */
 export function parseOptionItem(optionStr: string): InteractiveOption {
-  const isRecommended = /(?:\(recommended\)|\(рекомендуется\))/i.test(optionStr);
+  const isRecommended = /(?:\(recommended\)|\(рекомендуется\)|\(рекомендую\))/i.test(optionStr);
 
   let clean = optionStr
     .replace(/\(recommended\)/gi, '')
     .replace(/\(рекомендуется\)/gi, '')
+    .replace(/\(рекомендую\)/gi, '')
     .trim();
 
   // Strip leading list bullet if present: "- ", "* ", "- [ ] "
@@ -46,7 +47,7 @@ export function parseOptionItem(optionStr: string): InteractiveOption {
   // Check if starts with a number or letter like "1. ", "1) ", "a) "
   const numMatch = clean.match(/^(\d+|[a-zа-я])[\.\)]\s*(.+)$/i);
   const number = numMatch ? numMatch[1] : null;
-  const contentAfterNum = numMatch ? numMatch[2].trim() : clean;
+  const contentAfterNum = stripMarkdown(numMatch ? numMatch[2].trim() : clean);
 
   // Split title and description if separated by " — " or " : "
   let title = contentAfterNum;
@@ -58,8 +59,8 @@ export function parseOptionItem(optionStr: string): InteractiveOption {
     description = sepMatch[2].trim();
   }
 
-  let cleanTitle = stripMarkdown(title).replace(/[\?:.]+$/, '').trim();
-  let cleanDescription = description ? stripMarkdown(description).replace(/[\?:.]+$/, '').trim() : null;
+  let cleanTitle = stripMarkdown(title).replace(/\*\*/g, '').replace(/[\?:.]+$/, '').trim();
+  let cleanDescription = description ? stripMarkdown(description).replace(/\*\*/g, '').replace(/[\?:.]+$/, '').trim() : null;
 
   const sendValue = cleanDescription ? `${cleanTitle} — ${cleanDescription}` : cleanTitle;
 
@@ -192,10 +193,11 @@ function findNamedVariantDefinitions(fullContent: string): InteractiveOption[] {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // Strip leading markdown heading markers (#, ##, ###) or bullet markers (-, *, •)
+    // Strip leading markdown heading markers (#, ##, ###), bullet markers (-, *, •), or numbered list markers (1., 2))
     const unprefixed = trimmed
       .replace(/^#{1,6}\s+/, '')
       .replace(/^[-*•]\s+/, '')
+      .replace(/^\d+[\.\)]\s+/, '')
       .trim();
 
     // Strip markdown bold/code formatting so both "**Вариант 1. ...**" and "Вариант 1. ..." match uniformly
@@ -211,10 +213,13 @@ function findNamedVariantDefinitions(fullContent: string): InteractiveOption[] {
     const looksLikeHeadingOrBold =
       /^#{1,6}\s+/.test(trimmed) ||
       /^[-*•]\s+\*\*/.test(trimmed) ||
+      /^\d+[\.\)]\s+\*\*/.test(trimmed) ||
       /^\*\*/.test(unprefixed);
     if (!looksLikeHeadingOrBold) continue;
 
-    const rawDesc = parenDesc || tailDesc;
+    const isRecommended = /рекомендуется|рекомендую|recommended/i.test(trimmed);
+    const parenIsOnlyRec = /^(?:рекомендуется|рекомендую|recommended)$/i.test(parenDesc);
+    const rawDesc = (parenIsOnlyRec ? tailDesc : parenDesc || tailDesc) || '';
     const desc = rawDesc ? rawDesc.replace(/[.:\s]+$/, '').trim() : null;
     const key = title.toLowerCase();
     if (!seen.has(key)) {
@@ -225,7 +230,7 @@ function findNamedVariantDefinitions(fullContent: string): InteractiveOption[] {
         number: null,
         title,
         description: desc,
-        isRecommended: /рекомендуется|recommended/i.test(trimmed),
+        isRecommended,
         sendValue: desc ? `${title} — ${desc}` : title
       });
     }
@@ -588,8 +593,9 @@ export function extractInteractiveQuestions(
 
   // 3. Classic Markdown single choice block (explicit decision header + non-question options)
   const lines = content.trim().split('\n');
-  const listItems: { num: string | null; rawText: string; fullLine: string }[] = [];
+  const rawListItems: { num: string | null; rawText: string; fullLine: string; indent: number }[] = [];
   let questionHeader = '';
+  let trailingQuestionLine = '';
   let inList = false;
 
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -600,35 +606,61 @@ export function extractInteractiveQuestions(
       continue;
     }
 
+    const indent = (rawLine.match(/^(\s*)/)?.[1] || '').length;
     const numMatch = line.match(/^(\d+)[\.\)]\s+(.+)$/);
     const bulletMatch = line.match(/^[\-\*•]\s+(?:\[[\sx]\]\s*)?(.+)$/);
 
     if (numMatch || bulletMatch) {
       const text = numMatch ? numMatch[2].trim() : bulletMatch![1].trim();
       const num = numMatch ? numMatch[1] : null;
-      listItems.unshift({ num, rawText: text, fullLine: line });
+      rawListItems.unshift({ num, rawText: text, fullLine: line, indent });
       inList = true;
+    } else if (!inList && isItemAQuestion(line) && !trailingQuestionLine) {
+      trailingQuestionLine = stripMarkdown(line).replace(/^[#*>\-\s]+/, '').trim();
     } else if (inList) {
       if (isChoiceHeader(line)) {
-        questionHeader = line.replace(/^[#*>\-\s]+/, '').trim();
+        questionHeader = stripMarkdown(line).replace(/^[#*>\-\s]+/, '').trim();
       }
       break;
     }
   }
 
+  // Group nested sub-bullets as informative descriptions under their parent top-level option
+  const minIndent = rawListItems.length > 0 ? Math.min(...rawListItems.map((it) => it.indent)) : 0;
+  const listItems: { num: string | null; rawText: string; fullLine: string; subNotes: string[] }[] = [];
+  for (const item of rawListItems) {
+    if (item.indent === minIndent) {
+      listItems.push({ num: item.num, rawText: item.rawText, fullLine: item.fullLine, subNotes: [] });
+    } else if (listItems.length > 0) {
+      const note = stripMarkdown(item.rawText).replace(/[\s]+/g, ' ').trim();
+      if (note) {
+        listItems[listItems.length - 1].subNotes.push(note);
+      }
+    }
+  }
+
   if (listItems.length >= 2 && listItems.length <= 6) {
-    if (!listItems.some((item) => isItemAQuestion(item.rawText)) && !listItems.some((item) => isPathOrCommand(item.rawText)) && questionHeader) {
+    if (!listItems.some((item) => isItemAQuestion(item.rawText)) && !listItems.some((item) => isPathOrCommand(item.rawText)) && (questionHeader || trailingQuestionLine)) {
       const options = listItems
         .map((item) => {
           const optionStr = item.num ? `${item.num}. ${item.rawText}` : item.rawText;
-          return parseOptionItem(optionStr);
+          const parsed = parseOptionItem(optionStr);
+          if (item.subNotes.length > 0) {
+            const subSummary = item.subNotes.join(' ');
+            const combinedDesc = parsed.description
+              ? `${parsed.description}. ${subSummary}`
+              : subSummary;
+            parsed.description =
+              combinedDesc.length > 210 ? `${combinedDesc.slice(0, 207).trim()}…` : combinedDesc;
+          }
+          return parsed;
         })
         .filter((o) => o.title.length > 0);
 
       if (options.length >= 2) {
         return [{
           id: 'md-question',
-          question: questionHeader,
+          question: trailingQuestionLine || questionHeader,
           options,
           isMultiSelect: false,
           allowCustomInput: true,

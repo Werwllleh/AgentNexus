@@ -13,6 +13,7 @@ import { WebSocketServer } from 'ws';
 import { scanProjects, getProjectById, CHAT_PROJECT_ID } from './projectManager.js';
 import { dbRepo } from './db.js';
 import { getAllJokes, startJokesScheduler } from './jokesManager.js';
+import { syncAgyTranscripts } from './tokenStatsManager.js';
 import {
   initAuth,
   attemptLogin,
@@ -1496,6 +1497,14 @@ const PORT = process.env.PORT || 3050;
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[Gemini Project Management] Server listening on http://0.0.0.0:${PORT}`);
   startJokesScheduler();
+  setTimeout(() => {
+    try {
+      const res = syncAgyTranscripts();
+      console.log(`[TokenStats] Initial agy transcript sync: ${res.scannedFiles} files, ${res.importedTurns} turns, ${res.updatedMessages} messages updated`);
+    } catch (err) {
+      console.warn('[TokenStats] Initial sync failed:', err.message);
+    }
+  }, 1500).unref?.();
 });
 
 function gracefulShutdown() {
