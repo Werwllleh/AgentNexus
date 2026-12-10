@@ -12,10 +12,22 @@ import {
   Loader2,
   CheckCircle2,
   ListOrdered,
-  Link2
+  Link2,
+  Archive,
+  ArchiveRestore,
+  MoreHorizontal,
+  Pin
 } from 'lucide-react';
 import { Project, Conversation } from '../types.ts';
 import { buildSessionHref, buildSessionAbsoluteUrl } from '../services/sessionUrl.ts';
+import {
+  SessionContextMenu,
+  getCanonicalSessionId,
+  isConversationArchived,
+  isConversationPinned,
+  isConversationReviewed,
+  isConversationWaitingReview
+} from './SessionContextMenu.tsx';
 
 function formatShortTime(timestamp?: number): string {
   if (!timestamp) return '';
@@ -43,6 +55,10 @@ interface SidebarProps {
   onOpenImportSession?: () => void;
   onOpenCreateWorktree?: () => void;
   onRenameConversation?: (conversationId: string, newTitle: string) => void;
+  onUpdateConversationMeta?: (
+    conversationId: string,
+    patch: { title?: string; isPinned?: boolean; isArchived?: boolean; reviewed?: boolean }
+  ) => void | Promise<void>;
   onDeleteConversation?: (conversationId: string) => void;
   isOpenMobile?: boolean;
   onCloseMobile?: () => void;
@@ -66,6 +82,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenImportSession,
   onOpenCreateWorktree,
   onRenameConversation,
+  onUpdateConversationMeta,
   onDeleteConversation,
   isOpenMobile,
   onCloseMobile,
@@ -77,12 +94,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [sidebarScope, setSidebarScope] = useState<'projects' | 'recent'>('projects');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'waiting'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'waiting' | 'archived'>('all');
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [deletingConvId, setDeletingConvId] = useState<string | null>(null);
   const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ convId: string; x: number; y: number } | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg((prev) => (prev === msg ? null : prev)), 2200);
+  };
 
   // Ctrl+K focuses sidebar search
   useEffect(() => {
@@ -118,19 +142,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // Scoped to selected project, OR global recent sessions across all projects when sidebarScope === 'recent'
   const scopedBaseSessions = useMemo(() => {
-    if (isRecentScope) {
-      const source = allSessions.length > 0 ? allSessions : conversations;
-      return [...source].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
-    }
-    return conversations;
+    const source = isRecentScope
+      ? (allSessions.length > 0 ? allSessions : conversations)
+      : conversations;
+    return [...source].sort((a, b) => {
+      const pinDiff = Number(isConversationPinned(b)) - Number(isConversationPinned(a));
+      if (pinDiff !== 0) return pinDiff;
+      return (b.updated_at || 0) - (a.updated_at || 0);
+    });
   }, [isRecentScope, allSessions, conversations]);
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return scopedBaseSessions.filter((c) => {
+      const archived = isConversationArchived(c);
       const isRunning = Boolean(c.isRunning || c.status === 'running');
-      if (statusFilter === 'active' && !isRunning) return false;
-      if (statusFilter === 'waiting' && isRunning) return false;
+      if (statusFilter === 'archived') {
+        if (!archived) return false;
+      } else {
+        if (archived) return false;
+        if (statusFilter === 'active' && !isRunning) return false;
+        if (statusFilter === 'waiting' && !isConversationWaitingReview(c)) return false;
+      }
       if (!q) return true;
       const projName = (c.projectName || projectNameById[c.project_id] || c.project_id || '').toLowerCase();
       return (
@@ -143,17 +176,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [scopedBaseSessions, statusFilter, searchQuery, projectNameById, isRecentScope]);
 
   const activeList = useMemo(
-    () => filteredConversations.filter((c) => c.isRunning || c.status === 'running'),
+    () => filteredConversations.filter((c) => !isConversationArchived(c) && (c.isRunning || c.status === 'running')),
     [filteredConversations]
   );
 
   const waitingList = useMemo(
-    () => filteredConversations.filter((c) => !(c.isRunning || c.status === 'running')),
+    () =>
+      filteredConversations.filter(
+        (c) => !isConversationArchived(c) && !(c.isRunning || c.status === 'running') && !isConversationReviewed(c)
+      ),
     [filteredConversations]
   );
 
+  const reviewedList = useMemo(
+    () =>
+      filteredConversations.filter(
+        (c) => !isConversationArchived(c) && !(c.isRunning || c.status === 'running') && isConversationReviewed(c)
+      ),
+    [filteredConversations]
+  );
+
+  const activeContextConv = useMemo(
+    () => (contextMenu ? scopedBaseSessions.find((c) => c.id === contextMenu.convId) || null : null),
+    [contextMenu, scopedBaseSessions]
+  );
+
   const totalActiveCount = useMemo(
-    () => scopedBaseSessions.filter((c) => c.isRunning || c.status === 'running').length,
+    () => scopedBaseSessions.filter((c) => !isConversationArchived(c) && (c.isRunning || c.status === 'running')).length,
+    [scopedBaseSessions]
+  );
+
+  const totalArchivedCount = useMemo(
+    () => scopedBaseSessions.filter((c) => isConversationArchived(c)).length,
     [scopedBaseSessions]
   );
 
@@ -299,7 +353,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       );
     }
 
-    const sessionHref = buildSessionHref(conv.id);
+    const archived = isConversationArchived(conv);
+    const pinned = isConversationPinned(conv);
+    const sessionHref = buildSessionHref(getCanonicalSessionId(conv));
     const displayProjectName = conv.projectName || projectNameById[conv.project_id] || null;
 
     return (
@@ -308,11 +364,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
         href={sessionHref}
         data-testid="conversation-item"
         data-session-id={conv.id}
-        data-session-state={isRunning ? 'active' : 'waiting'}
+        data-session-state={archived ? 'archived' : isRunning ? 'active' : 'waiting'}
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
           e.preventDefault();
           handleConversationClick(conv);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setContextMenu({ convId: conv.id, x: e.clientX, y: e.clientY });
         }}
         className={`block w-full text-left px-3 py-3 rounded-xl text-sm transition group cursor-pointer relative no-underline ${
           isSelected
@@ -330,6 +391,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-start gap-2.5 min-w-0 flex-1">
             {isRunning ? (
               <Loader2 className="w-4 h-4 text-indigo-500 animate-spin shrink-0 mt-0.5" />
+            ) : archived ? (
+              <Archive className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
             ) : (
               <CheckCircle2
                 className={`w-4 h-4 shrink-0 mt-0.5 ${
@@ -340,8 +403,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
             )}
             <div className="min-w-0 flex-1">
-              <div className="font-medium leading-snug line-clamp-1 text-[14.5px] text-zinc-900 dark:text-zinc-100">
-                {conv.title || 'Новый диалог'}
+              <div className="flex items-center gap-1 min-w-0">
+                {pinned && (
+                  <Pin
+                    className="w-3 h-3 text-indigo-500 shrink-0"
+                    data-testid="pinned-session-icon"
+                  />
+                )}
+                <div className="font-medium leading-snug line-clamp-1 text-[14.5px] text-zinc-900 dark:text-zinc-100">
+                  {conv.title || 'Новый диалог'}
+                </div>
               </div>
               {conv.lastMessagePreview && (
                 <div className="text-[12.5px] text-zinc-500 dark:text-zinc-400 line-clamp-1 mt-0.5">
@@ -378,50 +449,53 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
             <div
               data-testid="conversation-actions"
-              className="flex md:hidden md:group-hover:flex items-center gap-0.5"
+              className="flex md:hidden md:group-hover:flex items-center rounded-xl border border-zinc-200/90 dark:border-white/15 bg-white/95 dark:bg-zinc-900/95 shadow-xs p-0.5 gap-0.5"
             >
+              {onUpdateConversationMeta && (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  data-testid="session-quick-archive-btn"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onUpdateConversationMeta(conv.id, { isArchived: !archived });
+                    showToast(archived ? 'Сессия восстановлена из архива' : 'Сессия перемещена в архив');
+                  }}
+                  className={`p-1.5 rounded-lg cursor-pointer transition ${
+                    archived
+                      ? 'text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-500/15'
+                      : 'text-zinc-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15'
+                  }`}
+                  title={archived ? 'Восстановить из архива' : 'В архив'}
+                >
+                  {archived ? (
+                    <ArchiveRestore className="w-3.5 h-3.5 pointer-events-none" />
+                  ) : (
+                    <Archive className="w-3.5 h-3.5 pointer-events-none" />
+                  )}
+                </span>
+              )}
               <span
                 role="button"
                 tabIndex={0}
-                data-testid="copy-session-link-btn"
-                onClick={(e) => handleCopySessionLink(e, conv.id)}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 cursor-pointer"
-                title={copiedLinkId === conv.id ? 'Ссылка скопирована' : 'Копировать прямую ссылку'}
+                data-testid="session-context-menu-btn"
+                data-context-menu-trigger={conv.id}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                  setContextMenu((prev) =>
+                    prev?.convId === conv.id
+                      ? null
+                      : { convId: conv.id, x: rect.right - 12, y: rect.bottom + 4 }
+                  );
+                }}
+                className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/10 cursor-pointer transition"
+                title="Действия с сессией"
               >
-                {copiedLinkId === conv.id ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-500 pointer-events-none" />
-                ) : (
-                  <Link2 className="w-3.5 h-3.5 pointer-events-none" />
-                )}
+                <MoreHorizontal className="w-3.5 h-3.5 pointer-events-none" />
               </span>
-              {onRenameConversation && (
-                <span
-                  role="button"
-                  tabIndex={0}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    handleStartRename(e, conv);
-                  }}
-                  className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 hover:bg-zinc-200/70 dark:hover:bg-zinc-700 cursor-pointer"
-                  title="Переименовать"
-                >
-                  <Pencil className="w-4 h-4 pointer-events-none" />
-                </span>
-              )}
-              {onDeleteConversation && (
-                <span
-                  role="button"
-                  tabIndex={0}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    handleStartDelete(e, conv.id);
-                  }}
-                  className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
-                  title="Удалить"
-                >
-                  <Trash2 className="w-4 h-4 pointer-events-none" />
-                </span>
-              )}
             </div>
           </div>
         </div>
@@ -537,13 +611,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        {/* Filter Tabs: Все | Активные | Ждут вас */}
-        <div className="px-3 pb-2.5 flex items-center gap-1 text-[13px] shrink-0">
+        {/* Filter Tabs: Все | Активные | Ждут вас | Архив */}
+        <div className="px-3 pb-2.5 flex items-center gap-1 text-[12.5px] shrink-0 overflow-x-auto no-scrollbar">
           <button
             type="button"
             data-testid="sidebar-filter-all"
             onClick={() => setStatusFilter('all')}
-            className={`px-3 py-1.5 rounded-lg font-medium transition cursor-pointer ${
+            className={`px-2.5 py-1.5 rounded-lg font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
               statusFilter === 'all'
                 ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs border border-zinc-200/70 dark:border-white/10'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -555,7 +629,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             data-testid="sidebar-filter-active"
             onClick={() => setStatusFilter('active')}
-            className={`px-3 py-1.5 rounded-lg font-medium transition flex items-center gap-1.5 cursor-pointer ${
+            className={`px-2.5 py-1.5 rounded-lg font-medium transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
               statusFilter === 'active'
                 ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs border border-zinc-200/70 dark:border-white/10'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -563,7 +637,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <span>Активные</span>
             {totalActiveCount > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10.5px] font-semibold">
+              <span className="inline-flex items-center justify-center min-w-[17px] h-[17px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-semibold">
                 {totalActiveCount}
               </span>
             )}
@@ -572,13 +646,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             data-testid="sidebar-filter-waiting"
             onClick={() => setStatusFilter('waiting')}
-            className={`px-3 py-1.5 rounded-lg font-medium transition cursor-pointer ${
+            className={`px-2.5 py-1.5 rounded-lg font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
               statusFilter === 'waiting'
                 ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs border border-zinc-200/70 dark:border-white/10'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
             }`}
           >
             Ждут вас
+          </button>
+          <button
+            type="button"
+            data-testid="sidebar-filter-archived"
+            onClick={() => setStatusFilter('archived')}
+            className={`px-2.5 py-1.5 rounded-lg font-medium transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+              statusFilter === 'archived'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs border border-zinc-200/70 dark:border-white/10'
+                : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+            }`}
+            title="Архивные сессии"
+          >
+            <span>Архив</span>
+            {totalArchivedCount > 0 && (
+              <span className="text-[10.5px] font-mono opacity-75">{totalArchivedCount}</span>
+            )}
           </button>
         </div>
 
@@ -714,11 +804,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : isRecentScope ? (
             <div
               data-testid="conversations-list-container"
-              className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5 overscroll-contain"
+              className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5 overscroll-contain"
             >
               <div data-testid="sidebar-group-recent" className="space-y-0.5">
-                {filteredConversations.map(renderConvItem)}
+                {(statusFilter === 'archived' ? filteredConversations : [...activeList, ...waitingList]).map(renderConvItem)}
               </div>
+              {statusFilter !== 'archived' && reviewedList.length > 0 && (
+                <div data-testid="sidebar-group-reviewed" className="space-y-0.5">
+                  <div className="px-2 py-0.5 flex items-center gap-1.5 text-[10.5px] font-semibold text-zinc-500 dark:text-zinc-400">
+                    <span>Разобрано</span>
+                    <span className="text-[10px] font-mono text-zinc-400">{reviewedList.length}</span>
+                  </div>
+                  {reviewedList.map(renderConvItem)}
+                </div>
+              )}
             </div>
           ) : (
             <div
@@ -747,10 +846,79 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {waitingList.map(renderConvItem)}
                 </div>
               )}
+
+              {/* Reviewed sessions group ("Разобрано") */}
+              {reviewedList.length > 0 && (
+                <div data-testid="sidebar-group-reviewed" className="space-y-0.5">
+                  <div className="px-2 py-0.5 flex items-center gap-1.5 text-[10.5px] font-semibold text-zinc-500 dark:text-zinc-400">
+                    <span>Разобрано</span>
+                    <span className="text-[10px] font-mono text-zinc-400">{reviewedList.length}</span>
+                  </div>
+                  {reviewedList.map(renderConvItem)}
+                </div>
+              )}
+
+              {/* Archived sessions group ("Архив") */}
+              {statusFilter === 'archived' && filteredConversations.length > 0 && (
+                <div data-testid="sidebar-group-archived" className="space-y-0.5">
+                  <div className="px-2 py-0.5 flex items-center gap-1.5 text-[10.5px] font-semibold text-zinc-500 dark:text-zinc-400">
+                    <Archive className="w-3 h-3" />
+                    <span>В архиве</span>
+                    <span className="text-[10px] font-mono text-zinc-400">{filteredConversations.length}</span>
+                  </div>
+                  {filteredConversations.map(renderConvItem)}
+                </div>
+              )}
             </div>
           )}
         </div>
       </aside>
+
+      <SessionContextMenu
+        conversation={activeContextConv}
+        position={contextMenu ? { x: contextMenu.x, y: contextMenu.y } : null}
+        onClose={() => setContextMenu(null)}
+        onToast={showToast}
+        onOpen={handleConversationClick}
+        onToggleReviewed={(conv) => {
+          const already = isConversationReviewed(conv);
+          onUpdateConversationMeta?.(conv.id, { reviewed: !already });
+          showToast(already ? 'Возвращено в «Ждут вас»' : 'Убрано из «Ждут вас»');
+        }}
+        onTogglePin={(conv) => {
+          const pinned = isConversationPinned(conv);
+          onUpdateConversationMeta?.(conv.id, { isPinned: !pinned });
+          showToast(pinned ? 'Сессия откреплена' : 'Сессия закреплена');
+        }}
+        onRename={(conv, newTitle) => {
+          if (onUpdateConversationMeta) {
+            return onUpdateConversationMeta(conv.id, { title: newTitle });
+          }
+          onRenameConversation?.(conv.id, newTitle);
+        }}
+        onToggleArchive={(conv) => {
+          const archived = isConversationArchived(conv);
+          onUpdateConversationMeta?.(conv.id, { isArchived: !archived });
+          showToast(archived ? 'Сессия восстановлена из архива' : 'Сессия перемещена в архив');
+        }}
+        onDeletePermanent={
+          onDeleteConversation
+            ? (conv) => {
+                onDeleteConversation(conv.id);
+                showToast('Сессия удалена навсегда');
+              }
+            : undefined
+        }
+      />
+
+      {toastMsg && (
+        <div
+          data-testid="session-action-toast"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[140] px-3.5 py-2 rounded-xl bg-zinc-900/95 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium shadow-xl pointer-events-none animate-in fade-in slide-in-from-bottom-2 duration-150"
+        >
+          {toastMsg}
+        </div>
+      )}
     </>
   );
 };

@@ -82,6 +82,8 @@ interface PromptInputProps {
   activeQuestionDock?: {
     messageId: string;
     agentLabel: string;
+    projectId?: string | null;
+    conversationId?: string | null;
     questions: ExtractedQuestion[];
   } | null;
   onAnswerQuestion?: (answerText: string) => void;
@@ -978,6 +980,11 @@ export const PromptInput: React.FC<PromptInputProps> = ({
           agentLabel={activeQuestionDock.agentLabel}
           disabled={isRunning || isReadOnlyMode}
           onSelectOption={onAnswerQuestion}
+          telemetryContext={{
+            projectId: activeQuestionDock.projectId || null,
+            conversationId: activeQuestionDock.conversationId || null,
+            messageId: activeQuestionDock.messageId
+          }}
         />
       )}
 

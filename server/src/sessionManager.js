@@ -28,7 +28,7 @@ const __dirname = path.dirname(__filename);
 const CHAT_USER_SANDBOX_ROOT = path.resolve(__dirname, '../data/chats/users');
 const CHAT_UPLOADS_ROOT = path.resolve(__dirname, '../data/chats/uploads');
 
-// Tools allowed in sandboxed AI Chat mode (Option B: questions + read own uploads + write safe docs into personal sandbox)
+// Tools allowed in sandboxed AI Chat mode (Option B: questions + read own uploads + write/edit safe docs into personal sandbox)
 const CHAT_SANDBOX_ALLOWED_TOOLS = new Set([
   'ask_question',
   'read_file',
@@ -36,16 +36,20 @@ const CHAT_SANDBOX_ALLOWED_TOOLS = new Set([
   'Read',
   'write_file',
   'write_to_file',
-  'Write'
+  'Write',
+  'edit_file',
+  'Edit',
+  'MultiEdit'
 ]);
 
 const CHAT_SANDBOX_READ_TOOLS = new Set(['read_file', 'view_file', 'Read']);
-const CHAT_SANDBOX_WRITE_TOOLS = new Set(['write_file', 'write_to_file', 'Write']);
+const CHAT_SANDBOX_WRITE_TOOLS = new Set(['write_file', 'write_to_file', 'Write', 'edit_file', 'Edit', 'MultiEdit']);
 
-// Safe non-executable media & document extensions allowed for write_file in user sandbox
+// Safe non-executable media & document extensions allowed for write_file / edit_file in user sandbox
 const SAFE_CHAT_WRITE_EXTS = new Set([
   '.html', '.htm', '.md', '.markdown', '.txt', '.csv', '.svg',
-  '.json', '.xml', '.rtf', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif'
+  '.json', '.xml', '.rtf', '.pdf', '.pptx', '.docx', '.xlsx', '.odp', '.ods',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif'
 ]);
 
 function isInsideDirStrict(targetPath, rootDir) {
@@ -96,6 +100,26 @@ function extractCandidatePaths(toolParams) {
   return found;
 }
 
+function getSessionArtifactDirs(session) {
+  const dirs = [];
+  const profileDir = session?.accountProfileDir;
+  if (!profileDir || typeof profileDir !== 'string') return dirs;
+
+  if (session.engine === 'gemini') {
+    const brainRoot = path.resolve(profileDir, '.gemini', 'antigravity-cli', 'brain');
+    if (session.agyId && /^[a-zA-Z0-9_-]+$/.test(String(session.agyId))) {
+      dirs.push(path.join(brainRoot, String(session.agyId)));
+    } else {
+      dirs.push(brainRoot);
+    }
+  } else if (session.engine === 'claude') {
+    dirs.push(path.resolve(profileDir, 'plans'));
+    dirs.push(path.resolve(profileDir, 'todos'));
+  }
+
+  return dirs;
+}
+
 function inspectToolCallSecurity(session, toolName, toolParams) {
   const user = session.user;
   const cmd = toolParams?.CommandLine || toolParams?.command || '';
@@ -123,7 +147,8 @@ function inspectToolCallSecurity(session, toolName, toolParams) {
       currentProjectId: session.projectId,
       currentProjectName: session.projectName,
       currentProjectPath: session.projectPath,
-      allProjects: session.allProjects
+      allProjects: session.allProjects,
+      allowedArtifactDirs: getSessionArtifactDirs(session)
     });
     if (!boundaryCheck.safe) {
       return boundaryCheck;
@@ -138,8 +163,8 @@ function inspectToolCallSecurity(session, toolName, toolParams) {
   // 2. Sandboxed AI Chat mode (Option B):
   //    - ask_question: allowed
   //    - read_file: ONLY inside user's own sandbox dir OR user's own uploaded files in chat_uploads
-  //    - write_file: ONLY inside user's own sandbox dir AND ONLY safe non-executable doc/media extensions
-  //    - ALL other tools (run_command, Bash, list_dir, edit_file, grep, subagents, etc.): IMMEDIATE SIGKILL!
+  //    - write_file / edit_file: ONLY inside user's own sandbox dir AND ONLY safe non-executable doc/media extensions
+  //    - ALL other tools (run_command, Bash, list_dir, grep, subagents, etc.): IMMEDIATE SIGKILL!
   if (session.chatSandboxed) {
     if (!CHAT_SANDBOX_ALLOWED_TOOLS.has(toolName)) {
       return {
@@ -261,6 +286,7 @@ function inspectToolCallSecurity(session, toolName, toolParams) {
 }
 
 function killSessionForSecurity(session, check) {
+  if (session.terminated) return;
   const convId = session.conversationId;
   const isCrossProject = check.category === 'cross_project_boundary';
   console.warn(`[SECURITY ${isCrossProject ? 'BOUNDARY' : 'CRITICAL'}] Terminating session ${convId} (${check.category}): ${check.snippet}`);
@@ -286,6 +312,23 @@ function killSessionForSecurity(session, check) {
   terminateChildProcess(session);
 
   if (isCrossProject) {
+    try {
+      dbRepo.recordUxTelemetryEvent({
+        category: 'project_guard',
+        eventType: 'runtime_block',
+        projectId: session.projectId || null,
+        conversationId: convId || null,
+        messageId: session.assistantMessageId || null,
+        userId: session.user?.id || null,
+        sourceBranch: 'runtime_boundary',
+        details: {
+          suggestedProjectId: check.suggestedProject?.id || null,
+          suggestedProjectName: check.suggestedProject?.name || null,
+          snippet: String(check.snippet || '').slice(0, 240),
+          reason: String(check.reason || '').slice(0, 260)
+        }
+      });
+    } catch {}
     const switchMarker = check.suggestedProject
       ? `\n\n[[SWITCH_PROJECT:${check.suggestedProject.id}|${check.suggestedProject.name}]]`
       : '';
@@ -993,7 +1036,11 @@ export async function startTurn({
     agentPrompt =
       `[SYSTEM SANDBOX DIRECTIVE: You are in isolated personal AI Chat mode. ` +
       `The user CAN attach images, PDFs, and documents via the chat upload button, and you MAY read their attached files using read_file. ` +
-      `When the user asks you to create a downloadable document, HTML page/calendar, Markdown report, SVG, or CSV, you MAY save it using write_file STRICTLY inside your personal sandbox directory "${personalChatSandboxDir}" (allowed extensions: .html, .md, .txt, .csv, .svg, .json, .pdf, .png, .jpg) and give the user a markdown link [filename](/api/chats/user-files/filename). ` +
+      `You MAY create and edit downloadable files using write_file and edit_file STRICTLY inside your personal sandbox directory "${personalChatSandboxDir}" (allowed extensions: .slides.json, .sheet.json, .json, .md, .html, .txt, .csv, .svg, .xml, .rtf, .pdf, .pptx, .docx, .xlsx, .png, .jpg). ` +
+      `IMPORTANT — Built-in Document Studio & Auto-Export in UI: ` +
+      `1) For presentations (PowerPoint / Google Slides): save a structured JSON file ending in ".slides.json" with format {"title":"...","subtitle":"...","theme":"indigo"|"emerald"|"slate"|"dark","slides":[{"layout":"title"|"bullets"|"columns","badge":"...","title":"...","subtitle":"...","bullets":["..."],"columns":[{"title":"...","bullets":["..."]}],"notes":"..."}]} and provide the link [Открыть презентацию](/api/chats/user-files/name.slides.json) — the UI automatically renders an interactive slide viewer/editor AND a direct .pptx download button. ` +
+      `2) For Word documents (.docx): save a clean Markdown file ".md" and link [Открыть документ](/api/chats/user-files/name.md) — the UI opens a Word viewer/editor with one-click .docx and .pdf export. ` +
+      `3) For Excel spreadsheets (.xlsx): save ".csv" or ".sheet.json" ({"sheets":[{"name":"Лист 1","headers":[...],"rows":[[...]]}]}) and link [Открыть таблицу](/api/chats/user-files/name.csv) — the UI opens an interactive spreadsheet editor with one-click .xlsx export. ` +
       `STRICTLY FORBIDDEN: NEVER run shell/terminal commands (run_command/Bash), NEVER list/search/read any files outside "${personalChatSandboxDir}" or the user's attached uploads, NEVER inspect the server, projects, or system files.]\n\n` +
       agentPrompt;
   } else if (readOnlyMode) {
@@ -1265,7 +1312,7 @@ export async function startTurn({
     prompt: displayPrompt,
     engine: engineInstance.id,
     accountId: activeAccountId,
-    accountProfileDir: activeAccountCtx?.envOverrides?.HOME || null,
+    accountProfileDir: activeAccountCtx?.envOverrides?.HOME || activeAccountCtx?.envOverrides?.CLAUDE_CONFIG_DIR || null,
     agyId: safeResumeId || null,
     tokenUsage: null,
     directTokenAccum: { steps: 0, input: 0, cacheRead: 0, cacheCreate: 0, output: 0 },
@@ -1517,7 +1564,7 @@ export async function startTurn({
     displayPrompt,
     engine: engineInstance.id,
     accountId: activeAccountId,
-    accountProfileDir: activeAccountCtx?.envOverrides?.HOME || null,
+    accountProfileDir: activeAccountCtx?.envOverrides?.HOME || activeAccountCtx?.envOverrides?.CLAUDE_CONFIG_DIR || null,
     agyId: safeResumeId || null,
     tokenUsage: null,
     directTokenAccum: { steps: 0, input: 0, cacheRead: 0, cacheCreate: 0, output: 0 },

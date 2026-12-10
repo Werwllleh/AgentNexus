@@ -49,12 +49,17 @@ export function parseOptionItem(optionStr: string): InteractiveOption {
   const number = numMatch ? numMatch[1] : null;
   const contentAfterNum = stripMarkdown(numMatch ? numMatch[2].trim() : clean);
 
-  // Split title and description if separated by " — " or " : "
+  // Split title and description if separated by " — " or ": " (never inside URLs like https:// or file://)
   let title = contentAfterNum;
   let description: string | null = null;
 
-  const sepMatch = contentAfterNum.match(/^([^\:\—]+)(?:\s*[\:\—]\s*)(.+)$/);
-  if (sepMatch && sepMatch[1].length < 65) {
+  const sepMatch = contentAfterNum.match(/^(.+?)(?:\s+—\s+|\s*:\s+)(.+)$/);
+  if (
+    sepMatch &&
+    sepMatch[1].length < 65 &&
+    !sepMatch[1].includes('://') &&
+    !/(?:https?|file|mailto)$/i.test(sepMatch[1].trim())
+  ) {
     title = sepMatch[1].trim();
     description = sepMatch[2].trim();
   }
@@ -79,9 +84,38 @@ export function parseOptionItem(optionStr: string): InteractiveOption {
  * Checks whether a line serves as an explicit choice or decision header.
  */
 export function isChoiceHeader(line: string): boolean {
-  const clean = line.replace(/^[#*>\-\s]+/, '').trim();
+  const clean = stripMarkdown(line).replace(/^[#*>\-\s]+/, '').trim();
   if (clean.length > 160) return false;
+  if (isReportOrPlanHeader(clean)) return false;
   return /(?:выберите|вариант|варианты|как поступим|что делаем|что выберем|какой вариант|куда дальше|как продолжить|хотите ли|подтвердите выбор|дальнейшие действия|choose|select|which option|what should we|how should we proceed|next step)/i.test(clean);
+}
+
+/**
+ * Checks whether a line is a report/changelog/status/implementation-plan heading
+ * whose bullets are summary points or sequential steps of ONE plan (NOT mutually exclusive options).
+ */
+export function isReportOrPlanHeader(line: string): boolean {
+  const clean = stripMarkdown(line).replace(/^[#*>\-\d.)\s]+/, '').trim();
+  if (!clean) return false;
+  // Exception: explicit "Варианты" / "Как исправить (варианты)" headers are choice headers, not reports
+  if (/(?:вариант|варианты|options?|choose|выберите)/i.test(clean)) return false;
+  return /^(?:проверк[аи]|что\s+(?:изменено|сделано|реализовано|добавлено|исправлено|проверить|предлагаю|мы\s+можем|можно\s+поправить|осталось|именно)|текущее\s+состояние|изменения|результат|итог|как\s+(?:можно\s+сделать|лучше\s+(?:сделать|реализовать)|это\s+можно\s+реализовать|предлагаю\s+реализовать)|если\s+(?:хотите|хочешь|да[её]шь|добавить)|осталось\s+только|по\s+коду\s+предлагаю|summary|changes|verification|what\s+changed)/i.test(clean);
+}
+
+/**
+ * Checks whether a trailing question genuinely asks the user to pick ONE option
+ * from the immediately preceding list (rather than a Yes/No confirmation or its own "A или B").
+ */
+function isSelectionQuestion(line: string): boolean {
+  const clean = stripMarkdown(line).trim();
+  if (!clean) return false;
+  if (/(?:какой\s+(?:из\s+)?вариант|какой\s+вариант|какой\s+из\s+них|какое\s+направление|какой\s+подход|какой\s+способ|с\s+каким\s+именно|какую\s+из|какие\s+из|выберите\s+вариант|выберем\s+вариант|что\s+выбираем|что\s+выберем|which\s+option|which\s+one|which\s+approach)/i.test(clean)) {
+    return true;
+  }
+  if (/\(\s*1\s*[,–—-]\s*2/.test(clean)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -329,8 +363,16 @@ function inferOptionsFromQuestionText(
   }
 
   // Case 3: Parenthetical choice list like "формат (настенный, настольный) нужен календарь?"
-  const parenChoicesMatch = mainSentence.match(/\(([^()]{4,100})\)/);
-  if (parenChoicesMatch) {
+  // Only trigger when the question asks for a choice/format (NOT a Yes/No question with explanatory parentheses!)
+  const isYesNoPhrasing =
+    /(?:верно\s+ли|нужно\s+ли|стоит\s+ли|хотите\s+ли|хочешь|можно\s+ли|должн\w*\s+ли|делаем|сделаем|делать|переделать|переделаем|переделываем|приступаем|приступать|приступим|начинаем|начинать|начн[её]м|продолжаем|продолжить|продолжим|переходим|перейд[её]м|запускаем|запускать|запустить|запустим|завершить|завершать|применить|применять|применяем|применим|обновить|обновлять|обновляем|обновим|исправить|исправим|поправить|поправим|внести|вносим|зафиксиру\w*|выкатыва\w*|выкатить|закоммит\w*|оставить|оставим|добавить|добавляем|добавим|включить|подключить|подтвердить|согласн|убрать|убираем|убер[её]м|удалить|удалим|внедрить|внедрим|перезапустить|перезапустим|задеплоить|сохранить|сохраним|проверить|проверим|подходит|готов[аы]?|погнали|дальше\s*[—–-]|is\s+it|should\s+we|shall\s+we|do\s+you\s+want|would\s+you\s+like|go\s+ahead|proceed)/i.test(mainSentence);
+
+  const parenChoicesMatch = mainSentence.match(/\(([^()]{4,80})\)/);
+  if (
+    parenChoicesMatch &&
+    !isYesNoPhrasing &&
+    /(?:какой|какая|какие|какую|формат|вариант|стиль|тип|режим|which|what\s+(?:format|type|style|mode))/i.test(mainSentence)
+  ) {
     const rawChoices = parenChoicesMatch[1]
       .split(/,|\/|;|\s+или\s+/i)
       .map((s) => s.trim().replace(/^(?:например|и)[:\s]+/i, ''))
@@ -343,12 +385,9 @@ function inferOptionsFromQuestionText(
     }
   }
 
-  // Case 4: Yes / No question (only when phrasing actually invites Yes/No, NOT open-ended "на какой год?")
-  const isOpenEnded = /^(?:на\s+какой|какой|какая|какие|сколько|где|когда|куда|почему|зачем|как\s+назвать|кто|что\s+именно|what|which|when|where|how\s+many|who|why)/i.test(mainSentence);
-  if (
-    !isOpenEnded &&
-    /(?:верно\s+ли|нужно\s+ли|стоит\s+ли|хотите\s+ли|хочешь|можно\s+ли|должн\w*\s+ли|делаем|сделаем|делать|переделать|переделаем|приступаем|приступать|начинаем|начинать|продолжаем|продолжить|запускаем|запустить|применить|применяем|обновить|обновляем|исправить|поправить|оставить|добавить|включить|подключить|подтвердить|согласн|убрать|удалить|внедрить|перезапустить|задеплоить|сохранить|проверить|подходит|готов[аы]?|погнали|is\s+it|should\s+we|shall\s+we|do\s+you\s+want|would\s+you\s+like|go\s+ahead|proceed)/i.test(mainSentence)
-  ) {
+  // Case 4: Yes / No question (only when phrasing actually invites Yes/No, NOT open-ended "на какой год?" / "с какого этапа?")
+  const isOpenEnded = /(?:^|[,—–:]\s*)(?:на\s+какой|с\s+какого|какой|какая|какие|какую|каким|сколько|где|когда|куда|почему|зачем|как\s+назвать|кто|что\s+именно|what|which|when|where|how\s+many|who|why)(?=[\s,?]|$)/i.test(mainSentence);
+  if (!isOpenEnded && isYesNoPhrasing) {
     return {
       options: [parseOptionItem('Да'), parseOptionItem('Нет')],
       isMultiSelect: false
@@ -486,6 +525,66 @@ function extractMarkdownQuestionWizard(content: string): ExtractedQuestion[] {
 }
 
 /**
+ * Splits a plain-text paragraph into sentences while respecting quotes/backticks
+ * and NEVER splitting on dots inside domains/URLs/filenames (e.g. qa.vagclub21.ru).
+ */
+function splitSentencesPreservingQuotes(plainText: string): { text: string; endsWithUnquotedQuestion: boolean }[] {
+  const sentences: { text: string; endsWithUnquotedQuestion: boolean }[] = [];
+  let inBacktick = false;
+  let inDoubleQuote = false;
+  let guillemetDepth = 0;
+  let start = 0;
+
+  for (let i = 0; i < plainText.length; i++) {
+    const ch = plainText[i];
+    if (ch === '`') {
+      inBacktick = !inBacktick;
+      continue;
+    }
+    if (inBacktick) continue;
+    if (ch === '«') {
+      guillemetDepth++;
+      continue;
+    }
+    if (ch === '»' && guillemetDepth > 0) {
+      guillemetDepth--;
+      continue;
+    }
+    if (ch === '"') {
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+
+    const inQuotes = inDoubleQuote || guillemetDepth > 0;
+    if (inQuotes) continue;
+
+    const next = plainText[i + 1] || '';
+    const isEndOrSpace = next === '' || /\s/.test(next) || (next === ')' && (!plainText[i + 2] || /\s/.test(plainText[i + 2])));
+
+    if (ch === '?' && isEndOrSpace) {
+      const endPos = next === ')' ? i + 2 : i + 1;
+      const seg = plainText.slice(start, endPos).trim();
+      if (seg) sentences.push({ text: seg, endsWithUnquotedQuestion: true });
+      start = endPos;
+      if (next === ')') i++;
+    } else if ((ch === '.' || ch === '!') && (next === '' || /\s/.test(next))) {
+      // Avoid splitting on common abbreviations like "п. 4" or "т.д." or single-letter initials
+      const prev2 = plainText.slice(Math.max(0, i - 2), i);
+      if (ch === '.' && /(?:^|\s)[а-яa-z]$/i.test(prev2)) continue;
+      const seg = plainText.slice(start, i + 1).trim();
+      if (seg) sentences.push({ text: seg, endsWithUnquotedQuestion: false });
+      start = i + 1;
+    }
+  }
+
+  const tail = plainText.slice(start).trim();
+  if (tail) {
+    sentences.push({ text: tail, endsWithUnquotedQuestion: false });
+  }
+  return sentences;
+}
+
+/**
  * Extracts standalone trailing question(s) from the final paragraph of an assistant message
  * (e.g. "Какой вариант делаем — А или Б?" or "Какой вариант вам удобнее...? И на какой год...?").
  */
@@ -508,14 +607,17 @@ function extractTrailingParagraphQuestions(content: string): ExtractedQuestion[]
 
   // Join soft line breaks inside last paragraph
   const joined = lastPara.replace(/\n+/g, ' ').trim();
-  const unquotedJoined = stripQuotedExamples(stripMarkdown(joined));
+  const plainJoined = stripMarkdown(joined);
+  const unquotedJoined = stripQuotedExamples(plainJoined);
   if (!unquotedJoined.includes('?')) return [];
 
-  // Split into sentences ending with '?' (on unquoted text so quoted examples like «А или Б?» don't false-trigger!)
-  const questionMatches = Array.from(unquotedJoined.matchAll(/([^?.!\n]{6,260}\?)/g))
-    .map((m) => m[1].trim())
+  // Split into sentences preserving quotes & domains (never breaks on qa.vagclub21.ru or deletes «...»)
+  const sentences = splitSentencesPreservingQuotes(plainJoined);
+  const questionMatches = sentences
+    .filter((s) => s.endsWithUnquotedQuestion)
+    .map((s) => s.text.replace(/^\(\s*/, '').replace(/\s*\)$/, '').trim())
     .filter((q) => {
-      if (q.length < 8 || q.length > 260) return false;
+      if (q.length < 6 || q.length > 320) return false;
       if (/https?:\/\/\S*\?/.test(q) || /\/api\/\S*\?/.test(q)) return false;
       return true;
     });
@@ -595,8 +697,10 @@ export function extractInteractiveQuestions(
   const lines = content.trim().split('\n');
   const rawListItems: { num: string | null; rawText: string; fullLine: string; indent: number }[] = [];
   let questionHeader = '';
+  let rawHeaderAboveList = '';
   let trailingQuestionLine = '';
   let inList = false;
+  let trailingNonListLines = 0;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const rawLine = lines[i];
@@ -615,9 +719,20 @@ export function extractInteractiveQuestions(
       const num = numMatch ? numMatch[1] : null;
       rawListItems.unshift({ num, rawText: text, fullLine: line, indent });
       inList = true;
-    } else if (!inList && isItemAQuestion(line) && !trailingQuestionLine) {
-      trailingQuestionLine = stripMarkdown(line).replace(/^[#*>\-\s]+/, '').trim();
+    } else if (!inList) {
+      // Never jump over a section heading, horizontal rule, or long prose block to grab an unrelated earlier list
+      if (/^(?:#{1,6}\s|---+|\*\*\*+|```)/.test(line)) {
+        break;
+      }
+      trailingNonListLines++;
+      if (trailingNonListLines > 2) {
+        break;
+      }
+      if (isItemAQuestion(line) && !trailingQuestionLine) {
+        trailingQuestionLine = stripMarkdown(line).replace(/^[#*>\-\s]+/, '').trim();
+      }
     } else if (inList) {
+      rawHeaderAboveList = line;
       if (isChoiceHeader(line)) {
         questionHeader = stripMarkdown(line).replace(/^[#*>\-\s]+/, '').trim();
       }
@@ -639,8 +754,23 @@ export function extractInteractiveQuestions(
     }
   }
 
-  if (listItems.length >= 2 && listItems.length <= 6) {
-    if (!listItems.some((item) => isItemAQuestion(item.rawText)) && !listItems.some((item) => isPathOrCommand(item.rawText)) && (questionHeader || trailingQuestionLine)) {
+  const headerIsReport = Boolean(rawHeaderAboveList) && isReportOrPlanHeader(rawHeaderAboveList);
+  const trailingAsksSelection = Boolean(trailingQuestionLine) && isSelectionQuestion(trailingQuestionLine);
+  const trailingHasMultipleQuestions =
+    trailingQuestionLine ? (stripQuotedExamples(trailingQuestionLine).match(/\?/g) || []).length >= 2 : false;
+  const trailingIsIndependentChoice =
+    Boolean(trailingQuestionLine) &&
+    !trailingAsksSelection &&
+    /\s+(?:или|or)\s+/i.test(stripQuotedExamples(trailingQuestionLine));
+
+  const allowChoiceBlock =
+    !headerIsReport &&
+    !trailingIsIndependentChoice &&
+    ((Boolean(questionHeader) && !trailingHasMultipleQuestions) ||
+      (trailingAsksSelection && !trailingHasMultipleQuestions));
+
+  if (allowChoiceBlock && listItems.length >= 2 && listItems.length <= 6) {
+    if (!listItems.some((item) => isItemAQuestion(item.rawText)) && !listItems.some((item) => isPathOrCommand(item.rawText))) {
       const options = listItems
         .map((item) => {
           const optionStr = item.num ? `${item.num}. ${item.rawText}` : item.rawText;

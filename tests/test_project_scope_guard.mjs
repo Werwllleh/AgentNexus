@@ -172,6 +172,82 @@ async function run() {
   });
   assert.equal(b3.safe, true, 'edit_file inside current project must pass');
 
+  // Session artifact/scratch exemption inside isolated account profile under project-management
+  const sessionArtifactDir = `${nexusProject.path}/server/data/accounts/gemini/gemini-9abeeb5d/.gemini/antigravity-cli/brain/2d30e783-fcd2-41f2-a4f1-32708cb62cc1`;
+  const otherSessionArtifactDir = `${nexusProject.path}/server/data/accounts/gemini/gemini-9abeeb5d/.gemini/antigravity-cli/brain/other-session-id`;
+
+  const b4 = inspectCrossProjectBoundary({
+    toolName: 'write_file',
+    toolParams: { Path: `${sessionArtifactDir}/scratch/verify_transition.mjs` },
+    currentProjectId: vpnProject.id,
+    currentProjectName: vpnProject.name,
+    currentProjectPath: vpnProject.path,
+    allProjects: projects,
+    allowedArtifactDirs: [sessionArtifactDir]
+  });
+  assert.equal(b4.safe, true, 'write_file inside current session brain/scratch dir must be allowed');
+
+  const b5 = inspectCrossProjectBoundary({
+    toolName: 'run_command',
+    toolParams: {
+      CommandLine: `cd ${vpnProject.path} && node ${sessionArtifactDir}/scratch/verify_transition.mjs > ${sessionArtifactDir}/scratch/out.log`
+    },
+    currentProjectId: vpnProject.id,
+    currentProjectName: vpnProject.name,
+    currentProjectPath: vpnProject.path,
+    allProjects: projects,
+    allowedArtifactDirs: [sessionArtifactDir]
+  });
+  assert.equal(b5.safe, true, 'shell command using current session artifact/scratch path must be allowed');
+
+  const b6 = inspectCrossProjectBoundary({
+    toolName: 'write_file',
+    toolParams: { Path: `${otherSessionArtifactDir}/scratch/verify.mjs` },
+    currentProjectId: vpnProject.id,
+    currentProjectName: vpnProject.name,
+    currentProjectPath: vpnProject.path,
+    allProjects: projects,
+    allowedArtifactDirs: [sessionArtifactDir]
+  });
+  assert.equal(b6.safe, false, 'write_file to a DIFFERENT session brain dir must still be blocked');
+
+  const b7 = inspectCrossProjectBoundary({
+    toolName: 'edit_file',
+    toolParams: { Path: `${nexusProject.path}/server/data/accounts/gemini/gemini-9abeeb5d/.gemini/antigravity-cli/settings.json` },
+    currentProjectId: vpnProject.id,
+    currentProjectName: vpnProject.name,
+    currentProjectPath: vpnProject.path,
+    allProjects: projects,
+    allowedArtifactDirs: [sessionArtifactDir]
+  });
+  assert.equal(b7.safe, false, 'edit_file to account settings.json outside brain/<id> must still be blocked');
+
+  const b8 = inspectCrossProjectBoundary({
+    toolName: 'run_command',
+    toolParams: {
+      CommandLine: `rm ${sessionArtifactDir}/../../../../../../../server/src/index.js`
+    },
+    currentProjectId: vpnProject.id,
+    currentProjectName: vpnProject.name,
+    currentProjectPath: vpnProject.path,
+    allProjects: projects,
+    allowedArtifactDirs: [sessionArtifactDir]
+  });
+  assert.equal(b8.safe, false, 'shell path traversal out of artifact dir must still be blocked');
+
+  const b9 = inspectCrossProjectBoundary({
+    toolName: 'run_command',
+    toolParams: {
+      CommandLine: `cp ${sessionArtifactDir}/scratch/a.js ${nexusProject.path}/server/src/a.js`
+    },
+    currentProjectId: vpnProject.id,
+    currentProjectName: vpnProject.name,
+    currentProjectPath: vpnProject.path,
+    allProjects: projects,
+    allowedArtifactDirs: [sessionArtifactDir]
+  });
+  assert.equal(b9.safe, false, 'copying from artifact dir into another project source file must still be blocked');
+
   // Integration check with startTurn + mock engine emitting cross-project edit_file
   let capturedPrompt = '';
   const createdChildren = [];
@@ -214,20 +290,16 @@ async function run() {
     assert.ok(capturedPrompt.includes('SYSTEM PROJECT SCOPE GUARD'), 'Prompt sent to engine must contain scope guard directive');
     assert.ok(getActiveSession(convId), 'Session must be active before violation');
 
-    // Simulate engine trying to edit a file inside AgentNexus while running inside VPN project
+    // Simulate engine emitting TWO violating cross-project events in one chunk (must kill once, no duplicate alert)
     const child = createdChildren[0];
-    child.stdout.emit(
-      'data',
-      Buffer.from(
-        JSON.stringify({
-          type: 'tool_update',
-          stepIndex: 1,
-          toolName: 'edit_file',
-          toolParams: { Path: `${nexusProject.path}/client/src/App.tsx` },
-          status: 'active'
-        }) + '\n'
-      )
-    );
+    const violatingEvent = JSON.stringify({
+      type: 'tool_update',
+      stepIndex: 1,
+      toolName: 'edit_file',
+      toolParams: { Path: `${nexusProject.path}/client/src/App.tsx` },
+      status: 'active'
+    });
+    child.stdout.emit('data', Buffer.from(`${violatingEvent}\n${violatingEvent}\n`));
 
     assert.equal(getActiveSession(convId), undefined, 'Session must be terminated immediately on cross-project write');
     assert.ok(child.killedWith.length > 0, 'Child process must receive kill signal');
@@ -240,6 +312,8 @@ async function run() {
       asstMsg.content.includes(`[[SWITCH_PROJECT:${nexusProject.id}|${nexusProject.name}]]`),
       'Assistant message must include SWITCH_PROJECT marker for UI button'
     );
+    const alertOccurrences = (asstMsg.content.match(/ЗАЩИТА ГРАНИЦ ПРОЕКТА/g) || []).length;
+    assert.equal(alertOccurrences, 1, 'Security boundary warning must not be duplicated when multiple events arrive');
   } finally {
     for (const cid of createdConvIds) {
       stopSession(cid);

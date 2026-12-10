@@ -303,6 +303,17 @@ export async function renameConversation(id: string, title: string): Promise<{ s
   });
 }
 
+export async function updateConversationMeta(
+  id: string,
+  patch: { title?: string; isPinned?: boolean; isArchived?: boolean; reviewed?: boolean }
+): Promise<{ success: boolean; conversation: Conversation }> {
+  return request(`/api/conversations/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+}
+
 export async function deleteConversation(id: string): Promise<{ success: boolean; id: string }> {
   return request(`/api/conversations/${id}`, {
     method: 'DELETE',
@@ -678,6 +689,47 @@ export async function stopAdminAgentSession(conversationId: string): Promise<{ s
   return request(`/api/admin/agent-sessions/${encodeURIComponent(conversationId)}/stop`, { method: 'POST' });
 }
 
+export interface AdminConversationItem {
+  id: string;
+  agyId: string | null;
+  canonicalId: string;
+  projectId: string;
+  projectName: string;
+  title: string;
+  status: string;
+  isRunning: boolean;
+  lastError: string | null;
+  lastMessageStatus: string | null;
+  lastMessagePreview: string;
+  isProblematic: boolean;
+  engine: string;
+  model: string | null;
+  ownerUserId: string;
+  ownerDisplayName: string;
+  ownerTelegramUsername: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export async function fetchAdminConversations(params?: {
+  q?: string;
+  filter?: 'all' | 'problematic' | 'active';
+  limit?: number;
+}): Promise<{ conversations: AdminConversationItem[] }> {
+  const sp = new URLSearchParams();
+  if (params?.q) sp.set('q', params.q);
+  if (params?.filter) sp.set('filter', params.filter);
+  if (params?.limit) sp.set('limit', String(params.limit));
+  const qs = sp.toString();
+  return request(`/api/admin/conversations${qs ? `?${qs}` : ''}`);
+}
+
+export async function lookupAdminConversation(
+  q: string
+): Promise<{ success: boolean; conversation: AdminConversationItem }> {
+  return request(`/api/admin/conversations/lookup?q=${encodeURIComponent(q)}`);
+}
+
 export async function fetchAdminAudit(params?: { limit?: number; userId?: string; category?: string }): Promise<{
   logs: AuditLogEntry[];
 }> {
@@ -807,5 +859,40 @@ export async function sendAdminAccountAuthInput(
 export async function cancelAdminAccountAuth(id: string): Promise<{ success: boolean }> {
   return request(`/api/admin/accounts/${encodeURIComponent(id)}/auth/cancel`, {
     method: 'POST'
+  });
+}
+
+// ==================== UX & Guard Telemetry ====================
+export interface UxTelemetryPayload {
+  category: 'question_card' | 'project_guard';
+  eventType:
+    | 'shown'
+    | 'submit_option'
+    | 'submit_custom'
+    | 'submit_none_fit'
+    | 'collapsed'
+    | 'preflight_switch'
+    | 'preflight_force'
+    | 'preflight_cancel'
+    | 'runtime_switch'
+    | 'runtime_continue';
+  projectId?: string | null;
+  conversationId?: string | null;
+  messageId?: string | null;
+  sourceBranch?: string | null;
+  details?: Record<string, unknown> | null;
+}
+
+export function reportUxTelemetry(payload: UxTelemetryPayload): void {
+  request(
+    '/api/telemetry/ux',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    },
+    { silent: true }
+  ).catch(() => {
+    // Non-blocking best-effort telemetry
   });
 }

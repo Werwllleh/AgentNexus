@@ -21,18 +21,28 @@ import {
   FolderGit2,
   ArrowRight,
   Cpu,
-  X
+  X,
+  Presentation,
+  Table2
 } from 'lucide-react';
 import { Message, Project } from '../types.ts';
 import { ToolAccordion } from './ToolAccordion.tsx';
 import { InteractiveQuestionsCard } from './InteractiveQuestionsCard.tsx';
 import { MarkdownViewerModal } from './MarkdownViewerModal.tsx';
+import {
+  DocumentStudioModal,
+  detectStudioDocKind,
+  downloadExportedSandboxFile,
+  getExportFormatForKind,
+  StudioDocKind
+} from './DocumentStudioModal.tsx';
 import { AgentPlanCard } from './AgentPlanCard.tsx';
 import { ExecutionErrorCard } from './ExecutionErrorCard.tsx';
 import { formatCompactTokens } from './TokenStatsPanel.tsx';
 import { extractInteractiveQuestions, parseStructuredAnswers } from '../services/interactiveQuestions.ts';
 import { extractAgentPlan } from '../services/agentPlan.ts';
 import { parseExecutionError } from '../services/executionError.ts';
+import { reportUxTelemetry } from '../services/api.ts';
 import { buildProcessSummary } from '../services/processSummary.ts';
 
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
@@ -72,7 +82,9 @@ interface MessageCardProps {
   onSelectOption?: (optionText: string) => void;
   projects?: Project[];
   currentProjectId?: string | null;
+  conversationId?: string | null;
   onSwitchProject?: (projectId: string) => void;
+  onContinueInCurrentProject?: () => void;
   onRetry?: () => void;
   onOpenAccounts?: () => void;
   suppressInteractiveQuestions?: boolean;
@@ -324,7 +336,9 @@ export const MessageCard: React.FC<MessageCardProps> = ({
   onSelectOption,
   projects = [],
   currentProjectId = null,
+  conversationId = null,
   onSwitchProject,
+  onContinueInCurrentProject,
   onRetry,
   onOpenAccounts,
   suppressInteractiveQuestions = false
@@ -332,6 +346,8 @@ export const MessageCard: React.FC<MessageCardProps> = ({
   const [copied, setCopied] = useState(false);
   const [tokenDetailsOpen, setTokenDetailsOpen] = useState(false);
   const [mdViewer, setMdViewer] = useState<{ src: string; name?: string } | null>(null);
+  const [studioModal, setStudioModal] = useState<{ src: string; filename: string; kind: StudioDocKind } | null>(null);
+  const [exportingDoc, setExportingDoc] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
 
   useEffect(() => {
@@ -383,6 +399,27 @@ export const MessageCard: React.FC<MessageCardProps> = ({
 
     return { thinkingText: thinking, cleanContent: clean, switchProjectTargets: targets };
   }, [message.content, isUser]);
+
+  // Extract downloadable/editable sandbox studio documents referenced in the assistant message
+  const studioDocs = useMemo(() => {
+    if (isUser || !cleanContent) return [] as Array<{ filename: string; src: string; kind: StudioDocKind }>;
+    const found: Array<{ filename: string; src: string; kind: StudioDocKind }> = [];
+    const seen = new Set<string>();
+    const re = /\/api\/chats\/user-files\/([a-zA-Z0-9_.\-%]+)/g;
+    for (const m of cleanContent.matchAll(re)) {
+      const rawName = decodeURIComponent(m[1] || '').split('?')[0];
+      const kind = detectStudioDocKind(rawName);
+      if (kind && !seen.has(rawName)) {
+        seen.add(rawName);
+        found.push({
+          filename: rawName,
+          src: `/api/chats/user-files/${encodeURIComponent(rawName)}`,
+          kind
+        });
+      }
+    }
+    return found;
+  }, [isUser, cleanContent]);
 
   // Collapsible unified process block state - collapsed by default as requested
   const [isProcessExpanded, setIsProcessExpanded] = useState(false);
@@ -1048,16 +1085,126 @@ export const MessageCard: React.FC<MessageCardProps> = ({
                       Уже открыт
                     </span>
                   ) : (
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+                      {onContinueInCurrentProject && (
+                        <button
+                          type="button"
+                          data-testid="continue-current-project-btn"
+                          onClick={() => {
+                            reportUxTelemetry({
+                              category: 'project_guard',
+                              eventType: 'runtime_continue',
+                              projectId: currentProjectId,
+                              conversationId,
+                              messageId: message.id,
+                              sourceBranch: 'runtime_boundary',
+                              details: {
+                                suggestedProjectId: target.id,
+                                suggestedProjectName: displayName
+                              }
+                            });
+                            onContinueInCurrentProject();
+                          }}
+                          className="px-3 py-2 rounded-xl border border-indigo-300/80 dark:border-indigo-400/40 bg-white/85 dark:bg-slate-900/60 hover:bg-indigo-100/70 dark:hover:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 active:scale-[0.98]"
+                        >
+                          <span>Продолжить здесь</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="switch-project-action-btn"
+                        onClick={() => {
+                          reportUxTelemetry({
+                            category: 'project_guard',
+                            eventType: 'runtime_switch',
+                            projectId: currentProjectId,
+                            conversationId,
+                            messageId: message.id,
+                            sourceBranch: 'runtime_boundary',
+                            details: {
+                              suggestedProjectId: target.id,
+                              suggestedProjectName: displayName
+                            }
+                          });
+                          onSwitchProject(target.id);
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 shadow-xs active:scale-[0.98]"
+                      >
+                        <span>Перейти в «{displayName}»</span>
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Built-in Document Studio Cards (Presentations .pptx, Word .docx, Spreadsheets .xlsx) */}
+        {studioDocs.length > 0 && (
+          <div className="mt-3 space-y-2" data-testid="document-studio-cards">
+            {studioDocs.map((doc) => {
+              const exportFmt = getExportFormatForKind(doc.kind);
+              const label =
+                doc.kind === 'slides'
+                  ? 'Презентация · PowerPoint / Google Slides'
+                  : doc.kind === 'sheet'
+                    ? 'Таблица · Excel'
+                    : 'Документ · Word / PDF';
+              const isExp = exportingDoc === doc.filename;
+              return (
+                <div
+                  key={doc.filename}
+                  data-testid="document-studio-card"
+                  className="p-3 rounded-xl border border-zinc-200/90 dark:border-white/15 bg-zinc-50/80 dark:bg-white/[0.03] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                      {doc.kind === 'slides' ? (
+                        <Presentation className="w-4.5 h-4.5" />
+                      ) : doc.kind === 'sheet' ? (
+                        <Table2 className="w-4.5 h-4.5" />
+                      ) : (
+                        <FileText className="w-4.5 h-4.5" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                        {doc.filename}
+                      </div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                        {label}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      data-testid="switch-project-action-btn"
-                      onClick={() => onSwitchProject(target.id)}
-                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 shadow-xs active:scale-[0.98]"
+                      data-testid="open-document-studio-btn"
+                      onClick={() => setStudioModal(doc)}
+                      className="px-3 py-1.5 rounded-xl border border-zinc-300/90 dark:border-white/15 bg-white dark:bg-white/5 hover:bg-zinc-100 dark:hover:bg-white/10 text-zinc-800 dark:text-zinc-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition"
                     >
-                      <span>Перейти в «{displayName}»</span>
-                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                      <span>Открыть и редактировать</span>
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      data-testid="download-exported-doc-btn"
+                      disabled={isExp}
+                      onClick={async () => {
+                        setExportingDoc(doc.filename);
+                        try {
+                          await downloadExportedSandboxFile(doc.filename, exportFmt);
+                        } finally {
+                          setExportingDoc(null);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition"
+                    >
+                      {isExp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      <span>Скачать .{exportFmt}</span>
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -1072,6 +1219,11 @@ export const MessageCard: React.FC<MessageCardProps> = ({
             disabled={disabled}
             isHistoric={isHistoric}
             onSelectOption={onSelectOption}
+            telemetryContext={{
+              projectId: currentProjectId,
+              conversationId,
+              messageId: message.id
+            }}
           />
         )}
 
@@ -1175,6 +1327,15 @@ export const MessageCard: React.FC<MessageCardProps> = ({
         title={mdViewer?.name}
         onClose={() => setMdViewer(null)}
       />
+
+      {studioModal && (
+        <DocumentStudioModal
+          src={studioModal.src}
+          filename={studioModal.filename}
+          kind={studioModal.kind}
+          onClose={() => setStudioModal(null)}
+        />
+      )}
     </div>
   );
 };

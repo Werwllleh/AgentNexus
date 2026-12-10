@@ -192,8 +192,17 @@ async function run() {
     const msgBodyText = await page.locator('[data-testid="message-result-content"]').last().innerText();
     assert.ok(!msgBodyText.includes('[[SWITCH_PROJECT:'), 'Raw SWITCH_PROJECT marker must be stripped from markdown');
     const switchBtnDesktop = page.locator('[data-testid="switch-project-action-btn"]');
+    const continueBtnDesktop = page.locator('[data-testid="continue-current-project-btn"]');
+    await continueBtnDesktop.waitFor({ state: 'visible', timeout: 8000 });
     assertBoxInViewport(await switchCardDesktop.boundingBox(), 'Desktop switch-project card', 1280, 800, { minW: 200, minH: 48 });
-    assertBoxInViewport(await switchBtnDesktop.boundingBox(), 'Desktop switch-project btn', 1280, 800, { minW: 120, minH: 30 });
+    const switchBtnDesktopBox = await switchBtnDesktop.boundingBox();
+    const continueBtnDesktopBox = await continueBtnDesktop.boundingBox();
+    assertBoxInViewport(switchBtnDesktopBox, 'Desktop switch-project btn', 1280, 800, { minW: 120, minH: 30 });
+    assertBoxInViewport(continueBtnDesktopBox, 'Desktop continue-current-project btn', 1280, 800, { minW: 100, minH: 30 });
+    assert.ok(
+      continueBtnDesktopBox.x + continueBtnDesktopBox.width <= switchBtnDesktopBox.x + 1,
+      'Desktop continue button must not overlap switch button'
+    );
 
     await page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'switch_project_card_desktop.png') });
 
@@ -218,7 +227,7 @@ async function run() {
     // Cancel modal and verify draft is restored into textarea
     await page.locator('[data-testid="mismatch-cancel-btn"]').click();
     await modalDesktop.waitFor({ state: 'hidden' });
-    const restoredValue = await textarea.inputValue();
+    const restoredValue = (await textarea.innerText()).trim();
     assert.equal(restoredValue, testPrompt, 'Cancelled prompt must be restored into textarea');
 
     // Click one-click switch-project button in message card and verify project switches to AgentNexus Studio
@@ -267,6 +276,9 @@ async function run() {
     await switchCardMobile.waitFor({ state: 'visible', timeout: 8000 });
     assertBoxInViewport(await switchCardMobile.boundingBox(), 'Mobile switch-project card', 390, 844, { minW: 200, minH: 60 });
     assertBoxInViewport(await mPage.locator('[data-testid="switch-project-action-btn"]').boundingBox(), 'Mobile switch-project btn', 390, 844, { minW: 120, minH: 32 });
+    const continueBtnMobile = mPage.locator('[data-testid="continue-current-project-btn"]');
+    await continueBtnMobile.waitFor({ state: 'visible', timeout: 8000 });
+    assertBoxInViewport(await continueBtnMobile.boundingBox(), 'Mobile continue-current-project btn', 390, 844, { minW: 100, minH: 32 });
     await mPage.screenshot({ path: path.join(SCREENSHOTS_DIR, 'switch_project_card_mobile.png') });
 
     // Trigger mismatch modal on mobile

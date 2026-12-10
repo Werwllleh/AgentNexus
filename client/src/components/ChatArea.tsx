@@ -41,7 +41,8 @@ interface ChatAreaProps {
     effort?: string,
     engine?: string,
     model?: string,
-    secret?: SecretPayload | null
+    secret?: SecretPayload | null,
+    options?: { forceCurrentProject?: boolean }
   ) => void | Promise<boolean | void>;
   onStop: () => void;
   onNewConversation?: () => void;
@@ -267,9 +268,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return {
       messageId: lastMsg.id,
       agentLabel: cleanLabel,
+      projectId: project?.id || null,
+      conversationId: conversation?.id || null,
       questions: extracted
     };
-  }, [isRunning, messages]);
+  }, [isRunning, messages, project?.id, conversation?.id]);
 
   const sessionContext = useMemo(
     () => computeSessionContext(conversation, selectedEngine, selectedModel, isChat),
@@ -857,7 +860,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   isHistoric={isHistoric}
                   projects={projects}
                   currentProjectId={project?.id || null}
+                  conversationId={conversation?.id || null}
                   onSwitchProject={onSelectProject}
+                  onContinueInCurrentProject={
+                    !isRunning && !isReadOnlyMode && !isHistoric
+                      ? () =>
+                          onSendPrompt(
+                            'Продолжай выполнение в текущем проекте.',
+                            undefined,
+                            undefined,
+                            undefined,
+                            undefined,
+                            null,
+                            { forceCurrentProject: true }
+                          )
+                      : undefined
+                  }
                   onOpenAccounts={onOpenAdminAccounts}
                   onRetry={
                     prevUserPrompt && !isRunning && !isReadOnlyMode

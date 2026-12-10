@@ -72,6 +72,7 @@ import { terminalManager } from './terminalManager.js';
 import { detectProjectMismatch } from './projectScopeGuard.js';
 import { getListeningDevPorts, handlePreviewProxy } from './devPreview.js';
 import { getSystemMetrics } from './systemMetrics.js';
+import { exportToPptx, exportToDocx, exportToXlsx } from './documentExporter.js';
 import { listTerminalSessions, importTerminalSession } from './cliSessionImporter.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -409,7 +410,10 @@ app.get('/api/chats/user-files/:filename', (req, res) => {
       '.csv': 'text/csv; charset=utf-8',
       '.json': 'application/json; charset=utf-8',
       '.html': 'text/html; charset=utf-8',
-      '.htm': 'text/html; charset=utf-8'
+      '.htm': 'text/html; charset=utf-8',
+      '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     };
     if (mimeTypes[ext]) {
       res.setHeader('Content-Type', mimeTypes[ext]);
@@ -418,6 +422,83 @@ app.get('/api/chats/user-files/:filename', (req, res) => {
     res.sendFile(filePath);
   } catch (err) {
     console.error('Error serving user sandbox file:', err);
+    res.status(500).send(err.message);
+  }
+});
+
+// Save edits to a personal sandbox document from DocumentStudioModal (strictly isolated per user!)
+const EDITABLE_SANDBOX_EXTS = new Set(['.json', '.md', '.markdown', '.txt', '.csv', '.html', '.htm', '.xml', '.svg']);
+app.put('/api/chats/user-files/:filename', requireAuth, (req, res) => {
+  try {
+    const filename = path.basename(req.params.filename);
+    const safeUserId = String(req.user.id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (!safeUserId || !filename) return res.status(403).json({ error: 'Доступ запрещён' });
+
+    const ext = path.extname(filename).toLowerCase();
+    if (!EDITABLE_SANDBOX_EXTS.has(ext)) {
+      return res.status(400).json({ error: `Редактирование формата ${ext} не поддерживается` });
+    }
+
+    const content = req.body?.content;
+    if (typeof content !== 'string') {
+      return res.status(400).json({ error: 'Поле content обязательно' });
+    }
+    if (Buffer.byteLength(content, 'utf-8') > 5 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Файл превышает лимит 5 МБ' });
+    }
+
+    const userDir = path.join(CHAT_USER_FILES_ROOT, safeUserId);
+    fs.mkdirSync(userDir, { recursive: true });
+    const filePath = path.join(userDir, filename);
+    fs.writeFileSync(filePath, content, 'utf-8');
+    res.json({ success: true, filename, size: Buffer.byteLength(content, 'utf-8') });
+  } catch (err) {
+    console.error('Error saving user sandbox file:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Export a personal sandbox file on the fly to real .pptx / .docx / .xlsx
+app.get('/api/chats/user-files/:filename/export', requireAuth, async (req, res) => {
+  try {
+    const filename = path.basename(req.params.filename);
+    const safeUserId = String(req.user.id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (!safeUserId || !filename) return res.status(403).send('Доступ запрещён');
+
+    const userDir = path.join(CHAT_USER_FILES_ROOT, safeUserId);
+    const filePath = path.join(userDir, filename);
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+      return res.status(404).send('Файл не найден');
+    }
+
+    const format = String(req.query.format || '').toLowerCase();
+    const rawContent = fs.readFileSync(filePath, 'utf-8');
+    const stem = filename
+      .replace(/\.(?:slides|deck|sheet|doc)\.json$/i, '')
+      .replace(/\.[^.]+$/, '') || 'document';
+
+    if (format === 'pptx') {
+      const buf = await exportToPptx(rawContent, filename);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(`${stem}.pptx`)}"`);
+      return res.send(buf);
+    }
+    if (format === 'docx') {
+      const buf = await exportToDocx(rawContent, filename);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(`${stem}.docx`)}"`);
+      return res.send(buf);
+    }
+    if (format === 'xlsx') {
+      const buf = exportToXlsx(rawContent, filename);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(`${stem}.xlsx`)}"`);
+      return res.send(buf);
+    }
+
+    return res.status(400).json({ error: 'Поддерживаемые форматы экспорта: pptx, docx, xlsx' });
+  } catch (err) {
+    console.error('Error exporting user sandbox file:', err);
     res.status(500).send(err.message);
   }
 });
@@ -484,6 +565,9 @@ app.get('/api/conversations', requireAuth, (req, res) => {
       return {
         ...c,
         isRunning,
+        isPinned: Boolean(c.is_pinned),
+        isArchived: Boolean(c.is_archived),
+        reviewedAt: c.reviewed_at || null,
         status: isRunning ? 'running' : c.status,
         queuedCount: getQueuedTurns(c.id).length,
         projectName: isChat ? 'AI Чат' : (proj?.name || c.project_id),
@@ -515,6 +599,9 @@ app.get('/api/projects/:id/conversations', (req, res) => {
       return {
         ...c,
         isRunning,
+        isPinned: Boolean(c.is_pinned),
+        isArchived: Boolean(c.is_archived),
+        reviewedAt: c.reviewed_at || null,
         status: isRunning ? 'running' : c.status,
         queuedCount: getQueuedTurns(c.id).length,
         projectName: isChat ? 'AI Чат' : (proj?.name || c.project_id),
@@ -626,20 +713,23 @@ app.post('/api/conversations/:id/worktree/discard', requireAuth, async (req, res
 
 app.get('/api/conversations/:id', (req, res) => {
   try {
-    const conversation = dbRepo.getConversation(req.params.id);
+    const conversation = dbRepo.getConversationByIdOrAgyId(req.params.id);
     if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
-    if (!canAccessConversation(req.user, conversation)) {
+    if (!canAccessConversation(req.user, conversation, { allowAdminInspect: true })) {
       return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
     }
 
-    const messages = dbRepo.getMessagesByConversation(req.params.id);
-    const activeSession = getActiveSession(req.params.id);
+    const messages = dbRepo.getMessagesByConversation(conversation.id);
+    const activeSession = getActiveSession(conversation.id);
 
     res.json({
       ...conversation,
+      isPinned: Boolean(conversation.is_pinned),
+      isArchived: Boolean(conversation.is_archived),
+      reviewedAt: conversation.reviewed_at || null,
       isRunning: !!activeSession,
       activeAssistantMessageId: activeSession ? activeSession.assistantMessageId : null,
-      queuedTurns: getQueuedTurns(req.params.id),
+      queuedTurns: getQueuedTurns(conversation.id),
       messages
     });
   } catch (err) {
@@ -649,19 +739,47 @@ app.get('/api/conversations/:id', (req, res) => {
 
 app.patch('/api/conversations/:id', requireAuth, (req, res) => {
   try {
-    const { title } = req.body;
-    if (!title || !title.trim()) {
-      return res.status(400).json({ error: 'Title is required' });
+    const { title, isPinned, isArchived, reviewed } = req.body || {};
+    const patch = {};
+    if (title !== undefined) {
+      if (typeof title !== 'string' || !title.trim()) {
+        return res.status(400).json({ error: 'Title must be a non-empty string' });
+      }
+      patch.title = title.trim().slice(0, 200);
     }
-    const conv = dbRepo.getConversation(req.params.id);
+    if (isPinned !== undefined) {
+      patch.isPinned = Boolean(isPinned);
+    }
+    if (isArchived !== undefined) {
+      patch.isArchived = Boolean(isArchived);
+      if (patch.isArchived) {
+        patch.isPinned = false;
+      }
+    }
+    if (reviewed !== undefined) {
+      patch.reviewedAt = reviewed ? Date.now() : null;
+    }
+    if (Object.keys(patch).length === 0) {
+      return res.status(400).json({ error: 'No valid fields to update' });
+    }
+
+    const conv = dbRepo.getConversationByIdOrAgyId(req.params.id);
     if (!conv) return res.status(404).json({ error: 'Conversation not found' });
-    if (!canAccessConversation(req.user, conv)) {
+    if (!canAccessConversation(req.user, conv, { allowAdminInspect: true })) {
       return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
     }
 
-    dbRepo.updateConversation(req.params.id, { title: title.trim() });
-    const updated = dbRepo.getConversation(req.params.id);
-    res.json({ success: true, conversation: updated });
+    dbRepo.updateConversation(conv.id, patch);
+    const updated = dbRepo.getConversation(conv.id);
+    res.json({
+      success: true,
+      conversation: {
+        ...updated,
+        isPinned: Boolean(updated.is_pinned),
+        isArchived: Boolean(updated.is_archived),
+        reviewedAt: updated.reviewed_at || null
+      }
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -994,7 +1112,7 @@ app.post('/api/prompt', async (req, res) => {
     // Strict RBAC conversation ownership/access check
     if (conversationId) {
       const existingConv = dbRepo.getConversation(conversationId);
-      if (existingConv && !canAccessConversation(req.user, existingConv)) {
+      if (existingConv && !canAccessConversation(req.user, existingConv, { allowAdminInspect: true })) {
         return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
       }
     }
@@ -1016,6 +1134,23 @@ app.post('/api/prompt', async (req, res) => {
         allProjects: accessibleProjects
       });
       if (mismatchCheck.mismatch) {
+        try {
+          dbRepo.recordUxTelemetryEvent({
+            category: 'project_guard',
+            eventType: 'preflight_mismatch',
+            projectId,
+            conversationId: conversationId || null,
+            userId: req.user?.id || null,
+            sourceBranch: 'preflight',
+            details: {
+              suggestedProjectId: mismatchCheck.suggestedProject?.id || null,
+              suggestedProjectName: mismatchCheck.suggestedProject?.name || null,
+              matchedSignals: mismatchCheck.matchedSignals || [],
+              confidence: mismatchCheck.confidence || null,
+              promptSnippet: String(prompt || '').slice(0, 220)
+            }
+          });
+        } catch {}
         return res.status(409).json({
           error: mismatchCheck.reason,
           code: 'PROJECT_MISMATCH',
@@ -1193,7 +1328,7 @@ app.post('/api/chats/upload', requireAuth, (req, res) => {
 app.post('/api/conversations/:id/stop', (req, res) => {
   try {
     const conv = dbRepo.getConversation(req.params.id);
-    if (conv && !canAccessConversation(req.user, conv)) {
+    if (conv && !canAccessConversation(req.user, conv, { allowAdminInspect: true })) {
       return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
     }
     const stopped = stopSession(req.params.id);
@@ -1316,6 +1451,57 @@ app.get('/api/system/metrics', requireAuth, (req, res) => {
   }
 });
 
+// UX & Project Guard Telemetry (question cards + project scope guard stats)
+const ALLOWED_TELEMETRY_CATEGORIES = new Set(['question_card', 'project_guard']);
+const ALLOWED_TELEMETRY_EVENTS = new Set([
+  'shown',
+  'submit_option',
+  'submit_custom',
+  'submit_none_fit',
+  'collapsed',
+  'preflight_switch',
+  'preflight_force',
+  'preflight_cancel',
+  'runtime_switch',
+  'runtime_continue'
+]);
+
+app.post('/api/telemetry/ux', requireAuth, (req, res) => {
+  try {
+    const { category, eventType, projectId, conversationId, messageId, sourceBranch, details } = req.body || {};
+    if (!ALLOWED_TELEMETRY_CATEGORIES.has(category) || !ALLOWED_TELEMETRY_EVENTS.has(eventType)) {
+      return res.status(400).json({ error: 'Invalid telemetry category or eventType' });
+    }
+    const saved = dbRepo.recordUxTelemetryEvent({
+      category,
+      eventType,
+      projectId: projectId || null,
+      conversationId: conversationId || null,
+      messageId: messageId || null,
+      userId: req.user?.id || null,
+      sourceBranch: sourceBranch || null,
+      details: details && typeof details === 'object' ? details : null
+    });
+    res.json({ ok: true, id: saved?.id || null });
+  } catch (err) {
+    console.error('[Telemetry] Failed to save UX event:', err);
+    res.status(500).json({ error: 'Failed to save telemetry event' });
+  }
+});
+
+app.get('/api/telemetry/ux/summary', requireAuth, requireSuperAdmin, (req, res) => {
+  try {
+    const days = Number(req.query.days) || 30;
+    const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : null;
+    const limit = Number(req.query.limit) || 50;
+    const summary = dbRepo.getUxTelemetrySummary({ days, category, limit });
+    res.json({ ok: true, ...summary });
+  } catch (err) {
+    console.error('[Telemetry] Failed to read UX summary:', err);
+    res.status(500).json({ error: 'Failed to read telemetry summary' });
+  }
+});
+
 // Dev Preview Transparent Reverse Proxy
 app.use('/api/preview-proxy/:port', requireAuth, (req, res, next) => {
   if (!req.user.isSuperAdmin && !req.user.canUsePreviewProxy) {
@@ -1366,7 +1552,7 @@ wss.on('connection', (ws, req) => {
 
       if (msg.type === 'subscribe') {
         const conv = dbRepo.getConversation(msg.conversationId);
-        if (conv && !canAccessConversation(ws.user, conv)) {
+        if (conv && !canAccessConversation(ws.user, conv, { allowAdminInspect: true })) {
           ws.send(JSON.stringify({ type: 'error', error: 'Нет доступа к этому диалогу' }));
           return;
         }

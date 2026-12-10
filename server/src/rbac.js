@@ -276,10 +276,15 @@ export function canAccessProject(user, projectId) {
  * Strictly private conversations in AI Chat (`chat-general`);
  * Superadmin sees everything.
  */
-export function canAccessConversation(user, conv) {
+export function canAccessConversation(user, conv, { allowAdminInspect = false } = {}) {
   if (!user || !conv || user.status !== 'active') return false;
 
-  // AI Chat (chat-general) is strictly private per user — even SuperAdmin only sees their own AI chats!
+  // SuperAdmin direct inspection/connection mode (e.g. via /s/<agy_id> or AdminPanel troubleshooting)
+  if (allowAdminInspect && user.isSuperAdmin) {
+    return true;
+  }
+
+  // AI Chat (chat-general) is strictly private per user in normal sidebar listings
   if (conv.project_id === CHAT_PROJECT_ID) {
     return (user.isSuperAdmin || Boolean(user.canUseChat)) && conv.owner_user_id === user.id;
   }

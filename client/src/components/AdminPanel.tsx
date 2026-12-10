@@ -57,6 +57,9 @@ import {
   fetchAdminSessions,
   revokeAdminSession,
   stopAdminAgentSession,
+  fetchAdminConversations,
+  lookupAdminConversation,
+  AdminConversationItem,
   fetchAdminAudit,
   fetchAdminStats,
   syncAdminTokenStats,
@@ -70,6 +73,7 @@ type AdminTab = 'users' | 'accounts' | 'sessions' | 'stats' | 'audit';
 interface AdminPanelProps {
   initialTab?: AdminTab;
   onAccountActivated?: () => void;
+  onConnectToSession?: (conv: { id: string; projectId: string; agyId?: string | null }) => void;
 }
 
 interface UserFormState {
@@ -174,7 +178,11 @@ function createInitialForm(preset?: RolePreset): UserFormState {
   };
 }
 
-export const AdminPanel: React.FC<AdminPanelProps> = ({ initialTab = 'users', onAccountActivated }) => {
+export const AdminPanel: React.FC<AdminPanelProps> = ({
+  initialTab = 'users',
+  onAccountActivated,
+  onConnectToSession
+}) => {
   const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
 
   useEffect(() => {
@@ -185,6 +193,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ initialTab = 'users', on
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [webSessions, setWebSessions] = useState<ActiveWebSession[]>([]);
   const [runningAgents, setRunningAgents] = useState<RunningAgentSession[]>([]);
+  const [adminConvs, setAdminConvs] = useState<AdminConversationItem[]>([]);
+  const [convFilter, setConvFilter] = useState<'problematic' | 'all' | 'active'>('problematic');
+  const [convSearch, setConvSearch] = useState('');
+  const [agyLookupInput, setAgyLookupInput] = useState('');
+  const [agyLookupLoading, setAgyLookupLoading] = useState(false);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [stats, setStats] = useState<UsageStatsResponse | null>(null);
   const [statsRange, setStatsRange] = useState<'24h' | '7d' | '30d' | 'all'>('7d');
@@ -211,11 +224,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ initialTab = 'users', on
     setLoading(true);
     setBannerError(null);
     try {
-      const [ov, cat, usr, sess, aud, st] = await Promise.all([
+      const [ov, cat, usr, sess, convsRes, aud, st] = await Promise.all([
         fetchAdminOverview(),
         fetchAdminCatalog(),
         fetchAdminUsers(),
         fetchAdminSessions(),
+        fetchAdminConversations({ filter: convFilter, q: convSearch, limit: 100 }),
         fetchAdminAudit({ limit: 120 }),
         fetchAdminStats(statsRange)
       ]);
@@ -224,6 +238,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ initialTab = 'users', on
       setUsers(usr.users || []);
       setWebSessions(sess.webSessions || []);
       setRunningAgents(sess.runningAgents || []);
+      setAdminConvs(convsRes.conversations || []);
       setAuditLogs(aud.logs || []);
       setStats(st);
       setPublicUrlInput(cat.settings?.publicUrl || '');
@@ -232,7 +247,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ initialTab = 'users', on
     } finally {
       setLoading(false);
     }
-  }, [statsRange]);
+  }, [statsRange, convFilter, convSearch]);
+
+  const handleAgyConnectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = agyLookupInput.trim();
+    if (!q) return;
+    setAgyLookupLoading(true);
+    setBannerError(null);
+    try {
+      const res = await lookupAdminConversation(q);
+      if (res.conversation) {
+        if (onConnectToSession) {
+          onConnectToSession({
+            id: res.conversation.id,
+            projectId: res.conversation.projectId,
+            agyId: res.conversation.agyId
+          });
+        } else {
+          window.open(`/s/${res.conversation.canonicalId}`, '_blank', 'noopener,noreferrer');
+        }
+      }
+    } catch (err: any) {
+      setBannerError(err.message || `Сессия «${q}» не найдена`);
+    } finally {
+      setAgyLookupLoading(false);
+    }
+  };
 
   useEffect(() => {
     loadAll();
@@ -865,7 +906,179 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ initialTab = 'users', on
 
           {/* ==================== TAB 2: SESSIONS ==================== */}
           {activeTab === 'sessions' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4" data-testid="admin-sessions-section">
+            <div className="space-y-4" data-testid="admin-sessions-section">
+              {/* Direct Connect by agy_id / Session ID + Problematic Sessions Inspector */}
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#11131d] border border-zinc-200/80 dark:border-white/10 space-y-3.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Подключение к AI-сессиям и диагностика проблем</span>
+                    </h3>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Вставьте <code className="font-mono">agy_id</code> или UUID любой сессии (включая личные AI Чаты пользователей), чтобы открыть её и решить проблему.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Quick Connect Form */}
+                <form onSubmit={handleAgyConnectSubmit} className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    data-testid="admin-agy-connect-input"
+                    value={agyLookupInput}
+                    onChange={(e) => setAgyLookupInput(e.target.value)}
+                    placeholder="Вставьте agy_id или ID сессии (например: a62847c5-8d15-4212-ba6c-ea3804693155)"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-zinc-300 dark:border-white/15 bg-zinc-50 dark:bg-zinc-900/70 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="admin-agy-connect-btn"
+                    disabled={agyLookupLoading || !agyLookupInput.trim()}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition"
+                  >
+                    {agyLookupLoading ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Link2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>Подключиться</span>
+                  </button>
+                </form>
+
+                {/* Filter bar + Search */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 border-t border-zinc-100 dark:border-white/10">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(
+                      [
+                        { id: 'problematic', label: 'Проблемные' },
+                        { id: 'all', label: 'Все сессии' },
+                        { id: 'active', label: 'Активные' }
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        data-testid={`admin-conv-filter-${f.id}`}
+                        onClick={() => setConvFilter(f.id)}
+                        className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition ${
+                          convFilter === f.id
+                            ? 'bg-indigo-600 text-white shadow-2xs'
+                            : 'bg-zinc-100 dark:bg-white/5 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      data-testid="admin-conv-search-input"
+                      value={convSearch}
+                      onChange={(e) => setConvSearch(e.target.value)}
+                      placeholder="Поиск по agy_id, пользователю, ошибке…"
+                      className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-zinc-200 dark:border-white/15 bg-zinc-50 dark:bg-zinc-900/60 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/35"
+                    />
+                  </div>
+                </div>
+
+                {/* Conversations list */}
+                <div data-testid="admin-conversations-list" className="space-y-2 max-h-[380px] overflow-y-auto pr-0.5">
+                  {adminConvs.length === 0 ? (
+                    <p className="text-xs text-zinc-400 py-5 text-center">
+                      {convFilter === 'problematic'
+                        ? 'Проблемных сессий не найдено'
+                        : 'Сессии по фильтру не найдены'}
+                    </p>
+                  ) : (
+                    adminConvs.map((c) => (
+                      <div
+                        key={c.id}
+                        data-testid={`admin-conv-row-${c.id}`}
+                        className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                          c.isProblematic
+                            ? 'bg-rose-50/40 dark:bg-rose-500/5 border-rose-200/80 dark:border-rose-500/25'
+                            : 'bg-zinc-50 dark:bg-zinc-900/60 border-zinc-200/80 dark:border-white/10'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate max-w-[340px]">
+                              {c.title}
+                            </span>
+                            {c.lastError && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 font-mono text-[10px] font-semibold">
+                                {c.lastError}
+                              </span>
+                            )}
+                            {!c.lastError && c.lastMessageStatus === 'stopped' && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono text-[10px] font-semibold">
+                                stopped
+                              </span>
+                            )}
+                            {c.isRunning && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-mono text-[10px] font-semibold">
+                                running
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 flex-wrap text-[11px] text-zinc-500 dark:text-zinc-400">
+                            <span className="font-medium text-zinc-700 dark:text-zinc-300">{c.projectName}</span>
+                            <span>·</span>
+                            <span>
+                              {c.ownerDisplayName}
+                              {c.ownerTelegramUsername ? ` (@${c.ownerTelegramUsername})` : ''}
+                            </span>
+                            <span>·</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(c.canonicalId);
+                                showToast(`ID скопирован: ${c.canonicalId}`);
+                              }}
+                              className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-white/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                              title="Копировать agy_id / ID сессии"
+                            >
+                              {c.agyId ? `agy:${c.agyId.slice(0, 8)}…` : `id:${c.id.slice(0, 8)}…`}
+                            </button>
+                            <span>·</span>
+                            <span>{formatDateTime(c.updatedAt)}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            data-testid="admin-connect-session-btn"
+                            onClick={() => {
+                              if (onConnectToSession) {
+                                onConnectToSession({ id: c.id, projectId: c.projectId, agyId: c.agyId });
+                              } else {
+                                window.open(`/s/${c.canonicalId}`, '_blank', 'noopener,noreferrer');
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition"
+                          >
+                            <span>Подключиться</span>
+                          </button>
+                          <a
+                            href={`/s/${c.canonicalId}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1.5 rounded-lg border border-zinc-200 dark:border-white/15 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/10 transition"
+                            title="Открыть в новой вкладке"
+                          >
+                            <Link2 className="w-3.5 h-3.5" />
+                          </a>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {/* Running AI Agent Tasks */}
               <div className="p-4 rounded-2xl bg-white dark:bg-[#11131d] border border-zinc-200/80 dark:border-white/10 space-y-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
@@ -952,6 +1165,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ initialTab = 'users', on
                     </div>
                   ))}
                 </div>
+              </div>
               </div>
             </div>
           )}

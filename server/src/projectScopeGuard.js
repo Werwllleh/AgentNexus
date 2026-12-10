@@ -652,6 +652,40 @@ const MUTATING_TOOLS = new Set([
 const SHELL_MUTATION_HINTS =
   /(\bcd\s+|\bsed\s+-i|\brm\s+|\bmv\s+|\bcp\s+|\btee\s+|>{1,2}\s*|\bgit\s+(commit|add|checkout|reset|push|pull|merge|rebase)|\bnpm\s+(install|run|ci)|\bpm2\s+(restart|reload|stop|delete|start)|\bchmod\s+|\bchown\s+|\bmkdir\s+|\btouch\s+)/i;
 
+function isPathInsideDir(targetPath, dirPath) {
+  if (!targetPath || !dirPath) return false;
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedDir = path.resolve(dirPath);
+  return resolvedTarget === resolvedDir || resolvedTarget.startsWith(resolvedDir + path.sep);
+}
+
+function isPathInsideAnyDir(targetPath, dirs = []) {
+  if (!targetPath || !Array.isArray(dirs) || dirs.length === 0) return false;
+  return dirs.some((dir) => isPathInsideDir(targetPath, dir));
+}
+
+function sanitizeAllowedArtifactPathsInCommand(cmd, allowedDirs = []) {
+  if (!cmd || !Array.isArray(allowedDirs) || allowedDirs.length === 0) return cmd;
+  let sanitized = cmd;
+  const sortedDirs = [...allowedDirs]
+    .filter((d) => typeof d === 'string' && d.trim())
+    .map((d) => path.resolve(d))
+    .sort((a, b) => b.length - a.length);
+
+  for (const dir of sortedDirs) {
+    const re = new RegExp(
+      `(?<![\\w/-])${escapeRegex(dir)}(?:/[^\\s"'\`;&|<>()]*)?`,
+      'g'
+    );
+    sanitized = sanitized.replace(re, (match) => {
+      // Never strip paths containing parent traversal segments
+      if (/(?:^|\/)\.\.(?:\/|$)/.test(match)) return match;
+      return '__SESSION_ARTIFACT_PATH__';
+    });
+  }
+  return sanitized;
+}
+
 /**
  * Runtime guard: checks if a tool call attempts to modify files or execute mutating commands
  * inside a DIFFERENT configured project's directory.
@@ -662,7 +696,8 @@ export function inspectCrossProjectBoundary({
   currentProjectId,
   currentProjectName,
   currentProjectPath,
-  allProjects = []
+  allProjects = [],
+  allowedArtifactDirs = []
 }) {
   if (!currentProjectId || currentProjectId === 'chat-general' || !currentProjectPath) {
     return { safe: true };
@@ -671,6 +706,10 @@ export function inspectCrossProjectBoundary({
     (p) => p && p.id && p.id !== currentProjectId && p.id !== 'chat-general' && !p.isSystemChat && p.path
   );
   if (otherProjects.length === 0) return { safe: true };
+
+  const normalizedAllowedArtifacts = (allowedArtifactDirs || [])
+    .filter((d) => typeof d === 'string' && d.trim())
+    .map((d) => path.resolve(d));
 
   const allValid = [
     { id: currentProjectId, name: currentProjectName || currentProjectId, path: path.resolve(currentProjectPath) },
@@ -689,6 +728,7 @@ export function inspectCrossProjectBoundary({
       const resolved = path.isAbsolute(rawVal.trim())
         ? path.resolve(rawVal.trim())
         : path.resolve(currentProjectPath, rawVal.trim());
+      if (isPathInsideAnyDir(resolved, normalizedAllowedArtifacts)) continue;
       const owner = findOwningProject(resolved, allValid);
       if (owner && owner.id !== currentProjectId) {
         return {
@@ -716,24 +756,27 @@ export function inspectCrossProjectBoundary({
       const resolvedCwd = path.isAbsolute(cwdParam)
         ? path.resolve(cwdParam)
         : path.resolve(currentProjectPath, cwdParam);
-      const owner = findOwningProject(resolvedCwd, allValid);
-      if (owner && owner.id !== currentProjectId) {
-        return {
-          safe: false,
-          category: 'cross_project_boundary',
-          reason: `Агент попытался выполнить команду в директории другого проекта «${owner.name}» (${owner.path}) из сессии проекта «${currentProjectName || currentProjectId}». Выполнение остановлено.`,
-          suggestedProject: {
-            id: owner.id,
-            name: owner.name || owner.id,
-            path: owner.path,
-            description: owner.description || ''
-          },
-          snippet: `${toolName} (cwd=${resolvedCwd}): ${cmd.slice(0, 140)}`
-        };
+      if (!isPathInsideAnyDir(resolvedCwd, normalizedAllowedArtifacts)) {
+        const owner = findOwningProject(resolvedCwd, allValid);
+        if (owner && owner.id !== currentProjectId) {
+          return {
+            safe: false,
+            category: 'cross_project_boundary',
+            reason: `Агент попытался выполнить команду в директории другого проекта «${owner.name}» (${owner.path}) из сессии проекта «${currentProjectName || currentProjectId}». Выполнение остановлено.`,
+            suggestedProject: {
+              id: owner.id,
+              name: owner.name || owner.id,
+              path: owner.path,
+              description: owner.description || ''
+            },
+            snippet: `${toolName} (cwd=${resolvedCwd}): ${cmd.slice(0, 140)}`
+          };
+        }
       }
     }
 
     if (cmd && SHELL_MUTATION_HINTS.test(cmd)) {
+      const sanitizedCmd = sanitizeAllowedArtifactPathsInCommand(cmd, normalizedAllowedArtifacts);
       // Check longest paths first
       const sortedOthers = [...otherProjects].sort(
         (a, b) => path.resolve(b.path).length - path.resolve(a.path).length
@@ -741,7 +784,7 @@ export function inspectCrossProjectBoundary({
       for (const other of sortedOthers) {
         const otherPath = path.resolve(other.path);
         const re = new RegExp(`(?<![\\w/-])${escapeRegex(otherPath)}(?:/|\\b|\\s|["';&|]|$)`);
-        if (re.test(cmd)) {
+        if (re.test(sanitizedCmd)) {
           return {
             safe: false,
             category: 'cross_project_boundary',

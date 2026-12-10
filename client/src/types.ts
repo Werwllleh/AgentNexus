@@ -322,6 +322,13 @@ export interface Conversation {
   lastMessageRole?: 'user' | 'assistant' | null;
   lastMessageStatus?: 'done' | 'streaming' | 'stopped' | 'error' | null;
   context_tokens?: number | null;
+  agy_id?: string | null;
+  isPinned?: boolean;
+  isArchived?: boolean;
+  reviewedAt?: number | null;
+  is_pinned?: number;
+  is_archived?: number;
+  reviewed_at?: number | null;
 }
 
 export interface GitInfo {

@@ -14,7 +14,7 @@
 - `server/src/auth.js`, `rbac.js`, `adminRoutes.js`, `accountManager.js` — авторизация, роли, администрирование и мультиаккаунты подписок (`agy`, `claude`, `openai`)
 - `server/src/guardrails.js`, `projectScopeGuard.js` — защита границ проектов и безопасности
 - `server/src/projectManager.js`, `fileExplorer.js`, `terminalManager.js`, `pty_bridge.py`, `worktreeManager.js`, `versionManager.js`, `devPreview.js` — работа с проектами, файлами, PTY-терминалом и git worktree
-- `server/src/db.js`, `tokenStatsManager.js`, `systemMetrics.js`, `telegramBot.js`, `jokesManager.js`, `envLoader.js` — БД, аналитика расхода токенов и импорт логов `agy`, метрики сервера, Telegram-бот и автопополняемая коллекция статусов (`/api/jokes`)
+- `server/src/db.js`, `tokenStatsManager.js`, `documentExporter.js`, `systemMetrics.js`, `telegramBot.js`, `jokesManager.js`, `envLoader.js` — БД и UX-телеметрия, аналитика расхода токенов (`agy`), экспорт документов песочницы (`.pptx`/`.docx`/`.xlsx`), метрики сервера, Telegram-бот и автопополняемая коллекция статусов (`/api/jokes`)
 - `client/src/` — React UI (`App.tsx`, `components/`, `services/`, `types.ts`, `index.css`)
 - `tests/` — автотесты и общий серверный хелпер `playwrightHelper.mjs` (глобальный Playwright + `~/.playwright-browsers`)
 
@@ -29,7 +29,7 @@ pm2 restart gemini-hub              # Перезапуск production-проце
 ```
 
 ## Критичные инварианты (Self-Hosting `gemini-hub`)
-- **Не делать синхронный `pm2 restart gemini-hub` в середине задачи:** текущая AI-сессия запущена как дочерний процесс `gemini-hub`, поэтому рестарт немедленно прервёт сессию (план останется незавершённым). При правках только фронтенда (`npm run build:client`) рестарт не нужен — сервер подхватывает новый `server/public/` динамически. При правках бэкенда сначала завершить тесты (при необходимости на временном порту) и закрыть шаги плана, а рестарт выполнять только в самом конце или по явному запросу.
+- **Никогда не перезапускать `gemini-hub` внутри хода с основной задачей (даже через отложенный `sleep`):** текущая AI-сессия запущена как дочерний процесс `gemini-hub`, поэтому рестарт может прервать финальный ответ и пометить сообщение статусом `остановлено`. При правках только фронтенда (`npm run build:client`) рестарт не нужен — сервер подхватывает новый `server/public/` динамически. При правках бэкенда сначала полностью завершить тесты (на временном порту), закрыть шаги плана и отдать финальный ответ, а `pm2 restart gemini-hub` (с `PM2_HOME=/home/alex/.pm2` и NVM в `PATH`) выполнять **только отдельным коротким запросом после ответа пользователя**.
 
 ## Переменные окружения и документация
 - Шаблон переменных окружения: [`.env.example`](./.env.example). Подробное описание платформы: [`README.md`](./README.md).

@@ -169,6 +169,19 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS ux_telemetry_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    project_id TEXT,
+    conversation_id TEXT,
+    message_id TEXT,
+    user_id TEXT,
+    source_branch TEXT,
+    details_json TEXT,
+    created_at INTEGER NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_conversations_proj ON conversations(project_id);
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
   CREATE INDEX IF NOT EXISTS idx_steps_msg ON steps(message_id);
@@ -183,6 +196,8 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_token_turns_ts ON token_usage_turns(created_at);
   CREATE INDEX IF NOT EXISTS idx_token_turns_conv ON token_usage_turns(conversation_id);
   CREATE INDEX IF NOT EXISTS idx_token_turns_msg ON token_usage_turns(message_id);
+  CREATE INDEX IF NOT EXISTS idx_ux_telemetry_cat_ts ON ux_telemetry_events(category, created_at);
+  CREATE INDEX IF NOT EXISTS idx_ux_telemetry_conv ON ux_telemetry_events(conversation_id);
   CREATE INDEX IF NOT EXISTS idx_token_turns_agy ON token_usage_turns(agy_id);
 `);
 
@@ -236,6 +251,15 @@ try {
 } catch {}
 try {
   db.exec('ALTER TABLE conversations ADD COLUMN account_id TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0');
+} catch {}
+try {
+  db.exec('ALTER TABLE conversations ADD COLUMN reviewed_at INTEGER');
 } catch {}
 try {
   db.exec('ALTER TABLE messages ADD COLUMN token_usage TEXT');
@@ -301,7 +325,7 @@ export const dbRepo = {
         (SELECT m.status FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_status
       FROM conversations c
       WHERE c.project_id = ?
-      ORDER BY c.updated_at DESC
+      ORDER BY COALESCE(c.is_pinned, 0) DESC, c.updated_at DESC
     `).all(projectId);
   },
 
@@ -312,7 +336,7 @@ export const dbRepo = {
         (SELECT m.role FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_role,
         (SELECT m.status FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_status
       FROM conversations c
-      ORDER BY c.updated_at DESC
+      ORDER BY COALESCE(c.is_pinned, 0) DESC, c.updated_at DESC
       LIMIT ?
     `).all(limit);
   },
@@ -324,6 +348,72 @@ export const dbRepo = {
   getConversationByAgyId(agyId) {
     if (!agyId) return null;
     return db.prepare('SELECT * FROM conversations WHERE agy_id = ? ORDER BY updated_at DESC LIMIT 1').get(agyId);
+  },
+
+  getConversationByIdOrAgyId(idOrAgyId) {
+    if (!idOrAgyId) return null;
+    const clean = String(idOrAgyId).trim();
+    if (!clean) return null;
+    const exact = this.getConversation(clean) || this.getConversationByAgyId(clean);
+    if (exact) return exact;
+    if (clean.length >= 6) {
+      return (
+        db
+          .prepare(
+            'SELECT * FROM conversations WHERE agy_id LIKE ? OR id LIKE ? ORDER BY updated_at DESC LIMIT 1'
+          )
+          .get(`${clean}%`, `${clean}%`) || null
+      );
+    }
+    return null;
+  },
+
+  getAdminConversations({ q = '', filter = 'all', limit = 100 } = {}) {
+    const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 300);
+    const clauses = [];
+    const params = [];
+
+    const cleanQ = String(q || '').trim().toLowerCase();
+    if (cleanQ) {
+      const like = `%${cleanQ}%`;
+      clauses.push(
+        '(LOWER(COALESCE(c.agy_id, \'\')) LIKE ? OR LOWER(c.id) LIKE ? OR LOWER(COALESCE(c.title, \'\')) LIKE ? OR LOWER(COALESCE(c.project_id, \'\')) LIKE ? OR LOWER(COALESCE(c.last_error, \'\')) LIKE ? OR LOWER(COALESCE(u.display_name, \'\')) LIKE ? OR LOWER(COALESCE(u.telegram_username, \'\')) LIKE ?)'
+      );
+      params.push(like, like, like, like, like, like, like);
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = db
+      .prepare(
+        `SELECT c.*,
+          u.display_name AS owner_display_name,
+          u.telegram_username AS owner_telegram_username,
+          (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_content,
+          (SELECT m.role FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_role,
+          (SELECT m.status FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message_status
+        FROM conversations c
+        LEFT JOIN users u ON u.id = c.owner_user_id
+        ${whereSql}
+        ORDER BY c.updated_at DESC
+        LIMIT ?`
+      )
+      .all(...params, safeLimit * 2);
+
+    if (filter === 'problematic') {
+      return rows
+        .filter((r) => {
+          const hasErr = Boolean(r.last_error && String(r.last_error).trim());
+          const msgErr = r.last_message_status === 'error' || r.last_message_status === 'stopped';
+          const contentWarn =
+            typeof r.last_message_content === 'string' &&
+            (r.last_message_content.includes('ЗАЩИТА ГРАНИЦ ПРОЕКТА') ||
+              r.last_message_content.includes('СИСТЕМА БЕЗОПАСНОСТИ'));
+          return hasErr || r.status === 'error' || msgErr || contentWarn;
+        })
+        .slice(0, safeLimit);
+    }
+
+    return rows.slice(0, safeLimit);
   },
 
   getAllImportedAgyMap() {
@@ -359,10 +449,10 @@ export const dbRepo = {
     return res.changes > 0;
   },
 
-  updateConversation(id, { title, status, lastError, agyId, worktreePath, worktreeBranch, engine, model, mode, effort, plannerModel, executorModel, contextTokens, accountId }) {
+  updateConversation(id, { title, status, lastError, agyId, worktreePath, worktreeBranch, engine, model, mode, effort, plannerModel, executorModel, contextTokens, accountId, isPinned, isArchived, reviewedAt }) {
     const now = Date.now();
     if (title !== undefined) {
-      db.prepare('UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?').run(title, now, id);
+      db.prepare('UPDATE conversations SET title = ? WHERE id = ?').run(title, id);
     }
     if (status !== undefined) {
       db.prepare('UPDATE conversations SET status = ?, updated_at = ? WHERE id = ?').run(status, now, id);
@@ -403,6 +493,15 @@ export const dbRepo = {
     }
     if (accountId !== undefined) {
       db.prepare('UPDATE conversations SET account_id = ?, updated_at = ? WHERE id = ?').run(accountId, now, id);
+    }
+    if (isPinned !== undefined) {
+      db.prepare('UPDATE conversations SET is_pinned = ? WHERE id = ?').run(isPinned ? 1 : 0, id);
+    }
+    if (isArchived !== undefined) {
+      db.prepare('UPDATE conversations SET is_archived = ? WHERE id = ?').run(isArchived ? 1 : 0, id);
+    }
+    if (reviewedAt !== undefined) {
+      db.prepare('UPDATE conversations SET reviewed_at = ? WHERE id = ?').run(reviewedAt ?? null, id);
     }
   },
 
@@ -1088,5 +1187,157 @@ export const dbRepo = {
   deleteEngineAccount(id) {
     const res = db.prepare('DELETE FROM engine_accounts WHERE id = ?').run(id);
     return res.changes > 0;
+  },
+
+  // ==================== UX & Guard Telemetry ====================
+  recordUxTelemetryEvent({
+    category,
+    eventType,
+    projectId = null,
+    conversationId = null,
+    messageId = null,
+    userId = null,
+    sourceBranch = null,
+    details = null
+  }) {
+    const cleanCat = String(category || '').trim().slice(0, 40);
+    const cleanType = String(eventType || '').trim().slice(0, 60);
+    if (!cleanCat || !cleanType) return null;
+
+    let detailsJson = null;
+    if (details && typeof details === 'object') {
+      try {
+        const serialized = JSON.stringify(details);
+        detailsJson = serialized.length > 4000 ? serialized.slice(0, 4000) : serialized;
+      } catch {
+        detailsJson = null;
+      }
+    }
+
+    const now = Date.now();
+    const res = db
+      .prepare(
+        `INSERT INTO ux_telemetry_events
+          (category, event_type, project_id, conversation_id, message_id, user_id, source_branch, details_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        cleanCat,
+        cleanType,
+        projectId ? String(projectId).slice(0, 80) : null,
+        conversationId ? String(conversationId).slice(0, 80) : null,
+        messageId ? String(messageId).slice(0, 80) : null,
+        userId ? String(userId).slice(0, 80) : null,
+        sourceBranch ? String(sourceBranch).slice(0, 60) : null,
+        detailsJson,
+        now
+      );
+    return { id: res.lastInsertRowid, createdAt: now };
+  },
+
+  getUxTelemetrySummary({ days = 30, category = null, limit = 50 } = {}) {
+    const safeDays = Math.min(Math.max(Number(days) || 30, 1), 365);
+    const sinceMs = Date.now() - safeDays * 24 * 60 * 60 * 1000;
+    const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+
+    const whereClauses = ['created_at >= ?'];
+    const params = [sinceMs];
+    if (category) {
+      whereClauses.push('category = ?');
+      params.push(String(category));
+    }
+    const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
+
+    const countsRows = db
+      .prepare(
+        `SELECT category, event_type, COALESCE(source_branch, 'unknown') AS source_branch, COUNT(*) AS cnt
+         FROM ux_telemetry_events
+         ${whereSql}
+         GROUP BY category, event_type, source_branch
+         ORDER BY category ASC, cnt DESC`
+      )
+      .all(...params);
+
+    const recentRows = db
+      .prepare(
+        `SELECT id, category, event_type, project_id, conversation_id, message_id, user_id, source_branch, details_json, created_at
+         FROM ux_telemetry_events
+         ${whereSql}
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .all(...params, safeLimit)
+      .map((r) => {
+        let details = null;
+        if (r.details_json) {
+          try {
+            details = JSON.parse(r.details_json);
+          } catch {
+            details = r.details_json;
+          }
+        }
+        return {
+          id: r.id,
+          category: r.category,
+          eventType: r.event_type,
+          projectId: r.project_id,
+          conversationId: r.conversation_id,
+          messageId: r.message_id,
+          userId: r.user_id,
+          sourceBranch: r.source_branch,
+          details,
+          createdAt: r.created_at
+        };
+      });
+
+    // Aggregate high-level metrics
+    const countBy = (cat, ev) =>
+      countsRows
+        .filter((r) => r.category === cat && r.event_type === ev)
+        .reduce((sum, r) => sum + (r.cnt || 0), 0);
+
+    const qShown = countBy('question_card', 'shown');
+    const qSubmitOption = countBy('question_card', 'submit_option');
+    const qSubmitCustom = countBy('question_card', 'submit_custom');
+    const qNoneFit = countBy('question_card', 'submit_none_fit');
+    const qCollapsed = countBy('question_card', 'collapsed');
+    const qTotalSubmits = qSubmitOption + qSubmitCustom + qNoneFit;
+
+    const gPreflightMismatch = countBy('project_guard', 'preflight_mismatch');
+    const gPreflightSwitch = countBy('project_guard', 'preflight_switch');
+    const gPreflightForce = countBy('project_guard', 'preflight_force');
+    const gPreflightCancel = countBy('project_guard', 'preflight_cancel');
+    const gRuntimeBlock = countBy('project_guard', 'runtime_block');
+    const gRuntimeSwitch = countBy('project_guard', 'runtime_switch');
+    const gRuntimeContinue = countBy('project_guard', 'runtime_continue');
+    const gResolved = gPreflightSwitch + gPreflightForce + gRuntimeSwitch + gRuntimeContinue;
+    const gFalsePositives = gPreflightForce + gRuntimeContinue;
+
+    return {
+      periodDays: safeDays,
+      sinceMs,
+      questionCard: {
+        shown: qShown,
+        submitOption: qSubmitOption,
+        submitCustom: qSubmitCustom,
+        submitNoneFit: qNoneFit,
+        collapsed: qCollapsed,
+        optionFitRate: qTotalSubmits > 0 ? Number((qSubmitOption / qTotalSubmits).toFixed(3)) : null,
+        noneFitRate: qTotalSubmits > 0 ? Number((qNoneFit / qTotalSubmits).toFixed(3)) : null,
+        customFallbackRate: qTotalSubmits > 0 ? Number((qSubmitCustom / qTotalSubmits).toFixed(3)) : null
+      },
+      projectGuard: {
+        preflightMismatch: gPreflightMismatch,
+        preflightSwitch: gPreflightSwitch,
+        preflightForce: gPreflightForce,
+        preflightCancel: gPreflightCancel,
+        runtimeBlock: gRuntimeBlock,
+        runtimeSwitch: gRuntimeSwitch,
+        runtimeContinue: gRuntimeContinue,
+        falsePositiveRate: gResolved > 0 ? Number((gFalsePositives / gResolved).toFixed(3)) : null
+      },
+      breakdown: countsRows,
+      recentEvents: recentRows
+    };
   }
 };

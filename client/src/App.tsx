@@ -8,6 +8,7 @@ import {
   fetchConversation,
   createConversation,
   renameConversation,
+  updateConversationMeta,
   deleteConversation,
   sendPrompt,
   stopConversation,
@@ -22,7 +23,8 @@ import {
   fetchEngines,
   fetchHealthInfo,
   mergeWorktree,
-  discardWorktree
+  discardWorktree,
+  reportUxTelemetry
 } from './services/api.ts';
 import { wsClient } from './services/websocket.ts';
 import { Theme, getInitialTheme, applyTheme } from './services/theme.ts';
@@ -1416,6 +1418,43 @@ export const App: React.FC = () => {
     }
   };
 
+  // Handle Update Conversation Metadata (pin, archive, reviewed, rename)
+  const handleUpdateConversationMeta = async (
+    convId: string,
+    patch: { title?: string; isPinned?: boolean; isArchived?: boolean; reviewed?: boolean }
+  ) => {
+    try {
+      const res = await updateConversationMeta(convId, patch);
+      const updated = res.conversation;
+      const applyPatch = (c: Conversation): Conversation => {
+        if (c.id !== convId) return c;
+        return {
+          ...c,
+          ...(updated.title !== undefined ? { title: updated.title } : {}),
+          isPinned: Boolean(updated.isPinned ?? updated.is_pinned),
+          is_pinned: updated.isPinned || updated.is_pinned ? 1 : 0,
+          isArchived: Boolean(updated.isArchived ?? updated.is_archived),
+          is_archived: updated.isArchived || updated.is_archived ? 1 : 0,
+          reviewedAt: updated.reviewedAt ?? updated.reviewed_at ?? null,
+          reviewed_at: updated.reviewedAt ?? updated.reviewed_at ?? null
+        };
+      };
+      const sortConvs = (list: Conversation[]) =>
+        [...list].sort((a, b) => {
+          const pinDiff = Number(Boolean(b.isPinned || b.is_pinned)) - Number(Boolean(a.isPinned || a.is_pinned));
+          if (pinDiff !== 0) return pinDiff;
+          return (b.updated_at || 0) - (a.updated_at || 0);
+        });
+      setConversations((prev) => sortConvs(prev.map(applyPatch)));
+      setAllSessions((prev) => sortConvs(prev.map(applyPatch)));
+      if (conversationDetail && conversationDetail.id === convId) {
+        setConversationDetail((prev) => (prev ? { ...prev, ...applyPatch(prev) } : prev));
+      }
+    } catch (err) {
+      console.error('Failed to update conversation metadata:', err);
+    }
+  };
+
   // Handle Delete Conversation
   const handleDeleteConversation = async (convId: string) => {
     try {
@@ -1928,6 +1967,19 @@ export const App: React.FC = () => {
     if (!projectMismatchState) return;
     const { info, pendingSend } = projectMismatchState;
     const targetProjectId = info.suggestedProject.id;
+    reportUxTelemetry({
+      category: 'project_guard',
+      eventType: 'preflight_switch',
+      projectId: info.currentProject?.id || selectedProjectId || null,
+      conversationId: selectedConversationId || null,
+      sourceBranch: 'preflight',
+      details: {
+        suggestedProjectId: targetProjectId,
+        suggestedProjectName: info.suggestedProject.name,
+        matchedSignals: info.matchedSignals || [],
+        confidence: info.confidence || null
+      }
+    });
     const newConvId = crypto.randomUUID();
     setProjectMismatchState(null);
     pendingConversationIdRef.current = newConvId;
@@ -1954,7 +2006,20 @@ export const App: React.FC = () => {
 
   const handleMismatchForceCurrent = useCallback(() => {
     if (!projectMismatchState) return;
-    const { pendingSend } = projectMismatchState;
+    const { info, pendingSend } = projectMismatchState;
+    reportUxTelemetry({
+      category: 'project_guard',
+      eventType: 'preflight_force',
+      projectId: info.currentProject?.id || selectedProjectId || null,
+      conversationId: selectedConversationId || null,
+      sourceBranch: 'preflight',
+      details: {
+        suggestedProjectId: info.suggestedProject?.id || null,
+        suggestedProjectName: info.suggestedProject?.name || null,
+        matchedSignals: info.matchedSignals || [],
+        confidence: info.confidence || null
+      }
+    });
     setProjectMismatchState(null);
     handleSendPrompt(
       pendingSend.promptText,
@@ -1973,7 +2038,19 @@ export const App: React.FC = () => {
 
   const handleMismatchCancel = useCallback(() => {
     if (!projectMismatchState) return;
-    const draftText = projectMismatchState.pendingSend.promptText;
+    const { info, pendingSend } = projectMismatchState;
+    reportUxTelemetry({
+      category: 'project_guard',
+      eventType: 'preflight_cancel',
+      projectId: info.currentProject?.id || selectedProjectId || null,
+      conversationId: selectedConversationId || null,
+      sourceBranch: 'preflight',
+      details: {
+        suggestedProjectId: info.suggestedProject?.id || null,
+        matchedSignals: info.matchedSignals || []
+      }
+    });
+    const draftText = pendingSend.promptText;
     setProjectMismatchState(null);
     if (draftText) {
       setRestoredDraft({ id: Date.now(), text: draftText });
@@ -2220,6 +2297,20 @@ export const App: React.FC = () => {
       {appMode === 'admin' && currentUser?.isSuperAdmin ? (
         <AdminPanel
           initialTab={adminInitialTab}
+          onConnectToSession={(conv) => {
+            if (conv.projectId === 'chat-general') {
+              setAppMode('chat');
+            } else {
+              setAppMode('projects');
+              setSelectedProjectId(conv.projectId);
+            }
+            setSelectedConversationId(conv.id);
+            setMobileView('chat');
+            const targetHref = buildSessionHref(conv.agyId || conv.id);
+            if (window.location.pathname !== targetHref) {
+              window.history.pushState({}, '', targetHref);
+            }
+          }}
           onAccountActivated={() => {
             setUsageRefreshKey((k) => k + 1);
             fetchEngines(true, appMode === 'chat' ? 'chat' : 'projects')
@@ -2246,6 +2337,7 @@ export const App: React.FC = () => {
         onOpenSession={handleOpenSession}
         onNewConversation={handleNewConversation}
         onRenameConversation={handleRenameConversation}
+        onUpdateConversationMeta={handleUpdateConversationMeta}
         onDeleteConversation={handleDeleteConversation}
         isOpenMobile={isMobileNavOpen}
         onCloseMobile={() => setIsMobileNavOpen(false)}
@@ -2272,6 +2364,8 @@ export const App: React.FC = () => {
               setSelectedProjectId(projId);
             }}
             onOpenSession={handleOpenSession}
+            onRenameConversation={handleRenameConversation}
+            onUpdateConversationMeta={handleUpdateConversationMeta}
             onDeleteConversation={handleDeleteConversation}
             onNewSession={handleNewConversation}
             onOpenImportSession={canImportCli ? () => setIsImportSessionOpen(true) : undefined}

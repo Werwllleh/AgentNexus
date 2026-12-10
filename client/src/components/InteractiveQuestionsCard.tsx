@@ -17,6 +17,17 @@ import {
   Clock
 } from 'lucide-react';
 import { ExtractedQuestion, formatStructuredAnswers, StructuredAnswerItem } from '../services/interactiveQuestions.ts';
+import { reportUxTelemetry } from '../services/api.ts';
+
+function getQuestionSourceBranch(questions: ExtractedQuestion[]): string {
+  const first = questions?.[0];
+  if (!first) return 'unknown';
+  if (first.source === 'tool') return 'tool';
+  if (first.id.startsWith('md-q-')) return 'wizard';
+  if (first.id === 'md-question') return 'choice-block';
+  if (first.id.startsWith('md-tail-q-')) return 'trailing-para';
+  return first.source || 'markdown';
+}
 
 const TAB_STOP_WORDS = new Set([
   'как', 'какой', 'какая', 'какие', 'какое', 'каким', 'кому', 'куда', 'где', 'когда',
@@ -57,6 +68,11 @@ interface InteractiveQuestionsCardProps {
   disabled?: boolean;
   isHistoric?: boolean;
   onSelectOption?: (optionText: string) => void;
+  telemetryContext?: {
+    projectId?: string | null;
+    conversationId?: string | null;
+    messageId?: string | null;
+  };
 }
 
 interface QuestionAnswerState {
@@ -87,7 +103,8 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
   isStreaming = false,
   disabled = false,
   isHistoric = false,
-  onSelectOption
+  onSelectOption,
+  telemetryContext
 }) => {
   const [currentStep, setCurrentStep] = useState(0); // 0..N-1 = questions, N = confirmation step
   const [answers, setAnswers] = useState<Record<string, QuestionAnswerState>>({});
@@ -99,6 +116,7 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
 
   const otherInputRef = useRef<HTMLInputElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
+  const reportedShownKeyRef = useRef<string | null>(null);
 
   const totalQuestions = questions?.length || 0;
   const isSingleQuestion = totalQuestions === 1;
@@ -121,6 +139,30 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
     setSubmittedPayload(null);
     setIsCollapsed(false);
   }, [questionsSignature]);
+
+  // Report 'shown' telemetry once per rendered live question card
+  useEffect(() => {
+    if (isHistoric || isStreaming || !questions || totalQuestions === 0) return;
+    const dedupKey = `${telemetryContext?.messageId || 'msg'}:${questionsSignature}`;
+    if (reportedShownKeyRef.current === dedupKey) return;
+    reportedShownKeyRef.current = dedupKey;
+    const first = questions[0];
+    reportUxTelemetry({
+      category: 'question_card',
+      eventType: 'shown',
+      projectId: telemetryContext?.projectId || null,
+      conversationId: telemetryContext?.conversationId || null,
+      messageId: telemetryContext?.messageId || null,
+      sourceBranch: getQuestionSourceBranch(questions),
+      details: {
+        variant,
+        questionsCount: totalQuestions,
+        optionsCount: first.options.length,
+        firstQuestion: first.question.slice(0, 180),
+        optionTitles: first.options.slice(0, 6).map((o) => o.title.slice(0, 70))
+      }
+    });
+  }, [isHistoric, isStreaming, questions, totalQuestions, questionsSignature, telemetryContext, variant]);
 
   const answeredCount = useMemo(() => {
     if (!questions) return 0;
@@ -217,6 +259,26 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
         : noteText.trim();
     if (!finalPayload) return;
 
+    const usedOption = questions.some((q) => (answers[q.id]?.selectedOptionIndices?.length || 0) > 0);
+    const usedCustom = questions.some((q) => Boolean(answers[q.id]?.customText?.trim()));
+    reportUxTelemetry({
+      category: 'question_card',
+      eventType: usedOption ? 'submit_option' : 'submit_custom',
+      projectId: telemetryContext?.projectId || null,
+      conversationId: telemetryContext?.conversationId || null,
+      messageId: telemetryContext?.messageId || null,
+      sourceBranch: getQuestionSourceBranch(questions),
+      details: {
+        variant,
+        questionsCount: totalQuestions,
+        usedOption,
+        usedCustom,
+        hasNote: Boolean(noteText.trim()),
+        firstQuestion: questions[0]?.question?.slice(0, 160) || null,
+        optionsCount: questions[0]?.options?.length || 0
+      }
+    });
+
     setSubmittedPayload(finalPayload);
     onSelectOption(finalPayload);
   };
@@ -226,6 +288,21 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
     const base = 'Ни один из предложенных вариантов не подходит — подумай ещё и предложи альтернативные решения.';
     const extra = noteText.trim();
     const payload = extra ? `${base}\n\nЗаметка: ${extra}` : base;
+    reportUxTelemetry({
+      category: 'question_card',
+      eventType: 'submit_none_fit',
+      projectId: telemetryContext?.projectId || null,
+      conversationId: telemetryContext?.conversationId || null,
+      messageId: telemetryContext?.messageId || null,
+      sourceBranch: getQuestionSourceBranch(questions),
+      details: {
+        variant,
+        questionsCount: totalQuestions,
+        hasNote: Boolean(extra),
+        firstQuestion: questions[0]?.question?.slice(0, 180) || null,
+        optionTitles: questions[0]?.options?.slice(0, 6).map((o) => o.title.slice(0, 70)) || []
+      }
+    });
     setSubmittedPayload(payload);
     onSelectOption(payload);
   };
@@ -597,7 +674,21 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
                         type="button"
                         data-testid="question-later-btn"
                         disabled={isLocked}
-                        onClick={() => setIsCollapsed(true)}
+                        onClick={() => {
+                          reportUxTelemetry({
+                            category: 'question_card',
+                            eventType: 'collapsed',
+                            projectId: telemetryContext?.projectId || null,
+                            conversationId: telemetryContext?.conversationId || null,
+                            messageId: telemetryContext?.messageId || null,
+                            sourceBranch: getQuestionSourceBranch(questions),
+                            details: {
+                              variant,
+                              firstQuestion: questions[0]?.question?.slice(0, 160) || null
+                            }
+                          });
+                          setIsCollapsed(true);
+                        }}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-zinc-200/90 dark:border-white/12 bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] text-xs font-medium text-zinc-600 dark:text-zinc-300 transition cursor-pointer disabled:opacity-50"
                       >
                         <Clock className="w-3.5 h-3.5 shrink-0" />

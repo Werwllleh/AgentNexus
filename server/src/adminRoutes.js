@@ -505,6 +505,92 @@ export function createAdminRouter() {
     }
   });
 
+  // All AI conversations across all users (with problematic filter + agy_id / id / owner search)
+  router.get('/conversations', (req, res) => {
+    try {
+      const q = String(req.query.q || '').trim();
+      const filter = String(req.query.filter || 'all');
+      const limit = Number.parseInt(String(req.query.limit || '100'), 10) || 100;
+      const activeSummary = getAllActiveSessionsSummary();
+      const activeIds = new Set(activeSummary.map((a) => a.conversationId));
+      const projectsList = scanProjects();
+      const projMap = new Map(projectsList.map((p) => [p.id, p]));
+
+      let rows = dbRepo.getAdminConversations({ q, filter, limit }).map((c) => {
+        const isRunning = activeIds.has(c.id);
+        const isChat = c.project_id === 'chat-general';
+        const hasErr = Boolean(c.last_error && String(c.last_error).trim());
+        const msgErr = c.last_message_status === 'error' || c.last_message_status === 'stopped';
+        const contentWarn =
+          typeof c.last_message_content === 'string' &&
+          (c.last_message_content.includes('ЗАЩИТА ГРАНИЦ ПРОЕКТА') ||
+            c.last_message_content.includes('СИСТЕМА БЕЗОПАСНОСТИ'));
+        return {
+          id: c.id,
+          agyId: c.agy_id || null,
+          canonicalId: c.agy_id || c.id,
+          projectId: c.project_id,
+          projectName: isChat ? 'AI Чат' : (projMap.get(c.project_id)?.name || c.project_id),
+          title: c.title || 'Без названия',
+          status: isRunning ? 'running' : c.status,
+          isRunning,
+          lastError: c.last_error || null,
+          lastMessageStatus: c.last_message_status || null,
+          lastMessagePreview: String(c.last_message_content || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+          isProblematic: hasErr || c.status === 'error' || msgErr || contentWarn,
+          engine: c.engine || 'gemini',
+          model: c.model || null,
+          ownerUserId: c.owner_user_id || 'superadmin',
+          ownerDisplayName: c.owner_display_name || (c.owner_user_id === 'superadmin' ? 'SuperAdmin' : c.owner_user_id),
+          ownerTelegramUsername: c.owner_telegram_username || null,
+          createdAt: c.created_at,
+          updatedAt: c.updated_at
+        };
+      });
+
+      if (filter === 'active') {
+        rows = rows.filter((r) => r.isRunning);
+      }
+
+      res.json({ conversations: rows });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Direct lookup by agy_id or internal conversation id (for instant admin connect)
+  router.get('/conversations/lookup', (req, res) => {
+    try {
+      const q = String(req.query.q || '').trim();
+      if (!q) return res.status(400).json({ error: 'Укажите agy_id или ID сессии' });
+      const conv = dbRepo.getConversationByIdOrAgyId(q);
+      if (!conv) return res.status(404).json({ error: `Сессия «${q}» не найдена` });
+      const owner = conv.owner_user_id ? dbRepo.getUserById(conv.owner_user_id) : null;
+      const proj = conv.project_id === 'chat-general'
+        ? { id: 'chat-general', name: 'AI Чат' }
+        : scanProjects().find((p) => p.id === conv.project_id);
+      res.json({
+        success: true,
+        conversation: {
+          id: conv.id,
+          agyId: conv.agy_id || null,
+          canonicalId: conv.agy_id || conv.id,
+          projectId: conv.project_id,
+          projectName: proj?.name || conv.project_id,
+          title: conv.title || 'Без названия',
+          status: conv.status,
+          lastError: conv.last_error || null,
+          ownerUserId: conv.owner_user_id || 'superadmin',
+          ownerDisplayName: owner?.display_name || conv.owner_user_id || 'SuperAdmin',
+          ownerTelegramUsername: owner?.telegram_username || null,
+          updatedAt: conv.updated_at
+        }
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // Security & Audit Logs
   router.get('/audit', (req, res) => {
     try {
