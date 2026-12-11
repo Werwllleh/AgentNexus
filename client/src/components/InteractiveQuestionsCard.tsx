@@ -19,6 +19,8 @@ import {
 import { ExtractedQuestion, formatStructuredAnswers, StructuredAnswerItem } from '../services/interactiveQuestions.ts';
 import { reportUxTelemetry } from '../services/api.ts';
 
+const reportedShownKeys = new Set<string>();
+
 function getQuestionSourceBranch(questions: ExtractedQuestion[]): string {
   const first = questions?.[0];
   if (!first) return 'unknown';
@@ -140,12 +142,13 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
     setIsCollapsed(false);
   }, [questionsSignature]);
 
-  // Report 'shown' telemetry once per rendered live question card
+  // Report 'shown' telemetry strictly once per messageId + signature across remounts
   useEffect(() => {
     if (isHistoric || isStreaming || !questions || totalQuestions === 0) return;
     const dedupKey = `${telemetryContext?.messageId || 'msg'}:${questionsSignature}`;
-    if (reportedShownKeyRef.current === dedupKey) return;
+    if (reportedShownKeyRef.current === dedupKey || reportedShownKeys.has(dedupKey)) return;
     reportedShownKeyRef.current = dedupKey;
+    reportedShownKeys.add(dedupKey);
     const first = questions[0];
     reportUxTelemetry({
       category: 'question_card',
@@ -162,7 +165,7 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
         optionTitles: first.options.slice(0, 6).map((o) => o.title.slice(0, 70))
       }
     });
-  }, [isHistoric, isStreaming, questions, totalQuestions, questionsSignature, telemetryContext, variant]);
+  }, [isHistoric, isStreaming, questionsSignature, telemetryContext?.messageId, telemetryContext?.projectId, telemetryContext?.conversationId, variant]);
 
   const answeredCount = useMemo(() => {
     if (!questions) return 0;

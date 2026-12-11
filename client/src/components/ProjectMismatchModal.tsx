@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -8,6 +8,7 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { ProjectMismatchInfo } from '../types.ts';
+import { BottomSheet } from './BottomSheet.tsx';
 
 interface ProjectMismatchModalProps {
   mismatch: ProjectMismatchInfo | null;
@@ -24,18 +25,6 @@ export const ProjectMismatchModal: React.FC<ProjectMismatchModalProps> = ({
   onForceCurrent,
   onCancel
 }) => {
-  useEffect(() => {
-    if (!mismatch) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mismatch, onCancel]);
-
   if (!mismatch) return null;
 
   const { currentProject, suggestedProject, matchedSignals, reason } = mismatch;
@@ -44,19 +33,17 @@ export const ProjectMismatchModal: React.FC<ProjectMismatchModalProps> = ({
     trimmedPreview.length > 180 ? `${trimmedPreview.slice(0, 180)}…` : trimmedPreview;
 
   return (
-    <div
-      data-testid="project-mismatch-modal-backdrop"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-2.5 sm:p-4 animate-in fade-in duration-150"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onCancel();
-      }}
+    <BottomSheet
+      isOpen={Boolean(mismatch)}
+      onClose={onCancel}
+      hideHeader
+      maxWidthClass="sm:max-w-lg"
+      bodyClassName="p-0"
+      testId="project-mismatch-modal"
     >
       <div
-        role="dialog"
-        aria-modal="true"
         aria-labelledby="project-mismatch-title"
-        data-testid="project-mismatch-modal"
-        className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#11131d] border border-amber-300/80 dark:border-amber-500/35 shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col"
+        className="bg-white dark:bg-[#11131d] flex flex-col"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-4 sm:px-5 pt-4 pb-3 border-b border-zinc-200/80 dark:border-white/10 bg-amber-50/70 dark:bg-amber-500/10">
@@ -88,7 +75,7 @@ export const ProjectMismatchModal: React.FC<ProjectMismatchModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="px-4 sm:px-5 py-4 space-y-3.5 overflow-y-auto">
+        <div className="px-4 sm:px-5 py-4 space-y-3.5">
           {/* Current vs Suggested comparison */}
           <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-stretch gap-2">
             <div
@@ -200,6 +187,6 @@ export const ProjectMismatchModal: React.FC<ProjectMismatchModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </BottomSheet>
   );
 };

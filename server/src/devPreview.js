@@ -1,6 +1,8 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
 import util from 'node:util';
+import { dbRepo } from './db.js';
 
 const execFileAsync = util.promisify(execFile);
 
@@ -8,14 +10,44 @@ const IGNORED_PORTS = new Set([
   22, 25, 53, 80, 443, 5432, 5433, 27017, 6379, 3050
 ]);
 
+function matchProjectByCwd(cwd, projects) {
+  if (!cwd) return null;
+  for (const project of projects) {
+    if (cwd === project.normalizedPath || cwd.startsWith(project.normalizedPath + '/')) {
+      return project;
+    }
+  }
+  return null;
+}
+
+function getPortSortRank(portInfo, currentProjectId) {
+  if (currentProjectId && portInfo.projectId === currentProjectId) return 0;
+  if (portInfo.projectId) return 1;
+  return 2;
+}
+
 /**
  * Scan for active listening TCP ports on the system
  */
-export async function getListeningDevPorts() {
+export async function getListeningDevPorts(currentProjectId = null) {
   try {
     const { stdout } = await execFileAsync('ss', ['-tlpn'], { timeout: 3000 });
     const lines = stdout.split('\n');
     const ports = [];
+
+    let projects = [];
+    try {
+      projects = (dbRepo.getAllProjects() || [])
+        .filter((p) => p && typeof p.path === 'string' && p.path.length > 0)
+        .map((p) => ({
+          ...p,
+          normalizedPath: p.path.length > 1 ? p.path.replace(/\/+$/, '') : p.path
+        }))
+        // Longest path first so nested projects (e.g. /apps/main/foo vs /apps/main) match accurately
+        .sort((a, b) => b.normalizedPath.length - a.normalizedPath.length);
+    } catch {
+      projects = [];
+    }
 
     for (const line of lines) {
       if (!line.includes('LISTEN')) continue;
@@ -26,6 +58,7 @@ export async function getListeningDevPorts() {
       if (!portMatch) continue;
       const port = parseInt(portMatch[1], 10);
       if (port < 1000 || IGNORED_PORTS.has(port)) continue;
+      if (ports.some((p) => p.port === port)) continue;
 
       let proc = 'unknown';
       const userMatch = line.match(/users:\(\("([^"]+)"/);
@@ -33,13 +66,33 @@ export async function getListeningDevPorts() {
         proc = userMatch[1].split(' ')[0].replace(/[^a-zA-Z0-9_-]/g, '');
       }
 
-      if (!ports.some((p) => p.port === port)) {
-        ports.push({ port, process: proc, address: localAddr });
+      let cwd = null;
+      const pidMatch = line.match(/pid=(\d+)/);
+      if (pidMatch) {
+        try {
+          cwd = fs.readlinkSync(`/proc/${pidMatch[1]}/cwd`);
+        } catch {
+          cwd = null;
+        }
       }
+
+      const matchedProject = matchProjectByCwd(cwd, projects);
+      ports.push({
+        port,
+        process: proc,
+        address: localAddr,
+        projectId: matchedProject ? matchedProject.id : null,
+        projectName: matchedProject ? matchedProject.name : null,
+        cwd
+      });
     }
 
-    // Sort: typical web ports (3000-9999) first, then ascending
+    // Sort: current project first, then other recognized projects, then unrecognized;
+    // within each group, typical web ports (3000-9999) first, then ascending
     ports.sort((a, b) => {
+      const rankDiff = getPortSortRank(a, currentProjectId) - getPortSortRank(b, currentProjectId);
+      if (rankDiff !== 0) return rankDiff;
+
       const aIsWeb = a.port >= 3000 && a.port <= 9999;
       const bIsWeb = b.port >= 3000 && b.port <= 9999;
       if (aIsWeb && !bIsWeb) return -1;

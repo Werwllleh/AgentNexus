@@ -463,6 +463,31 @@ export async function fetchFileContent(filePath: string): Promise<FileContentRes
   return request(`/api/fs/file?path=${encodeURIComponent(filePath)}`);
 }
 
+export function buildRawProjectFileUrl(filePath: string, download = false): string {
+  const dl = download ? '&download=1' : '';
+  return `${BASE_URL}/api/fs/raw?path=${encodeURIComponent(filePath)}${dl}`;
+}
+
+export async function uploadProjectFile(
+  dirPath: string,
+  name: string,
+  dataBase64: string
+): Promise<{ success: boolean; file: { name: string; path: string; size: number } }> {
+  return request('/api/fs/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dirPath, name, dataBase64 }),
+  });
+}
+
+export async function deleteProjectFile(
+  filePath: string
+): Promise<{ success: boolean; deleted: boolean; path: string; name: string }> {
+  return request(`/api/fs/file?path=${encodeURIComponent(filePath)}`, {
+    method: 'DELETE',
+  });
+}
+
 export async function fetchGitStatus(projectPath: string): Promise<GitStatusResponse> {
   return request(`/api/fs/git-status?path=${encodeURIComponent(projectPath)}`);
 }
@@ -551,9 +576,10 @@ export async function fetchHealthInfo(): Promise<{
   }
 }
 
-export async function fetchDevPorts(): Promise<DevPortInfo[]> {
+export async function fetchDevPorts(projectId?: string | null): Promise<DevPortInfo[]> {
   try {
-    const res = await request('/api/system/dev-ports');
+    const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+    const res = await request(`/api/system/dev-ports${query}`);
     return res.ports || [];
   } catch (err) {
     console.warn('Failed to fetch dev ports:', err);
@@ -895,4 +921,53 @@ export function reportUxTelemetry(payload: UxTelemetryPayload): void {
   ).catch(() => {
     // Non-blocking best-effort telemetry
   });
+}
+
+export interface SessionDraftPayload {
+  conversationId: string;
+  text: string;
+  quotes: Array<{ id: string; text: string; author: 'Агент' | 'Вы'; messageId?: string; comment?: string }>;
+  attachments?: Array<{
+    id: string;
+    name: string;
+    size: number;
+    isImage: boolean;
+    isText: boolean;
+    uploadedUrl: string;
+    serverPath: string;
+    preview?: string | null;
+    mimeType?: string;
+  }>;
+  clearedBySubmit?: boolean;
+  updatedAt: number;
+}
+
+export async function fetchSessionDraft(conversationId: string): Promise<SessionDraftPayload | null> {
+  try {
+    return await request(`/api/conversations/${encodeURIComponent(conversationId)}/draft`, {}, { silent: true });
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSessionDraft(
+  conversationId: string,
+  text: string,
+  quotes: SessionDraftPayload['quotes'] = [],
+  senderTabId?: string | null,
+  attachments: NonNullable<SessionDraftPayload['attachments']> = []
+): Promise<SessionDraftPayload | null> {
+  try {
+    return await request(
+      `/api/conversations/${encodeURIComponent(conversationId)}/draft`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, quotes, attachments, senderTabId }),
+      },
+      { silent: true }
+    );
+  } catch {
+    return null;
+  }
 }

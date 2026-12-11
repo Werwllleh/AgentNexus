@@ -182,6 +182,16 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS session_drafts (
+    user_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    quotes_json TEXT NOT NULL DEFAULT '[]',
+    attachments_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, conversation_id)
+  );
+
   CREATE INDEX IF NOT EXISTS idx_conversations_proj ON conversations(project_id);
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
   CREATE INDEX IF NOT EXISTS idx_steps_msg ON steps(message_id);
@@ -202,6 +212,9 @@ db.exec(`
 `);
 
 // Safe migration for agy_id and worktree columns
+try {
+  db.exec("ALTER TABLE session_drafts ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'");
+} catch { /* column already exists */ }
 try {
   db.exec('ALTER TABLE conversations ADD COLUMN agy_id TEXT');
 } catch {
@@ -1339,5 +1352,85 @@ export const dbRepo = {
       breakdown: countsRows,
       recentEvents: recentRows
     };
+  },
+
+  // --- Cross-Device Session Drafts (Telegram-style real-time sync) ---
+  getSessionDraft(userId, conversationId) {
+    if (!userId || !conversationId) return null;
+    const row = db
+      .prepare('SELECT conversation_id, text, quotes_json, attachments_json, updated_at FROM session_drafts WHERE user_id = ? AND conversation_id = ?')
+      .get(String(userId), String(conversationId));
+    if (!row) return null;
+    let quotes = [];
+    try {
+      const parsed = JSON.parse(row.quotes_json || '[]');
+      if (Array.isArray(parsed)) quotes = parsed;
+    } catch {
+      quotes = [];
+    }
+    let attachments = [];
+    try {
+      const parsedAtt = JSON.parse(row.attachments_json || '[]');
+      if (Array.isArray(parsedAtt)) attachments = parsedAtt;
+    } catch {
+      attachments = [];
+    }
+    return {
+      conversationId: row.conversation_id,
+      text: row.text || '',
+      quotes,
+      attachments,
+      updatedAt: row.updated_at,
+    };
+  },
+
+  upsertSessionDraft(userId, conversationId, text = '', quotes = [], attachments = []) {
+    if (!userId || !conversationId) return null;
+    const uid = String(userId);
+    const cid = String(conversationId);
+    const safeText = String(text ?? '').slice(0, 60000);
+    const safeQuotes = Array.isArray(quotes) ? quotes.slice(0, 20) : [];
+    const safeAttachments = Array.isArray(attachments)
+      ? attachments
+          .filter((a) => a && typeof a === 'object' && typeof a.name === 'string')
+          .slice(0, 20)
+          .map((a) => ({
+            id: String(a.id || '').slice(0, 80),
+            name: String(a.name || '').slice(0, 200),
+            size: Number(a.size || 0),
+            isImage: Boolean(a.isImage),
+            isText: Boolean(a.isText),
+            uploadedUrl: typeof a.uploadedUrl === 'string' ? a.uploadedUrl.slice(0, 500) : '',
+            serverPath: typeof a.serverPath === 'string' ? a.serverPath.slice(0, 500) : '',
+            preview: typeof a.preview === 'string' ? a.preview.slice(0, 2000) : null,
+            mimeType: typeof a.mimeType === 'string' ? a.mimeType.slice(0, 120) : '',
+          }))
+      : [];
+    const now = Date.now();
+
+    if (!safeText.trim() && safeQuotes.length === 0 && safeAttachments.length === 0) {
+      db.prepare('DELETE FROM session_drafts WHERE user_id = ? AND conversation_id = ?').run(uid, cid);
+      return { conversationId: cid, text: '', quotes: [], attachments: [], updatedAt: now };
+    }
+
+    db.prepare(`
+      INSERT INTO session_drafts (user_id, conversation_id, text, quotes_json, attachments_json, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, conversation_id) DO UPDATE SET
+        text = excluded.text,
+        quotes_json = excluded.quotes_json,
+        attachments_json = excluded.attachments_json,
+        updated_at = excluded.updated_at
+    `).run(uid, cid, safeText, JSON.stringify(safeQuotes), JSON.stringify(safeAttachments), now);
+
+    return { conversationId: cid, text: safeText, quotes: safeQuotes, attachments: safeAttachments, updatedAt: now };
+  },
+
+  deleteSessionDraft(userId, conversationId) {
+    if (!userId || !conversationId) return;
+    db.prepare('DELETE FROM session_drafts WHERE user_id = ? AND conversation_id = ?').run(
+      String(userId),
+      String(conversationId)
+    );
   }
 };

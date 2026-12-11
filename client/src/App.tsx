@@ -28,7 +28,7 @@ import {
 } from './services/api.ts';
 import { wsClient } from './services/websocket.ts';
 import { Theme, getInitialTheme, applyTheme } from './services/theme.ts';
-import { buildSessionHref, isUuid, parseUrlRoute } from './services/sessionUrl.ts';
+import { buildAppRouteHref, buildSessionHref, isUuid, parseUrlRoute } from './services/sessionUrl.ts';
 import { Sidebar } from './components/Sidebar.tsx';
 import { SessionsInbox } from './components/SessionsInbox.tsx';
 import { TopBar } from './components/TopBar.tsx';
@@ -36,6 +36,7 @@ import { GlobalLoadingBar } from './components/GlobalLoadingBar.tsx';
 import { UpdateReloadToast } from './components/UpdateReloadToast.tsx';
 import { ChatArea } from './components/ChatArea.tsx';
 import { LoginView } from './components/LoginView.tsx';
+import { AppSplashLoader } from './components/AppSplashLoader.tsx';
 import { DirectoryPickerModal } from './components/DirectoryPickerModal.tsx';
 import { ProjectFileExplorerModal } from './components/ProjectFileExplorerModal.tsx';
 import { CreateWorktreeModal } from './components/CreateWorktreeModal.tsx';
@@ -44,7 +45,7 @@ import { WebPreviewDrawer } from './components/WebPreviewDrawer.tsx';
 import { NotificationSettingsModal } from './components/NotificationSettingsModal.tsx';
 import { UpdateModal } from './components/UpdateModal.tsx';
 import { ImportSessionModal } from './components/ImportSessionModal.tsx';
-import { AdminPanel } from './components/AdminPanel.tsx';
+import { AccountHubPage } from './components/AccountHubPage.tsx';
 import { ProfileModal } from './components/ProfileModal.tsx';
 import { ProjectMismatchModal } from './components/ProjectMismatchModal.tsx';
 import {
@@ -56,18 +57,20 @@ import {
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [splashDismissed, setSplashDismissed] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [userUsage, setUserUsage] = useState<UserUsageCounts | null>(null);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
-  const [appMode, setAppMode] = useState<AppMode>('projects');
+  const initialRouteRef = useRef(parseUrlRoute());
+  const initialUrlSessionRef = useRef<string | null>(initialRouteRef.current.sessionId);
+  const isPopStateNavRef = useRef(false);
+  const [appMode, setAppMode] = useState<AppMode>(() => initialRouteRef.current.mode || 'projects');
   const [lastUserProjectId, setLastUserProjectId] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [chatProject, setChatProject] = useState<Project | null>(null);
   const [isProjectsLoaded, setIsProjectsLoaded] = useState(false);
-  const initialRouteRef = useRef(parseUrlRoute());
-  const initialUrlSessionRef = useRef<string | null>(initialRouteRef.current.sessionId);
-  const isPopStateNavRef = useRef(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() => {
+    if (initialRouteRef.current.mode === 'chat') return 'chat-general';
     return initialRouteRef.current.projectId;
   });
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -163,7 +166,10 @@ export const App: React.FC = () => {
   const [isCreateWorktreeOpen, setIsCreateWorktreeOpen] = useState(false);
   const [isTerminalOpen, setIsTerminalOpen] = useState(false);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
-  const [adminInitialTab, setAdminInitialTab] = useState<'users' | 'accounts' | 'sessions' | 'stats' | 'audit'>('users');
+  const lastNonProfileModeRef = useRef<'projects' | 'chat'>('projects');
+  const [meTab, setMeTab] = useState<'profile' | 'users' | 'accounts' | 'sessions' | 'stats' | 'audit'>(
+    () => initialRouteRef.current.meTab || (initialRouteRef.current.adminTab || 'profile')
+  );
   const [usageRefreshKey, setUsageRefreshKey] = useState(0);
   const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
@@ -302,6 +308,8 @@ export const App: React.FC = () => {
       setMobileView('chat');
     } else if (u && !u.isSuperAdmin && !u.canUseChat) {
       setAppMode('projects');
+    } else if (u && !u.isSuperAdmin && initialRouteRef.current.mode === 'admin') {
+      setAppMode('projects');
     }
   }, []);
 
@@ -417,51 +425,67 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Sync URL with active session UUID (/s/<uuid>) or selected project (/?project=<id>)
+  // Sync URL with active appMode (/chat, /projects, /projects/<id>, /me, /me/<tab>) or session UUID (/s/<uuid>)
   useEffect(() => {
-    if (typeof window === 'undefined' || !isProjectsLoaded) return;
+    if (typeof window === 'undefined' || !isAuthenticated) return;
+    if (appMode !== 'admin' && appMode !== 'profile' && !isProjectsLoaded) return;
     if (initialUrlSessionRef.current) return;
-    if (appMode === 'admin') return;
 
     const currentFull = `${window.location.pathname}${window.location.search}`;
-    let targetUrl = '/';
-
-    if (selectedConversationId && isUuid(selectedConversationId)) {
-      targetUrl = buildSessionHref(selectedConversationId);
-    } else if (selectedProjectId) {
-      const params = new URLSearchParams();
-      params.set('project', selectedProjectId);
-      targetUrl = `/?${params.toString()}`;
-    }
+    const targetUrl = buildAppRouteHref({
+      mode: appMode === 'admin' ? 'profile' : appMode,
+      projectId: selectedProjectId,
+      sessionId: appMode === 'admin' || appMode === 'profile' ? null : selectedConversationId,
+      meTab: currentUser?.isSuperAdmin ? meTab : 'profile',
+    });
 
     if (currentFull !== targetUrl) {
       if (isPopStateNavRef.current) {
         isPopStateNavRef.current = false;
-      } else if (selectedConversationId && isUuid(selectedConversationId) && window.location.pathname.startsWith('/s/')) {
-        window.history.pushState(null, '', targetUrl);
-      } else {
+      } else if (window.location.pathname === '/' && !window.location.search) {
+        // Initial root normalization (/ -> /projects or /chat) uses replaceState so Back doesn't bounce
         window.history.replaceState(null, '', targetUrl);
+      } else {
+        window.history.pushState(null, '', targetUrl);
       }
     }
-  }, [selectedProjectId, selectedConversationId, appMode, isProjectsLoaded]);
+  }, [selectedProjectId, selectedConversationId, appMode, meTab, currentUser?.isSuperAdmin, isProjectsLoaded, isAuthenticated]);
 
-  // Handle browser Back / Forward navigation
+  // Handle browser Back / Forward navigation across /chat, /projects, /me/<tab> and /s/<uuid>
   useEffect(() => {
     const handlePopState = () => {
       isPopStateNavRef.current = true;
-      const { sessionId, projectId } = parseUrlRoute();
+      const { mode, sessionId, projectId, meTab: parsedMeTab, adminTab } = parseUrlRoute();
+      if (mode === 'profile' || mode === 'admin') {
+        const nextTab = currentUser?.isSuperAdmin ? (parsedMeTab || adminTab || 'profile') : 'profile';
+        setMeTab(nextTab);
+        setAppMode('profile');
+        return;
+      }
       if (sessionId) {
+        if (mode === 'chat') {
+          setAppMode('chat');
+        }
         openSessionById(sessionId);
-      } else {
+        return;
+      }
+      if (mode === 'chat') {
+        setAppMode('chat');
         setSelectedConversationId(null);
         setConversationDetail(null);
-        setSelectedProjectId(projectId);
-        setMobileView('sessions');
+        setSelectedProjectId('chat-general');
+        setMobileView('chat');
+        return;
       }
+      setAppMode('projects');
+      setSelectedConversationId(null);
+      setConversationDetail(null);
+      setSelectedProjectId(projectId);
+      setMobileView('sessions');
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [openSessionById]);
+  }, [openSessionById, currentUser?.isSuperAdmin]);
 
   // Load projects
   const loadProjects = useCallback(async () => {
@@ -482,7 +506,7 @@ export const App: React.FC = () => {
         // Preserve chat-general for chat_only / AI Chat mode!
         setSelectedProjectId((prev) => (prev === 'chat-general' ? prev : null));
         if (urlProj && urlProj !== 'chat-general') {
-          window.history.replaceState(null, '', '/');
+          window.history.replaceState(null, '', '/projects');
         }
       }
     } catch (err) {
@@ -559,23 +583,26 @@ export const App: React.FC = () => {
           wsClient.subscribe(convId);
         }
 
-        // Sync active model/engine selector to conversation's saved engine/model if available
-        const engines = availableEnginesRef.current;
-        if (detail.engine && engines.length > 0) {
-          const eng = engines.find((e) => e.id === detail.engine && e.isAvailable !== false);
-          if (eng) {
-            setSelectedEngine(eng.id);
-            if (detail.model && eng.models.some((m) => m.id === detail.model)) {
-              setSelectedModel(detail.model);
-            }
-            if (eng.id === 'gemini') {
-              setSelectedPlannerModel(detail.planner_model || 'auto');
-              setSelectedExecutorModel(detail.executor_model || 'auto');
+        // Sync active model/engine selector ONLY when switching to a DIFFERENT conversation.
+        // Never overwrite the user's unsent model/mode selection during background tab-focus / WS resync!
+        if (!isSameConversation) {
+          const engines = availableEnginesRef.current;
+          if (detail.engine && engines.length > 0) {
+            const eng = engines.find((e) => e.id === detail.engine && e.isAvailable !== false);
+            if (eng) {
+              setSelectedEngine(eng.id);
+              if (detail.model && eng.models.some((m) => m.id === detail.model)) {
+                setSelectedModel(detail.model);
+              }
+              if (eng.id === 'gemini') {
+                setSelectedPlannerModel(detail.planner_model || 'auto');
+                setSelectedExecutorModel(detail.executor_model || 'auto');
+              }
             }
           }
+          if (detail.mode) setSelectedMode(detail.mode);
+          if (detail.effort) setSelectedEffort(detail.effort);
         }
-        if (detail.mode) setSelectedMode(detail.mode);
-        if (detail.effort) setSelectedEffort(detail.effort);
       } catch (err) {
         console.error('Error loading conversation detail:', err);
       } finally {
@@ -2204,23 +2231,44 @@ export const App: React.FC = () => {
     setIsAuthenticated(false);
   };
 
+  const splashTargetProgress =
+    isAuthenticated === null
+      ? 42
+      : isAuthenticated === false
+        ? 100
+        : isLoadingProjects
+          ? 78
+          : 100;
+  const isSplashReady =
+    isAuthenticated === false || (isAuthenticated === true && !isLoadingProjects);
+
   if (isAuthenticated === null) {
     return (
-      <div className="h-screen w-screen bg-zinc-50 dark:bg-zinc-950 flex items-center justify-center font-mono text-zinc-500 text-xs">
-        Проверка авторизации...
-      </div>
+      <AppSplashLoader
+        targetProgress={splashTargetProgress}
+        isReady={false}
+      />
     );
   }
 
   if (isAuthenticated === false) {
     return (
-      <LoginView
-        onSuccess={() => {
-          verifyAuth();
-        }}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-      />
+      <>
+        <LoginView
+          onSuccess={() => {
+            verifyAuth();
+          }}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+        />
+        {!splashDismissed && (
+          <AppSplashLoader
+            targetProgress={100}
+            isReady={true}
+            onFinished={() => setSplashDismissed(true)}
+          />
+        )}
+      </>
     );
   }
 
@@ -2255,6 +2303,13 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex flex-col fixed inset-0 bg-white dark:bg-[#090a10] overflow-hidden font-sans transition-colors duration-200">
+      {!splashDismissed && (
+        <AppSplashLoader
+          targetProgress={splashTargetProgress}
+          isReady={isSplashReady}
+          onFinished={() => setSplashDismissed(true)}
+        />
+      )}
       <GlobalLoadingBar />
       <UpdateReloadToast
         visible={Boolean(pendingBuildId)}
@@ -2277,15 +2332,28 @@ export const App: React.FC = () => {
         versionInfo={versionInfo}
         onOpenUpdateModal={() => setIsUpdateModalOpen(true)}
         onOpenNotificationSettings={() => setIsNotificationModalOpen(true)}
-        onOpenProfile={() => setIsProfileModalOpen(true)}
+        onOpenProfile={() => {
+          if (appMode !== 'profile' && appMode !== 'admin') {
+            lastNonProfileModeRef.current = appMode === 'chat' ? 'chat' : 'projects';
+            setMeTab('profile');
+            setAppMode('profile');
+          } else if (meTab !== 'profile') {
+            setMeTab('profile');
+          } else {
+            setAppMode(lastNonProfileModeRef.current || 'projects');
+          }
+        }}
         onNewChat={appMode === 'chat' ? handleNewConversation : undefined}
         chatTitle={appMode === 'chat' ? (conversationDetail?.title || null) : null}
         currentUser={currentUser}
         userUsage={userUsage}
         usageRefreshKey={usageRefreshKey}
         onOpenAdminAccounts={() => {
-          setAdminInitialTab('accounts');
-          setAppMode('admin');
+          if (appMode !== 'profile' && appMode !== 'admin') {
+            lastNonProfileModeRef.current = appMode === 'chat' ? 'chat' : 'projects';
+          }
+          setMeTab('accounts');
+          setAppMode('profile');
         }}
         onAccountSwitched={() => {
           fetchEngines(true, appMode === 'chat' ? 'chat' : 'projects')
@@ -2294,9 +2362,17 @@ export const App: React.FC = () => {
         }}
       />
 
-      {appMode === 'admin' && currentUser?.isSuperAdmin ? (
-        <AdminPanel
-          initialTab={adminInitialTab}
+      {appMode === 'profile' || appMode === 'admin' ? (
+        <AccountHubPage
+          currentUser={currentUser}
+          activeTab={currentUser?.isSuperAdmin ? meTab : 'profile'}
+          onTabChange={(nextTab) => setMeTab(nextTab)}
+          onBack={() => setAppMode(lastNonProfileModeRef.current || 'projects')}
+          onLogout={handleLogout}
+          onUserUpdated={() => verifyAuth()}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onOpenNotificationSettings={() => setIsNotificationModalOpen(true)}
           onConnectToSession={(conv) => {
             if (conv.projectId === 'chat-general') {
               setAppMode('chat');
@@ -2313,7 +2389,7 @@ export const App: React.FC = () => {
           }}
           onAccountActivated={() => {
             setUsageRefreshKey((k) => k + 1);
-            fetchEngines(true, appMode === 'chat' ? 'chat' : 'projects')
+            fetchEngines(true, lastNonProfileModeRef.current === 'chat' ? 'chat' : 'projects')
               .then((list) => setAvailableEngines(list))
               .catch(() => {});
           }}
@@ -2456,6 +2532,7 @@ export const App: React.FC = () => {
       <WebPreviewDrawer
         isOpen={isPreviewOpen}
         onClose={() => setIsPreviewOpen(false)}
+        projectId={selectedProject?.id ?? null}
         projectName={selectedProject?.name}
       />
 

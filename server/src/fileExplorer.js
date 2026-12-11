@@ -10,7 +10,7 @@ const execFileAsync = util.promisify(execFile);
 
 const HOME_DIR = os.homedir();
 const DEFAULT_APPS_DIR = process.env.APPS_DIR || path.join(HOME_DIR, 'apps');
-const ALLOWED_ROOTS = [HOME_DIR];
+const ALLOWED_ROOTS = Array.from(new Set([HOME_DIR, DEFAULT_APPS_DIR]));
 const PROJECTS_FILE = path.resolve(import.meta.dirname, '../data/projects.json');
 
 /**
@@ -131,13 +131,46 @@ export function browseDirectory(requestedPath = DEFAULT_APPS_DIR) {
   };
 }
 
-const BINARY_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'wasm', 'bin', 'exe',
-  'tar', 'gz', 'zip', '7z', 'pdf', 'mp4', 'mp3', 'wav', 'db', 'sqlite', 'pyc', 'class'
+const IMAGE_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'svg', 'bmp', 'avif'
 ]);
 
+const BINARY_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'avif', 'wasm', 'bin', 'exe',
+  'tar', 'gz', 'zip', '7z', 'pdf', 'mp4', 'mp3', 'wav', 'db', 'sqlite', 'pyc', 'class',
+  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'woff', 'woff2', 'ttf', 'otf', 'eot'
+]);
+
+const MIME_MAP = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  ico: 'image/x-icon',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  pdf: 'application/pdf',
+  json: 'application/json; charset=utf-8',
+  txt: 'text/plain; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  html: 'text/html; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  js: 'application/javascript; charset=utf-8',
+  mp4: 'video/mp4',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  zip: 'application/zip',
+};
+
+export function getMimeType(filePath) {
+  const ext = path.extname(filePath).slice(1).toLowerCase();
+  return MIME_MAP[ext] || 'application/octet-stream';
+}
+
 /**
- * Reads text file content safely.
+ * Reads text file content safely, or returns metadata for images/binaries.
  */
 export function readFileContent(filePath) {
   const resolved = path.resolve(filePath);
@@ -146,20 +179,41 @@ export function readFileContent(filePath) {
   }
 
   const stat = fs.statSync(resolved);
-  if (stat.size > 2 * 1024 * 1024) {
-    throw new Error('Файл слишком велик для предпросмотра (>2MB)');
-  }
-
   const ext = path.extname(resolved).slice(1).toLowerCase();
-  if (BINARY_EXTENSIONS.has(ext)) {
+  const isImage = IMAGE_EXTENSIONS.has(ext);
+  const isBinary = BINARY_EXTENSIONS.has(ext) || isImage;
+
+  if (isImage) {
+    if (stat.size > 15 * 1024 * 1024) {
+      throw new Error('Изображение слишком велико для предпросмотра (>15MB)');
+    }
     return {
       path: resolved,
       name: path.basename(resolved),
       size: stat.size,
       extension: ext,
       isBinary: true,
-      content: `[Бинарный файл (${ext.toUpperCase()}) — предварительный просмотр недоступен. Размер: ${Math.round(stat.size / 1024)} KB]`
+      isImage: true,
+      mimeType: getMimeType(resolved),
+      content: ''
     };
+  }
+
+  if (isBinary) {
+    return {
+      path: resolved,
+      name: path.basename(resolved),
+      size: stat.size,
+      extension: ext,
+      isBinary: true,
+      isImage: false,
+      mimeType: getMimeType(resolved),
+      content: `[Бинарный файл (${ext.toUpperCase()}) — размер: ${Math.max(1, Math.round(stat.size / 1024))} KB]`
+    };
+  }
+
+  if (stat.size > 2 * 1024 * 1024) {
+    throw new Error('Текстовый файл слишком велик для предпросмотра (>2MB)');
   }
 
   const content = fs.readFileSync(resolved, 'utf-8');
@@ -169,8 +223,66 @@ export function readFileContent(filePath) {
     size: stat.size,
     extension: ext,
     isBinary: false,
+    isImage: false,
+    mimeType: getMimeType(resolved),
     content
   };
+}
+
+/**
+ * Uploads a file (base64 encoded) into a target directory safely.
+ */
+export function uploadFileToDirectory(dirPath, { name, dataBase64 }) {
+  const resolvedDir = path.resolve(dirPath || '');
+  if (!isSafePath(resolvedDir) || !fs.existsSync(resolvedDir) || !fs.statSync(resolvedDir).isDirectory()) {
+    throw new Error('Целевая директория не найдена или доступ заблокирован');
+  }
+
+  const rawName = path.basename(String(name || '').trim()).replace(/[/\\:*?"<>|\x00-\x1f]/g, '_');
+  if (!rawName || rawName === '.' || rawName === '..') {
+    throw new Error('Некорректное имя файла');
+  }
+
+  const base64Clean = String(dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
+  const buffer = Buffer.from(base64Clean, 'base64');
+  if (buffer.length > 25 * 1024 * 1024) {
+    throw new Error('Файл превышает лимит загрузки (25MB)');
+  }
+
+  const targetFile = path.join(resolvedDir, rawName);
+  if (!isSafePath(targetFile)) {
+    throw new Error('Доступ к целевому пути заблокирован');
+  }
+
+  fs.writeFileSync(targetFile, buffer);
+  return {
+    name: rawName,
+    path: targetFile,
+    size: buffer.length
+  };
+}
+
+/**
+ * Deletes a single file safely (never deletes directories, project roots, or .git).
+ */
+export function deleteFileSafely(filePath) {
+  const resolved = path.resolve(filePath || '');
+  if (!isSafePath(resolved) || !fs.existsSync(resolved)) {
+    throw new Error('Файл не найден или доступ заблокирован');
+  }
+
+  const stat = fs.lstatSync(resolved);
+  if (stat.isDirectory()) {
+    throw new Error('Удаление директорий через файловый менеджер запрещено');
+  }
+
+  const segments = resolved.split(path.sep);
+  if (segments.includes('.git')) {
+    throw new Error('Удаление системных файлов .git запрещено');
+  }
+
+  fs.unlinkSync(resolved);
+  return { deleted: true, path: resolved, name: path.basename(resolved) };
 }
 
 /**

@@ -72,24 +72,34 @@ async function run() {
       createdFiles[0],
       JSON.stringify(
         {
-          title: 'История медицинской этики в России',
-          subtitle: 'От древнерусской традиции к современной биоэтике',
-          theme: 'indigo',
+          title: 'Тестовая презентация',
+          subtitle: 'Тестовая презентация со случайным наполнением для проверки верстки и визуального стиля',
+          theme: 'dark',
           slides: [
             {
               layout: 'title',
-              badge: 'БИОЭТИКА · XI–XXI ВВ.',
-              title: 'История медицинской этики в России',
-              subtitle: 'От монастырского милосердия к современным комитетам'
+              badge: 'ДЕМОНСТРАЦИОННЫЙ МАКЕТ',
+              title: 'Добро пожаловать',
+              subtitle: 'Тестовая презентация со случайным наполнением для проверки верстки и визуального стиля'
+            },
+            {
+              layout: 'metrics',
+              badge: 'ПОКАЗАТЕЛИ',
+              title: 'Ключевые метрики',
+              metrics: [
+                { value: '99.9%', label: 'Аптайм', description: 'Стабильная работа сервиса' },
+                { value: '120 мс', label: 'Отклик', description: 'Среднее время ответа API' },
+                { value: '5×', label: 'Ускорение', description: 'Оптимизация рендеринга' }
+              ]
             },
             {
               layout: 'bullets',
-              badge: 'XIX ВЕК',
-              title: 'Клинический гуманизм',
+              badge: 'ЗАДАЧИ',
+              title: 'Основные цели',
               bullets: [
-                'М.Я. Мудров: «лечить не болезнь, а больного»',
-                'Н.И. Пирогов: военно-полевая этика и разбор ошибок',
-                'Ф.П. Гааз: «Спешите делать добро!»'
+                'Мгновенный просмотр прямо в диалоге',
+                'Редактирование текстов на месте с Undo/Redo',
+                'Экспорт в PowerPoint (.pptx) в один клик'
               ]
             }
           ]
@@ -151,46 +161,64 @@ async function run() {
     }, token);
 
     await page.goto(`${BASE_URL}/s/${testConvId}`, { waitUntil: 'networkidle' });
-    const cards = page.locator('[data-testid="document-studio-card"]');
-    await cards.first().waitFor({ state: 'visible', timeout: 10000 });
-    assert.equal(await cards.count(), 3, 'All 3 Document Studio cards must render');
-
-    // Open Presentation Studio, edit title, save, verify persisted to disk
-    await cards.nth(0).locator('[data-testid="open-document-studio-btn"]').click();
-    const modal = page.locator('[data-testid="document-studio-modal"]');
-    await modal.waitFor({ state: 'visible', timeout: 8000 });
-    assertBoxInViewport(await page.locator('[data-testid="studio-slide-stage"]').boundingBox(), 'Desktop slide stage', 1280, 800, { minW: 400, minH: 200 });
-
-    const titleInput = page.locator('[data-testid="studio-slide-title-input"]');
-    await titleInput.fill('Обновлённый заголовок слайда E2E');
-    await page.locator('[data-testid="studio-save-btn"]').click();
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="studio-save-btn"]')?.textContent?.includes('Сохранено'),
-      null,
-      { timeout: 5000 }
-    );
-    const savedDeck = JSON.parse(fs.readFileSync(createdFiles[0], 'utf-8'));
-    assert.equal(savedDeck.slides[0].title, 'Обновлённый заголовок слайда E2E', 'Edited slide title must persist on disk');
-
+    // Inline 16:9 slide deck card renders immediately in chat!
+    const inlineDeck = page.locator('[data-testid="inline-slide-deck-card"]');
+    await inlineDeck.waitFor({ state: 'visible', timeout: 10000 });
+    await inlineDeck.scrollIntoViewIfNeeded();
+    const stageBox = await page.locator('[data-testid="inline-slide-stage"]').boundingBox();
+    assert.ok(stageBox && stageBox.width >= 400 && stageBox.height >= 200, `Desktop inline slide stage invalid size: ${JSON.stringify(stageBox)}`);
+    assert.ok(stageBox.x >= 0 && stageBox.x + stageBox.width <= 1282, 'Desktop inline slide stage horizontal overflow');
     await page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'document_studio_slides_desktop.png') });
-    await page.locator('[data-testid="studio-close-btn"]').click();
-    await modal.waitFor({ state: 'hidden' });
 
-    // Open Word Doc Studio & switch to Editor
-    await cards.nth(1).locator('[data-testid="open-document-studio-btn"]').click();
-    await page.locator('[data-testid="studio-doc-preview"]').waitFor({ state: 'visible', timeout: 8000 });
-    await page.locator('[data-testid="doc-mode-edit-btn"]').click();
-    await page.locator('[data-testid="studio-doc-textarea"]').waitFor({ state: 'visible', timeout: 5000 });
-    await page.locator('[data-testid="studio-close-btn"]').click();
-    await modal.waitFor({ state: 'hidden' });
+    // Inline edit title -> Undo -> Redo -> Save
+    const inlineTitleInput = page.locator('[data-testid="inline-slide-title-input"]');
+    await inlineTitleInput.fill('Добро пожаловать в AgentNexus');
+    await page.locator('[data-testid="inline-deck-undo-btn"]').click();
+    assert.equal(await inlineTitleInput.inputValue(), 'Добро пожаловать', 'Undo must restore previous title');
+    await page.locator('[data-testid="inline-deck-redo-btn"]').click();
+    assert.equal(await inlineTitleInput.inputValue(), 'Добро пожаловать в AgentNexus', 'Redo must re-apply title');
+    await page.locator('[data-testid="inline-deck-save-status"]').click();
+    await page.waitForTimeout(400);
+    const savedDeck = JSON.parse(fs.readFileSync(createdFiles[0], 'utf-8'));
+    assert.equal(savedDeck.slides[0].title, 'Добро пожаловать в AgentNexus', 'Inline edited title must persist on disk');
 
-    // Open Excel Sheet Studio & add row
-    await cards.nth(2).locator('[data-testid="open-document-studio-btn"]').click();
-    await page.locator('[data-testid="studio-add-row-btn"]').waitFor({ state: 'visible', timeout: 8000 });
-    await page.locator('[data-testid="studio-add-row-btn"]').click();
-    await page.locator('[data-testid="studio-close-btn"]').click();
-    await modal.waitFor({ state: 'hidden' });
-    console.log('✓ Desktop (1280x800) Slides + Word + Excel Studio interactive checks passed');
+    // Navigate to slide 2 (metrics) & open TRUE FULLSCREEN Canvas
+    await page.locator('[data-testid="inline-deck-next-btn"]').click();
+    assert.equal((await page.locator('[data-testid="inline-deck-counter"]').innerText()).trim(), '2 из 3');
+    await page.locator('[data-testid="inline-deck-prev-btn"]').click();
+    await page.locator('[data-testid="inline-deck-fullscreen-btn"]').click();
+    const slideFs = page.locator('[data-testid="inline-slide-deck-fullscreen"]');
+    await slideFs.waitFor({ state: 'visible', timeout: 8000 });
+    const fsBox = await slideFs.boundingBox();
+    assert.ok(fsBox && fsBox.width >= 1270 && fsBox.height >= 780, `Fullscreen slide canvas must fill viewport: ${JSON.stringify(fsBox)}`);
+    await page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'document_studio_fullscreen_slides_desktop.png') });
+    await page.keyboard.press('Escape');
+    await slideFs.waitFor({ state: 'hidden' });
+
+    // Inline Word Doc card + True Fullscreen Canvas
+    const docCard = page.locator('[data-testid="inline-doc-card"]');
+    await docCard.waitFor({ state: 'visible', timeout: 8000 });
+    await docCard.locator('[data-testid="inline-doc-mode-edit"]').click();
+    await docCard.locator('[data-testid="inline-doc-textarea"]').waitFor({ state: 'visible', timeout: 5000 });
+    await docCard.locator('[data-testid="inline-doc-mode-preview"]').click();
+    await docCard.locator('[data-testid="inline-doc-fullscreen-btn"]').click();
+    const docFs = page.locator('[data-testid="inline-doc-fullscreen"]');
+    await docFs.waitFor({ state: 'visible', timeout: 8000 });
+    await page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'document_studio_fullscreen_doc_desktop.png') });
+    await page.keyboard.press('Escape');
+    await docFs.waitFor({ state: 'hidden' });
+
+    // Inline Excel Sheet card + True Fullscreen Canvas
+    const sheetCard = page.locator('[data-testid="inline-sheet-card"]');
+    await sheetCard.waitFor({ state: 'visible', timeout: 8000 });
+    await sheetCard.locator('[data-testid="inline-sheet-add-row-btn"]').click();
+    await sheetCard.locator('[data-testid="inline-sheet-fullscreen-btn"]').click();
+    const sheetFs = page.locator('[data-testid="inline-sheet-fullscreen"]');
+    await sheetFs.waitFor({ state: 'visible', timeout: 8000 });
+    await page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'document_studio_fullscreen_sheet_desktop.png') });
+    await page.keyboard.press('Escape');
+    await sheetFs.waitFor({ state: 'hidden' });
+    console.log('✓ Desktop (1280x800) Inline + True Fullscreen Slides, Word & Excel Canvas checks passed');
     await desktopCtx.close();
 
     // =========================================================================
@@ -207,15 +235,12 @@ async function run() {
     }, token);
 
     await mPage.goto(`${BASE_URL}/s/${testConvId}`, { waitUntil: 'networkidle' });
-    const mCards = mPage.locator('[data-testid="document-studio-card"]');
-    await mCards.first().waitFor({ state: 'visible', timeout: 10000 });
-    await mCards.nth(0).locator('[data-testid="open-document-studio-btn"]').click();
-    await mPage.locator('[data-testid="studio-slide-stage"]').waitFor({ state: 'visible', timeout: 8000 });
-    assertBoxInViewport(await mPage.locator('[data-testid="studio-slide-stage"]').boundingBox(), 'Mobile slide stage', 390, 844, { minW: 260, minH: 140 });
+    await mPage.locator('[data-testid="inline-slide-deck-card"]').waitFor({ state: 'visible', timeout: 10000 });
+    assertBoxInViewport(await mPage.locator('[data-testid="inline-slide-stage"]').boundingBox(), 'Mobile inline slide stage', 390, 844, { minW: 260, minH: 140 });
     const mobileOverflow = await mPage.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
-    assert.equal(mobileOverflow, false, 'Mobile Document Studio must not have horizontal overflow');
+    assert.equal(mobileOverflow, false, 'Mobile Inline Slide Deck must not have horizontal overflow');
     await mPage.screenshot({ path: path.join(SCREENSHOTS_DIR, 'document_studio_slides_mobile.png') });
-    console.log('✓ Mobile (390x844) Document Studio visual & bounds checks passed');
+    console.log('✓ Mobile (390x844) Inline Slide Deck visual & bounds checks passed');
     await mobileCtx.close();
 
     console.log('✅ ALL DOCUMENT STUDIO (.pptx/.docx/.xlsx) E2E & VISUAL CHECKS PASSED!');

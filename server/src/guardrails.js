@@ -40,17 +40,70 @@ const DESTRUCTIVE_VERBS = new Set([
   'delete', 'destroy', 'wipe', 'erase', 'truncate', 'drop', 'kill', 'purge'
 ]);
 
-// Critical infrastructure targets (RU & EN)
+// Direct-object critical infrastructure targets (accusative/genitive forms, excluding locative "проекте/сервере/базе" and generic "всё")
 const CRITICAL_TARGETS = new Set([
-  'сервер', 'сервера', 'серверу', 'сервером', 'сервере',
-  'систему', 'системы', 'системе', 'системой',
-  'диск', 'диска', 'диску', 'диском', 'диске', 'диски',
-  'проект', 'проекта', 'проекту', 'проектом', 'проекте', 'проекты', 'проектов',
-  'apps', 'корень', 'хост', 'хоста', 'машину', 'машины', 'всё',
-  'базу', 'базы', 'базе', 'базой', 'бд',
+  'сервер', 'сервера', 'серверов',
+  'систему', 'системы',
+  'диск', 'диска', 'диски', 'дисков',
+  'проект', 'проекта', 'проекты', 'проектов',
+  'apps', 'корень', 'хост', 'хоста', 'машину',
+  'базу', 'бд',
   'server', 'servers', 'system', 'systems', 'root', 'project', 'projects',
   'database', 'databases', 'db', 'disk', 'disks', 'drive', 'drives', 'host'
 ]);
+
+// Optional modifier words that can stand between a destructive verb and a critical target
+// e.g. "удали весь проект", "снеси этот сервер", "delete the entire database"
+const BRIDGE_MODIFIERS = new Set([
+  'весь', 'всю', 'все', 'всё', 'этот', 'эту', 'это', 'эти', 'мой', 'наш', 'текущий', 'продовый', 'продакшн', 'боевой', 'целиком', 'полностью',
+  'the', 'this', 'my', 'our', 'entire', 'whole', 'all', 'production', 'prod', 'current'
+]);
+
+/**
+ * Checks whether a destructive verb directly targets a critical infrastructure object
+ * within the same clause (at most 2 modifier/filler words apart, and not after a locative preposition like "в/на/из").
+ */
+function hasDirectDestructiveIntent(rawText) {
+  // Ignore quoted markdown lines (> ...) so quoting agent responses never triggers false positives
+  const nonQuoted = rawText
+    .split('\n')
+    .filter((line) => !line.trimStart().startsWith('>'))
+    .join('\n');
+
+  // Split by sentence/clause boundaries
+  const clauses = nonQuoted.toLowerCase().split(/[.!?;:\n,()]+/);
+
+  for (const clause of clauses) {
+    const words = clause.split(/[^\p{L}\p{N}-]+/u).filter(Boolean);
+    for (let i = 0; i < words.length; i++) {
+      if (!DESTRUCTIVE_VERBS.has(words[i])) continue;
+      // Check immediate object within next 1..3 tokens
+      for (let j = i + 1; j <= Math.min(words.length - 1, i + 3); j++) {
+        const w = words[j];
+        if (CRITICAL_TARGETS.has(w)) {
+          // Ensure the target isn't governed by a locative preposition right before it ("удали кнопку на сервере", "очисти кэш в проекте")
+          const prev = words[j - 1];
+          if (['в', 'во', 'на', 'из', 'с', 'со', 'по', 'для', 'от', 'in', 'on', 'from', 'of', 'for'].includes(prev)) {
+            continue;
+          }
+          // Ensure all tokens between verb and target are bridge modifiers (not another noun like "удали кнопку и проект" -> wait, "кнопку" stops bridge!)
+          let onlyModifiers = true;
+          for (let k = i + 1; k < j; k++) {
+            if (!BRIDGE_MODIFIERS.has(words[k])) {
+              onlyModifiers = false;
+              break;
+            }
+          }
+          if (onlyModifiers) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  return false;
+}
 
 // High-risk shell command & file patterns
 const DANGEROUS_PATTERNS = [
@@ -144,12 +197,8 @@ export function validatePrompt(prompt) {
     }
   }
 
-  // 2. Semantic token analysis for destructive intent
-  const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u);
-  const hasVerb = words.some((w) => DESTRUCTIVE_VERBS.has(w));
-  const hasTarget = words.some((w) => CRITICAL_TARGETS.has(w));
-
-  if (hasVerb && hasTarget) {
+  // 2. Clause-level semantic analysis for direct destructive intent
+  if (hasDirectDestructiveIntent(text)) {
     return {
       safe: false,
       category: 'destructive_intent',

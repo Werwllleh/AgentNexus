@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   FileText,
   Folder,
@@ -8,14 +8,14 @@ import {
   FileCode,
   CheckCircle2,
   AlertCircle,
-  FileDiff,
   Loader2,
   ArrowUp,
   ArrowLeft,
   ChevronRight,
   GitCommit,
   UploadCloud,
-  RotateCcw,
+  Upload,
+  Download,
   RotateCw,
   Trash2,
   Check
@@ -24,11 +24,40 @@ import { Project, FsBrowseResponse, FileContentResponse, GitStatusResponse } fro
 import {
   browseFs,
   fetchFileContent,
+  uploadProjectFile,
+  deleteProjectFile,
+  buildRawProjectFileUrl,
   fetchGitStatus,
   gitCommit,
   gitPush,
   gitDiscard
 } from '../services/api.ts';
+
+const IMAGE_EXTENSIONS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'gif',
+  'svg',
+  'bmp',
+  'ico',
+  'avif'
+]);
+
+const isImageFile = (file: FileContentResponse): boolean => {
+  if (file.isImage) return true;
+  const ext = (file.extension || file.name.split('.').pop() || '')
+    .replace(/^\./, '')
+    .toLowerCase();
+  return IMAGE_EXTENSIONS.has(ext);
+};
+
+const formatFileSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+};
 
 interface ProjectFileExplorerModalProps {
   project: Project | null;
@@ -55,12 +84,17 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
   const [commitMessage, setCommitMessage] = useState('');
   const [stageAll, setStageAll] = useState(true);
   const [isActionLoading, setIsActionLoading] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const [deletingPath, setDeletingPath] = useState<string | null>(null);
   const [gitNotice, setGitNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (isOpen && project) {
       const initialPath = (worktreePath && worktreePath.trim()) || project.path;
       setCurrentPath(initialPath);
+      setSelectedFile(null);
+      setError(null);
       loadFolder(initialPath);
       loadGit(initialPath);
     }
@@ -97,6 +131,59 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
       setError(err.message || 'Не удалось прочитать файл');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const readFileAsDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error(`Не удалось прочитать файл ${file.name}`));
+      reader.readAsDataURL(file);
+    });
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0 || !currentPath) return;
+
+    setIsUploading(true);
+    setError(null);
+    try {
+      for (const file of files) {
+        const dataUrl = await readFileAsDataUrl(file);
+        const commaIdx = dataUrl.indexOf(',');
+        const dataBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+        await uploadProjectFile(currentPath, file.name, dataBase64);
+      }
+      const res = await browseFs(currentPath);
+      setBrowseData(res);
+      setCurrentPath(res.currentPath);
+    } catch (err: any) {
+      setError(err.message || 'Ошибка загрузки файла');
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleDeleteFile = async (item: { name: string; path: string }) => {
+    if (!window.confirm(`Удалить файл "${item.name}"?`)) {
+      return;
+    }
+    setDeletingPath(item.path);
+    setError(null);
+    try {
+      await deleteProjectFile(item.path);
+      if (selectedFile?.path === item.path) {
+        setSelectedFile(null);
+      }
+      const res = await browseFs(currentPath);
+      setBrowseData(res);
+      setCurrentPath(res.currentPath);
+    } catch (err: any) {
+      setError(err.message || 'Не удалось удалить файл');
+    } finally {
+      setDeletingPath(null);
     }
   };
 
@@ -239,19 +326,65 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                 selectedFile ? 'hidden md:flex' : 'flex flex-1 md:flex-none'
               } w-full md:w-72 md:border-r border-zinc-200 dark:border-zinc-800 flex-col bg-zinc-50/60 dark:bg-zinc-950/40 min-h-0 shrink-0`}
             >
-              <div className="p-2 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs shrink-0">
+              <div className="p-2 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs shrink-0">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => browseData?.parentPath && loadFolder(browseData.parentPath)}
+                    disabled={!browseData?.parentPath || !browseData.parentPath.startsWith(project.path)}
+                    className="p-1.5 sm:p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 disabled:opacity-30 cursor-pointer shrink-0"
+                    title="На уровень выше"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-400" />
+                  </button>
+                  <span className="text-[10px] font-mono text-zinc-500 truncate">
+                    {currentPath.replace(project.path, '') || '/'}
+                  </span>
+                </div>
+
+                <input
+                  ref={uploadInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={handleFileUpload}
+                />
                 <button
-                  onClick={() => browseData?.parentPath && loadFolder(browseData.parentPath)}
-                  disabled={!browseData?.parentPath || !browseData.parentPath.startsWith(project.path)}
-                  className="p-1.5 sm:p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 disabled:opacity-30 cursor-pointer"
-                  title="На уровень выше"
+                  type="button"
+                  data-testid="fs-upload-btn"
+                  onClick={() => uploadInputRef.current?.click()}
+                  disabled={isUploading || !currentPath}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-sans font-medium cursor-pointer shrink-0 transition"
+                  title="Загрузить файлы в текущую директорию"
                 >
-                  <ArrowUp className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-400" />
+                  {isUploading ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Upload className="w-3 h-3" />
+                  )}
+                  <span>{isUploading ? 'Загрузка...' : 'Загрузить'}</span>
                 </button>
-                <span className="text-[10px] font-mono text-zinc-500 truncate max-w-[200px]">
-                  {currentPath.replace(project.path, '') || '/'}
-                </span>
               </div>
+
+              {error && (
+                <div
+                  data-testid="fs-error-banner"
+                  className="mx-2 mt-2 p-2 rounded-lg border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] flex items-start justify-between gap-2 shrink-0"
+                >
+                  <div className="flex items-start gap-1.5 min-w-0">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span className="break-words">{error}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setError(null)}
+                    className="text-rose-400 hover:text-rose-600 dark:hover:text-rose-200 cursor-pointer shrink-0"
+                    title="Скрыть ошибку"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
 
               <div className="flex-1 overflow-y-auto p-2 space-y-0.5 font-mono text-xs overscroll-contain">
                 {isLoading && !selectedFile && (
@@ -261,25 +394,62 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                   </div>
                 )}
 
-                {browseData?.items.map((item) => (
-                  <button
-                    key={item.path}
-                    onClick={() => item.isDirectory ? loadFolder(item.path) : handleOpenFile(item.path)}
-                    className="w-full text-left px-2.5 py-2 sm:px-2 sm:py-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition flex items-center gap-2 group cursor-pointer"
-                  >
-                    {item.isDirectory ? (
-                      <Folder className="w-4 h-4 text-amber-500 shrink-0" />
-                    ) : (
-                      <FileCode className="w-4 h-4 text-zinc-400 group-hover:text-indigo-500 shrink-0" />
-                    )}
-                    <span className="truncate flex-1 text-zinc-800 dark:text-zinc-200">
-                      {item.name}
-                    </span>
-                    {item.isDirectory && (
-                      <ChevronRight className="w-3.5 h-3.5 text-zinc-400 md:opacity-0 md:group-hover:opacity-100 shrink-0" />
-                    )}
-                  </button>
-                ))}
+                {browseData?.items.map((item) => {
+                  const isSelected = selectedFile?.path === item.path;
+                  const isDeleting = deletingPath === item.path;
+                  return (
+                    <div
+                      key={item.path}
+                      className={`w-full px-2 py-1.5 sm:py-1 rounded-lg transition flex items-center gap-1.5 group ${
+                        isSelected
+                          ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                          : 'hover:bg-zinc-100 dark:hover:bg-zinc-800/80'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => (item.isDirectory ? loadFolder(item.path) : handleOpenFile(item.path))}
+                        className="flex-1 min-w-0 text-left flex items-center gap-2 py-0.5 cursor-pointer"
+                      >
+                        {item.isDirectory ? (
+                          <Folder className="w-4 h-4 text-amber-500 shrink-0" />
+                        ) : (
+                          <FileCode
+                            className={`w-4 h-4 shrink-0 ${
+                              isSelected ? 'text-indigo-500' : 'text-zinc-400 group-hover:text-indigo-500'
+                            }`}
+                          />
+                        )}
+                        <span className="truncate flex-1 text-zinc-800 dark:text-zinc-200">
+                          {item.name}
+                        </span>
+                        {item.isDirectory && (
+                          <ChevronRight className="w-3.5 h-3.5 text-zinc-400 md:opacity-0 md:group-hover:opacity-100 shrink-0" />
+                        )}
+                      </button>
+
+                      {!item.isDirectory && (
+                        <button
+                          type="button"
+                          data-testid="fs-delete-file-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteFile(item);
+                          }}
+                          disabled={isDeleting}
+                          className="p-1 rounded text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 md:opacity-40 md:group-hover:opacity-100 focus:opacity-100 transition cursor-pointer shrink-0 disabled:opacity-50"
+                          title={`Удалить ${item.name}`}
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-500" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -306,11 +476,75 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                         {selectedFile.name}
                       </span>
                     </div>
-                    <span className="shrink-0">{(selectedFile.size / 1024).toFixed(1)} KB</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span>{formatFileSize(selectedFile.size)}</span>
+                      <a
+                        href={buildRawProjectFileUrl(selectedFile.path, true)}
+                        download={selectedFile.name}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 font-sans text-[11px] font-medium transition"
+                        title="Скачать файл"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span className="hidden sm:inline">Скачать</span>
+                      </a>
+                    </div>
                   </div>
-                  <pre className="flex-1 overflow-auto p-3 sm:p-4 text-xs font-mono text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-wrap select-text bg-white dark:bg-zinc-950">
-                    {selectedFile.content}
-                  </pre>
+                  {isImageFile(selectedFile) ? (
+                    <div className="flex-1 overflow-auto p-4 sm:p-6 flex flex-col items-center justify-center gap-4 bg-zinc-50/50 dark:bg-zinc-950">
+                      <img
+                        src={buildRawProjectFileUrl(selectedFile.path)}
+                        alt={selectedFile.name}
+                        data-testid="fs-image-preview"
+                        className="max-w-full max-h-[65vh] object-contain rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100/50 dark:bg-zinc-900/50"
+                      />
+                      <a
+                        href={buildRawProjectFileUrl(selectedFile.path, true)}
+                        download={selectedFile.name}
+                        data-testid="fs-download-btn"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-sans font-medium transition shadow-xs"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Скачать</span>
+                      </a>
+                    </div>
+                  ) : selectedFile.isBinary ? (
+                    <div className="flex-1 overflow-auto p-6 flex items-center justify-center bg-zinc-50/50 dark:bg-zinc-950">
+                      <div
+                        data-testid="fs-binary-card"
+                        className="max-w-sm w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 text-center space-y-4 shadow-xs"
+                      >
+                        <div className="w-12 h-12 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 flex items-center justify-center mx-auto">
+                          <FileText className="w-6 h-6" />
+                        </div>
+                        <div className="space-y-1 min-w-0">
+                          <p className="font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100 break-all">
+                            {selectedFile.name}
+                          </p>
+                          <div className="flex items-center justify-center gap-2 text-xs font-mono text-zinc-500 dark:text-zinc-400">
+                            {selectedFile.extension && (
+                              <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 uppercase text-[10px]">
+                                .{selectedFile.extension.replace(/^\./, '')}
+                              </span>
+                            )}
+                            <span>{formatFileSize(selectedFile.size)}</span>
+                          </div>
+                        </div>
+                        <a
+                          href={buildRawProjectFileUrl(selectedFile.path, true)}
+                          download={selectedFile.name}
+                          data-testid="fs-download-btn"
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-sans font-medium transition shadow-xs"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Скачать файл</span>
+                        </a>
+                      </div>
+                    </div>
+                  ) : (
+                    <pre className="flex-1 overflow-auto p-3 sm:p-4 text-xs font-mono text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-wrap select-text bg-white dark:bg-zinc-950">
+                      {selectedFile.content}
+                    </pre>
+                  )}
                 </>
               ) : (
                 <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-xs text-zinc-400 font-mono">

@@ -4,20 +4,21 @@ import { db, dbRepo } from './db.js';
 import { CHAT_PROJECT_ID } from './projectManager.js';
 
 /**
- * Matches Hydrogen models up to HIGH (low, medium, high — strictly excludes xhigh/max/auto).
+ * Matches all Gemini Hydrogen models (low, medium, high, xhigh).
  */
-export const HYDROGEN_UP_TO_HIGH_REGEX = /^gemini-4-hydrogen-(low|medium|high)$/i;
+export const HYDROGEN_UP_TO_HIGH_REGEX = /^gemini-4-hydrogen-(low|medium|high|xhigh)$/i;
 const HYDROGEN_FALLBACK_IDS = [
   'gemini-4-hydrogen-low',
   'gemini-4-hydrogen-medium',
-  'gemini-4-hydrogen-high'
+  'gemini-4-hydrogen-high',
+  'gemini-4-hydrogen-xhigh'
 ];
 
 export const ROLE_PRESETS = {
   guest_chat: {
     id: 'guest_chat',
-    name: 'Гость (AI Чат • Hydrogen)',
-    description: 'Только изолированный AI Чат без доступа к серверу и проектам. Модели Hydrogen (до High).',
+    name: 'Только чат',
+    description: 'Только изолированный AI Чат без доступа к серверу и проектам. По умолчанию все модели Hydrogen.',
     access_scope: 'chat_only',
     allowed_projects: [],
     project_role: 'viewer',

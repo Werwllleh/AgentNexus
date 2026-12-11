@@ -60,6 +60,9 @@ import { accountManager } from './accountManager.js';
 import {
   browseDirectory,
   readFileContent,
+  getMimeType,
+  uploadFileToDirectory,
+  deleteFileSafely,
   getGitStatus,
   addFolderAsProject,
   gitCommit,
@@ -933,6 +936,75 @@ app.get('/api/fs/file', requireAuth, (req, res) => {
   }
 });
 
+app.get('/api/fs/raw', requireAuth, (req, res) => {
+  try {
+    const requested = req.query.path ? String(req.query.path) : '';
+    const resolved = path.resolve(requested);
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!requested || !isPathAllowedForUser(req.user, resolved, allowedRoots)) {
+        return res.status(403).json({ error: 'Доступ к этому файлу запрещён политикой безопасности' });
+      }
+    }
+    if (!fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+      return res.status(404).json({ error: 'Файл не найден' });
+    }
+    const mime = getMimeType(resolved);
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (req.query.download === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(resolved))}`);
+    }
+    res.sendFile(resolved);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/fs/upload', requireAuth, (req, res) => {
+  try {
+    if (isReadOnlyProjectUser(req.user)) {
+      return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
+    }
+    const { dirPath, name, dataBase64 } = req.body || {};
+    if (!dirPath || !name || typeof dataBase64 !== 'string') {
+      return res.status(400).json({ error: 'Не указаны dirPath, name или dataBase64' });
+    }
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!isPathAllowedForUser(req.user, String(dirPath), allowedRoots)) {
+        return res.status(403).json({ error: 'Загрузка в эту директорию запрещена вашими правами' });
+      }
+    }
+    const uploaded = uploadFileToDirectory(String(dirPath), { name, dataBase64 });
+    res.json({ success: true, file: uploaded });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/fs/file', requireAuth, (req, res) => {
+  try {
+    if (isReadOnlyProjectUser(req.user)) {
+      return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
+    }
+    const requested = req.query.path ? String(req.query.path) : String(req.body?.path || '');
+    if (!requested) {
+      return res.status(400).json({ error: 'Не указан путь к файлу' });
+    }
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!isPathAllowedForUser(req.user, requested, allowedRoots)) {
+        return res.status(403).json({ error: 'Удаление этого файла запрещено вашими правами' });
+      }
+    }
+    const result = deleteFileSafely(requested);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.get('/api/fs/git-status', requireAuth, (req, res) => {
   try {
     const requested = req.query.path ? String(req.query.path) : '';
@@ -1186,6 +1258,21 @@ app.post('/api/prompt', async (req, res) => {
     const allowedProjectPaths = getAllowedProjectPathsForUser(req.user);
 
     // If this conversation is already running (or starting) a task, enqueue the prompt on the server so it runs next!
+    const submitUid = getWsUserId(req.user);
+    const clearSubmittedDraft = (targetConvId) => {
+      if (!submitUid || !targetConvId) return;
+      dbRepo.deleteSessionDraft(submitUid, targetConvId);
+      broadcastDraftToUser(submitUid, {
+        conversationId: targetConvId,
+        text: '',
+        quotes: [],
+        attachments: [],
+        clearedBySubmit: true,
+        updatedAt: Date.now(),
+        senderTabId: null,
+      });
+    };
+
     if (conversationId && isConversationBusy(conversationId)) {
       const queuedResult = enqueueTurn({
         projectId,
@@ -1207,6 +1294,7 @@ app.post('/api/prompt', async (req, res) => {
         user: req.user,
         allowedProjectPaths
       });
+      clearSubmittedDraft(conversationId);
       return res.status(202).json({ success: true, ...queuedResult });
     }
 
@@ -1231,6 +1319,7 @@ app.post('/api/prompt', async (req, res) => {
       allowedProjectPaths
     });
 
+    clearSubmittedDraft(result?.conversationId || conversationId);
     res.json({ success: true, ...result });
   } catch (err) {
     if (err.isSecurityBlock) {
@@ -1382,18 +1471,78 @@ app.get('/api/jokes', requireAuth, (req, res) => {
   res.json({ jokes, total: jokes.length });
 });
 
-app.get('/api/system/usage', requireAuth, requireSuperAdmin, async (req, res) => {
-  const force = req.query.force === 'true';
+app.get('/api/system/usage', requireAuth, async (req, res) => {
+  const isSuper = Boolean(req.user?.isSuperAdmin);
+  const force = isSuper && req.query.force === 'true';
+
+  const sanitizeForUser = (payload) => {
+    if (isSuper) return payload;
+    // Для обычных пользователей скрываем любые названия/email/ID аккаунтов
+    const { activeAccount: _a, geminiAccounts: _g, accounts: _accs, ...rest } = payload || {};
+    return {
+      ...rest,
+      groups: Array.isArray(rest.groups) ? rest.groups : [],
+    };
+  };
+
   try {
     const data = await getUsageData(force);
-    res.json({ success: true, ...data });
+    res.json({ success: true, ...sanitizeForUser(data) });
   } catch (err) {
     console.error('Error fetching usage quotas:', err.message);
     if (usageCache) {
-      return res.json({ success: true, ...usageCache, stale: true });
+      return res.json({ success: true, ...sanitizeForUser(usageCache), stale: true });
     }
     res.status(500).json({ error: 'Не удалось получить квоты: ' + err.message, groups: [] });
   }
+});
+
+function getWsUserId(user) {
+  return String(user?.id || user?.userId || (user?.isSuperAdmin ? 'superadmin' : '') || '');
+}
+
+function broadcastDraftToUser(userId, payload, excludeWs = null) {
+  if (!userId) return;
+  const serialized = JSON.stringify({
+    type: 'draft_synced',
+    ...payload,
+  });
+  for (const client of wss.clients) {
+    if (
+      client !== excludeWs &&
+      client.readyState === 1 &&
+      client.authenticated &&
+      getWsUserId(client.user) === userId
+    ) {
+      client.send(serialized);
+    }
+  }
+}
+
+app.get('/api/conversations/:id/draft', requireAuth, (req, res) => {
+  const convId = req.params.id;
+  const conv = dbRepo.getConversation(convId);
+  if (conv && !canAccessConversation(req.user, conv, { allowAdminInspect: true })) {
+    return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+  }
+  const uid = getWsUserId(req.user);
+  const draft = dbRepo.getSessionDraft(uid, convId);
+  res.json(draft || { conversationId: convId, text: '', quotes: [], attachments: [], updatedAt: 0 });
+});
+
+app.put('/api/conversations/:id/draft', requireAuth, (req, res) => {
+  const convId = req.params.id;
+  const conv = dbRepo.getConversation(convId);
+  if (conv && !canAccessConversation(req.user, conv, { allowAdminInspect: true })) {
+    return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+  }
+  const uid = getWsUserId(req.user);
+  const { text = '', quotes = [], attachments = [], senderTabId = null } = req.body || {};
+  const saved = dbRepo.upsertSessionDraft(uid, convId, text, quotes, attachments);
+  if (saved) {
+    broadcastDraftToUser(uid, { ...saved, senderTabId });
+  }
+  res.json(saved || { conversationId: convId, text: '', quotes: [], attachments: [], updatedAt: Date.now() });
 });
 
 // Version & Update Center API
@@ -1429,7 +1578,8 @@ app.get('/api/system/dev-ports', requireAuth, async (req, res) => {
     if (!req.user.isSuperAdmin && !req.user.canUsePreviewProxy) {
       return res.status(403).json({ error: 'Доступ к портам превью запрещён', ports: [] });
     }
-    const ports = await getListeningDevPorts();
+    const projectId = req.query.projectId ? String(req.query.projectId) : null;
+    const ports = await getListeningDevPorts(projectId);
     res.json({ success: true, ports });
   } catch (err) {
     res.status(500).json({ error: err.message, ports: [] });
@@ -1582,6 +1732,37 @@ wss.on('connection', (ws, req) => {
               queue: queuedTurns
             })
           );
+        }
+
+        // Sync saved draft for this user & conversation immediately on subscribe
+        const uid = getWsUserId(ws.user);
+        const existingDraft = dbRepo.getSessionDraft(uid, msg.conversationId);
+        if (existingDraft) {
+          ws.send(
+            JSON.stringify({
+              type: 'draft_synced',
+              ...existingDraft,
+              senderTabId: null,
+            })
+          );
+        }
+      }
+
+      if (msg.type === 'draft_update' && msg.conversationId) {
+        const conv = dbRepo.getConversation(msg.conversationId);
+        if (conv && !canAccessConversation(ws.user, conv, { allowAdminInspect: true })) {
+          return;
+        }
+        const uid = getWsUserId(ws.user);
+        const saved = dbRepo.upsertSessionDraft(
+          uid,
+          msg.conversationId,
+          msg.text || '',
+          msg.quotes || [],
+          msg.attachments || []
+        );
+        if (saved) {
+          broadcastDraftToUser(uid, { ...saved, senderTabId: msg.senderTabId || null }, ws);
         }
       }
 

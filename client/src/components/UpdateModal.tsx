@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { VersionInfo, UpdateLogEntry } from '../types.ts';
 import { fetchVersionInfo, triggerSystemUpdate, checkHealth } from '../services/api.ts';
+import { BottomSheet } from './BottomSheet.tsx';
 
 interface UpdateModalProps {
   isOpen: boolean;
@@ -109,11 +110,17 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs transition-opacity duration-200"
-      data-testid="update-modal"
+    <BottomSheet
+      isOpen={isOpen}
+      onClose={() => {
+        if (!isUpdating) onClose();
+      }}
+      hideHeader
+      maxWidthClass="sm:max-w-xl"
+      bodyClassName="p-0"
+      testId="update-modal"
     >
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div className="bg-white dark:bg-zinc-900 flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
           <div className="flex items-center gap-3">
@@ -139,7 +146,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         </div>
 
         {/* Content Body */}
-        <div className="p-5 overflow-y-auto space-y-4">
+        <div className="p-5 space-y-4">
           {error && (
             <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 flex items-start gap-2.5 text-xs text-rose-700 dark:text-rose-300">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -349,6 +356,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </BottomSheet>
   );
 };

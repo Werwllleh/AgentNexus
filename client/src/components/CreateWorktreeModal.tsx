@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { GitBranch, X, Plus, Sparkles, FolderGit2 } from 'lucide-react';
+import { BottomSheet } from './BottomSheet.tsx';
 
 interface CreateWorktreeModalProps {
   isOpen: boolean;
@@ -50,14 +51,15 @@ export const CreateWorktreeModal: React.FC<CreateWorktreeModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
-      onClick={onClose}
+    <BottomSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      hideHeader
+      maxWidthClass="sm:max-w-md"
+      bodyClassName="p-0"
+      testId="create-worktree-modal"
     >
-      <div
-        className="relative w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 text-zinc-800 dark:text-zinc-100 overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="relative bg-white dark:bg-zinc-900 p-6 text-zinc-800 dark:text-zinc-100">
         {/* Decorative Top Accent */}
         <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-500" />
 
@@ -159,6 +161,6 @@ export const CreateWorktreeModal: React.FC<CreateWorktreeModalProps> = ({
           </div>
         </form>
       </div>
-    </div>
+    </BottomSheet>
   );
 };

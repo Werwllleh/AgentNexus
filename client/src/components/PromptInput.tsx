@@ -31,9 +31,13 @@ import {
   Info,
   Plus,
   Minimize2,
-  Maximize2
+  Maximize2,
+  Quote,
+  Camera,
+  FileUp,
+  Scan
 } from 'lucide-react';
-import { AIEngine, Project, QueuedTurn, SecretPayload } from '../types.ts';
+import { AIEngine, Project, QueuedTurn, SecretPayload, DraftAttachmentMeta } from '../types.ts';
 import { uploadChatFiles } from '../services/api.ts';
 import { AgentPlan } from '../services/agentPlan.ts';
 import { AgentPlanCard } from './AgentPlanCard.tsx';
@@ -41,6 +45,10 @@ import { ExtractedQuestion } from '../services/interactiveQuestions.ts';
 import { InteractiveQuestionsCard } from './InteractiveQuestionsCard.tsx';
 import { SessionContextInfo, formatTokensRu } from '../services/sessionContext.ts';
 import { getActiveJokes, loadServerJokes, pickNextJokeIndex } from '../services/agentHumor.ts';
+import { BrandOrbitalLogo } from './BrandOrbitalLogo.tsx';
+import { AgentStatusWaveBg } from './AgentStatusWaveBg.tsx';
+import { BottomSheet } from './BottomSheet.tsx';
+import { QuotedSnippet, formatQuotedPrompt } from '../services/messageQuotes.ts';
 
 interface LocalAttachment {
   id: string;
@@ -48,6 +56,10 @@ interface LocalAttachment {
   size: number;
   type: string;
   base64: string;
+  uploadedUrl?: string;
+  serverPath?: string;
+  isText?: boolean;
+  preview?: string | null;
 }
 
 export interface RunningStatusInfo {
@@ -119,6 +131,15 @@ interface PromptInputProps {
   onEffortChange?: (effort: string) => void;
   onRefreshEngines?: () => void;
   isRefreshingEngines?: boolean;
+  quotes?: QuotedSnippet[];
+  onUpdateQuoteComment?: (id: string, comment: string) => void;
+  onRemoveQuote?: (id: string) => void;
+  onClearQuotes?: () => void;
+  focusSignal?: number;
+  syncedDraft?: { id: number; text: string; attachments?: DraftAttachmentMeta[] } | null;
+  onDraftTextChange?: (text: string) => void;
+  onDraftAttachmentsChange?: (attachments: DraftAttachmentMeta[]) => void;
+  onClearDraftImmediate?: () => void;
 }
 
 function getEngineBrandLabel(engId: string): string {
@@ -194,7 +215,16 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   onModeChange,
   onEffortChange,
   onRefreshEngines,
-  isRefreshingEngines = false
+  isRefreshingEngines = false,
+  quotes = [],
+  onUpdateQuoteComment,
+  onRemoveQuote,
+  onClearQuotes,
+  focusSignal = 0,
+  syncedDraft = null,
+  onDraftTextChange,
+  onDraftAttachmentsChange,
+  onClearDraftImmediate
 }) => {
   const [prompt, setPrompt] = useState('');
   const [showOptions, setShowOptions] = useState(false);
@@ -205,6 +235,8 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   const [revealSecret, setRevealSecret] = useState(false);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
   const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
+  const attachmentsRef = useRef<LocalAttachment[]>([]);
+  attachmentsRef.current = attachments;
   const [isDragOver, setIsDragOver] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isEnqueueing, setIsEnqueueing] = useState(false);
@@ -214,12 +246,48 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [jokesList, setJokesList] = useState<string[]>(() => getActiveJokes());
   const [jokeIndex, setJokeIndex] = useState<number>(() => Math.floor(Math.random() * getActiveJokes().length));
+  const [typedJokeText, setTypedJokeText] = useState<string>('');
+  const [isJokeTyping, setIsJokeTyping] = useState<boolean>(false);
   const [showContextPopover, setShowContextPopover] = useState(false);
+  const [showPlusMenu, setShowPlusMenu] = useState(false);
+  const [sendOriginalPhoto, setSendOriginalPhoto] = useState(false);
   const [isComposerExpanded, setIsComposerExpanded] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+
+  useEffect(() => {
+    const onResize = () => setIsMobileViewport(window.innerWidth < 640);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
   const emptyQueueHintTimerRef = useRef<number | null>(null);
   const runningStartedAtRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const plusMenuRef = useRef<HTMLDivElement>(null);
   const contextPopoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showPlusMenu || isMobileViewport) return;
+    const onOutside = (e: MouseEvent) => {
+      if (plusMenuRef.current && !plusMenuRef.current.contains(e.target as Node)) {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest?.('[data-testid="composer-plus-sheet"]')) return;
+        setShowPlusMenu(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowPlusMenu(false);
+    };
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [showPlusMenu, isMobileViewport]);
 
   useEffect(() => {
     return () => {
@@ -263,19 +331,99 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     };
   }, []);
 
-  // Rotate humorous working phrases continuously while agent is running (always on in all modes)
+  // Rotate humorous working phrases with smooth typewriter effect and calm ~11s reading pause
   useEffect(() => {
-    if (!isRunning) return;
-    setJokeIndex((prev) => pickNextJokeIndex(prev, jokesList.length));
-    const jokeTimer = window.setInterval(() => {
-      setJokeIndex((prev) => pickNextJokeIndex(prev, jokesList.length));
-    }, 5500);
-    return () => window.clearInterval(jokeTimer);
-  }, [isRunning, jokesList.length]);
+    if (!isRunning || jokesList.length === 0) {
+      setTypedJokeText('');
+      setIsJokeTyping(false);
+      return;
+    }
 
-  // Close session context popover on outside click or Escape
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    let cancelled = false;
+    let timerId: number | null = null;
+    let currentIdx = pickNextJokeIndex(jokeIndex, jokesList.length);
+    setJokeIndex(currentIdx);
+
+    if (prefersReducedMotion) {
+      setTypedJokeText(jokesList[currentIdx % jokesList.length] || '');
+      setIsJokeTyping(false);
+      timerId = window.setInterval(() => {
+        if (cancelled) return;
+        currentIdx = pickNextJokeIndex(currentIdx, jokesList.length);
+        setJokeIndex(currentIdx);
+        setTypedJokeText(jokesList[currentIdx % jokesList.length] || '');
+      }, 12500);
+      return () => {
+        cancelled = true;
+        if (timerId !== null) window.clearInterval(timerId);
+      };
+    }
+
+    let phase: 'typing' | 'holding' | 'erasing' | 'pause' = 'typing';
+    let charPos = 0;
+
+    const tick = () => {
+      if (cancelled) return;
+      const fullPhrase = jokesList[currentIdx % jokesList.length] || '';
+
+      if (phase === 'typing') {
+        charPos += 1;
+        setTypedJokeText(fullPhrase.slice(0, charPos));
+        setIsJokeTyping(true);
+        if (charPos >= fullPhrase.length) {
+          phase = 'holding';
+          // Hide caret shortly after finishing typing so reading is calm and distraction-free
+          timerId = window.setTimeout(() => {
+            if (!cancelled) setIsJokeTyping(false);
+            timerId = window.setTimeout(() => {
+              phase = 'erasing';
+              tick();
+            }, 10500);
+          }, 600);
+        } else {
+          const ch = fullPhrase[charPos - 1];
+          const delay = ch === ' ' ? 24 : ch === ',' || ch === '—' || ch === '…' ? 75 : 32;
+          timerId = window.setTimeout(tick, delay);
+        }
+        return;
+      }
+
+      if (phase === 'erasing') {
+        setIsJokeTyping(true);
+        charPos = Math.max(0, charPos - 2);
+        setTypedJokeText(fullPhrase.slice(0, charPos));
+        if (charPos <= 0) {
+          phase = 'pause';
+          currentIdx = pickNextJokeIndex(currentIdx, jokesList.length);
+          setJokeIndex(currentIdx);
+          timerId = window.setTimeout(() => {
+            phase = 'typing';
+            charPos = 0;
+            tick();
+          }, 260);
+        } else {
+          timerId = window.setTimeout(tick, 18);
+        }
+      }
+    };
+
+    setTypedJokeText('');
+    setIsJokeTyping(true);
+    timerId = window.setTimeout(tick, 120);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [isRunning, jokesList]);
+
+  // Close session context popover on outside click or Escape (desktop popover only; mobile uses BottomSheet)
   useEffect(() => {
-    if (!showContextPopover) return;
+    if (!showContextPopover || isMobileViewport) return;
     const handleOutside = (e: MouseEvent | TouchEvent) => {
       if (contextPopoverRef.current && !contextPopoverRef.current.contains(e.target as Node)) {
         setShowContextPopover(false);
@@ -292,7 +440,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       document.removeEventListener('touchstart', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [showContextPopover]);
+  }, [showContextPopover, isMobileViewport]);
 
   const formatElapsed = (totalSeconds: number): string => {
     const mins = Math.floor(totalSeconds / 60);
@@ -369,6 +517,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       el.innerHTML = '';
     }
     setPrompt(plainText);
+    onDraftTextChange?.(plainText);
     setHistoryIndex(-1);
     setAttachments((prev) => {
       const next = prev.filter((a) => presentIds.has(a.id));
@@ -418,9 +567,9 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     };
   }, [showProjectSwitcher]);
 
-  // Close options popup on outside click or Escape
+  // Close options popup on outside click or Escape (desktop popover only; mobile uses BottomSheet)
   useEffect(() => {
-    if (!showOptions) return;
+    if (!showOptions || isMobileViewport) return;
 
     const handleOutside = (e: MouseEvent | TouchEvent) => {
       if (
@@ -445,7 +594,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       document.removeEventListener('touchstart', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [showOptions]);
+  }, [showOptions, isMobileViewport]);
 
   const getPromptHistory = (): string[] => {
     try {
@@ -480,6 +629,38 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     () => availableEngines.find((e) => e.id === engine) || availableEngines[0],
     [availableEngines, engine]
   );
+
+  // Guaranteed consistent effort ordering: minimal -> low -> medium -> high -> xhigh -> max
+  const sortedCurrentModels = useMemo(() => {
+    const models = currentEngineObj?.models ? [...currentEngineObj.models] : [];
+    const EFFORT_RANK: Record<string, number> = {
+      minimal: 1,
+      low: 2,
+      medium: 3,
+      high: 4,
+      xhigh: 5,
+      max: 6,
+    };
+    const getFamily = (id: string) =>
+      String(id || '').toLowerCase().replace(/-(?:minimal|low|medium|high|xhigh|max)$/, '');
+    const getRank = (m: any) => {
+      const e = m.bakedEffort || String(m.id || '').toLowerCase().match(/-(minimal|low|medium|high|xhigh|max)$/)?.[1];
+      return e ? (EFFORT_RANK[e] || 99) : 0;
+    };
+    const famOrder = new Map<string, number>();
+    models.forEach((m) => {
+      const fam = getFamily(m.id);
+      if (!famOrder.has(fam)) famOrder.set(fam, famOrder.size);
+    });
+    return models.sort((a, b) => {
+      if (a.id === 'auto') return -1;
+      if (b.id === 'auto') return 1;
+      const fa = famOrder.get(getFamily(a.id)) ?? 999;
+      const fb = famOrder.get(getFamily(b.id)) ?? 999;
+      if (fa !== fb) return fa - fb;
+      return getRank(a) - getRank(b);
+    });
+  }, [currentEngineObj]);
 
   const currentModelObj = useMemo(
     () =>
@@ -546,7 +727,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
 
     if (isImage) {
       const img = document.createElement('img');
-      img.src = att.base64;
+      img.src = att.base64 || att.uploadedUrl || '';
       img.alt = att.name;
       img.className = 'inline-attach-thumb';
       chip.appendChild(img);
@@ -610,6 +791,59 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     el.focus();
   };
 
+  const compressImageIfNeeded = async (file: File, base64: string): Promise<{ base64: string; size: number; type: string }> => {
+    if (sendOriginalPhoto || !file.type.startsWith('image/') || file.type === 'image/gif' || file.type === 'image/svg+xml') {
+      return { base64, size: file.size, type: file.type };
+    }
+    return new Promise((resolve) => {
+      const img = new window.Image();
+      img.onload = () => {
+        const maxDim = 2560;
+        if (img.width <= maxDim && img.height <= maxDim) {
+          resolve({ base64, size: file.size, type: file.type });
+          return;
+        }
+        const scale = Math.min(maxDim / img.width, maxDim / img.height);
+        const w = Math.round(img.width * scale);
+        const h = Math.round(img.height * scale);
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({ base64, size: file.size, type: file.type });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const outType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        const compressed = canvas.toDataURL(outType, 0.88);
+        const approxBytes = Math.round((compressed.length * 3) / 4);
+        resolve({ base64: compressed, size: approxBytes, type: outType });
+      };
+      img.onerror = () => resolve({ base64, size: file.size, type: file.type });
+      img.src = base64;
+    });
+  };
+
+  const toDraftAttachmentsMeta = (list: LocalAttachment[]): DraftAttachmentMeta[] =>
+    list
+      .filter((a) => Boolean(a.serverPath && a.uploadedUrl))
+      .map((a) => {
+        const ext = a.name.split('.').pop()?.toLowerCase() || '';
+        const isImg = Boolean(a.type?.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext));
+        return {
+          id: a.id,
+          name: a.name,
+          size: a.size,
+          isImage: isImg,
+          isText: Boolean(a.isText),
+          uploadedUrl: a.uploadedUrl || '',
+          serverPath: a.serverPath || '',
+          preview: a.preview ?? null,
+          mimeType: a.type || '',
+        };
+      });
+
   const handleProcessFiles = async (files: FileList | File[]) => {
     const fileList = Array.from(files);
     if (fileList.length === 0) return;
@@ -620,22 +854,61 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         setLocalError(`Файл «${f.name}» превышает лимит 25 MB`);
         continue;
       }
-      const base64 = await new Promise<string>((resolve) => {
+      const rawBase64 = await new Promise<string>((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result as string);
         reader.readAsDataURL(f);
       });
+      const processed = await compressImageIfNeeded(f, rawBase64);
       const att: LocalAttachment = {
         id: crypto.randomUUID(),
         name: f.name || 'image.png',
-        size: f.size,
-        type: f.type,
-        base64
+        size: processed.size,
+        type: processed.type,
+        base64: processed.base64
       };
       newAttachments.push(att);
       insertInlineChipNode(att);
     }
-    setAttachments((prev) => [...prev, ...newAttachments]);
+    if (newAttachments.length === 0) return;
+    const nextWithPending = [...attachmentsRef.current, ...newAttachments];
+    attachmentsRef.current = nextWithPending;
+    setAttachments(nextWithPending);
+
+    // Eagerly upload files in background so draft sync works across tabs & devices immediately
+    try {
+      const payload = newAttachments.map((a) => ({
+        name: a.name,
+        type: a.type,
+        size: a.size,
+        data: a.base64,
+      }));
+      const uploadRes = await uploadChatFiles(payload);
+      if (uploadRes.success && Array.isArray(uploadRes.files)) {
+        const byId = new Map<string, { uploadedUrl: string; serverPath: string; isText: boolean; preview?: string }>();
+        newAttachments.forEach((att, idx) => {
+          const uploaded = uploadRes.files?.[idx];
+          if (uploaded?.path) {
+            const filename = uploaded.path.split('/').pop() || '';
+            byId.set(att.id, {
+              uploadedUrl: `/api/chats/uploads/${encodeURIComponent(filename)}`,
+              serverPath: uploaded.path,
+              isText: Boolean(uploaded.isText),
+              preview: uploaded.preview,
+            });
+          }
+        });
+        const updated = attachmentsRef.current.map((item) => {
+          const match = byId.get(item.id);
+          return match ? { ...item, ...match } : item;
+        });
+        attachmentsRef.current = updated;
+        setAttachments(updated);
+        onDraftAttachmentsChange?.(toDraftAttachmentsMeta(updated));
+      }
+    } catch (err) {
+      console.warn('[PromptInput] Background draft file upload failed, will retry on submit:', err);
+    }
   };
 
   const handleRemoveAttachment = (id: string) => {
@@ -644,7 +917,10 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       const chip = el.querySelector(`[data-inline-attachment-id="${CSS.escape(id)}"]`);
       if (chip) chip.remove();
     }
-    setAttachments((prev) => prev.filter((a) => a.id !== id));
+    const next = attachmentsRef.current.filter((a) => a.id !== id);
+    attachmentsRef.current = next;
+    setAttachments(next);
+    onDraftAttachmentsChange?.(toDraftAttachmentsMeta(next));
     syncEditorState();
   };
 
@@ -653,8 +929,9 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     const trimmed = plainText.trim();
     const activeAttachments = attachments.filter((a) => presentIds.has(a.id));
     const hasSecret = !isChatMode && secretValue.length > 0;
+    const hasQuotes = quotes.length > 0;
     // Allow submitting while isRunning — server enqueues the prompt in FIFO order
-    if ((!trimmed && activeAttachments.length === 0 && !hasSecret) || disabled || isUploading || isEnqueueing) {
+    if ((!trimmed && activeAttachments.length === 0 && !hasSecret && !hasQuotes) || disabled || isUploading || isEnqueueing) {
       return false;
     }
 
@@ -663,48 +940,81 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     let promptToSend = withSlots.trim();
 
     if (activeAttachments.length > 0) {
-      setIsUploading(true);
-      try {
-        const payload = activeAttachments.map((a) => ({
-          name: a.name,
-          type: a.type,
-          size: a.size,
-          data: a.base64
-        }));
-        const uploadRes = await uploadChatFiles(payload);
-        if (uploadRes.success && uploadRes.files) {
-          // Replace inline [[FILE_SLOT:<id>]] markers with [[INLINE_ATTACH:<1-based-idx>|<name>]]
-          let inlinedText = promptToSend;
-          activeAttachments.forEach((att, idx) => {
-            const uploaded = uploadRes.files?.[idx];
-            const safeName = (uploaded?.name || att.name).replace(/\|/g, '_');
-            inlinedText = inlinedText.replace(
-              `[[FILE_SLOT:${att.id}]]`,
-              `\n[[INLINE_ATTACH:${idx + 1}|${safeName}]]\n`
-            );
+      const needsUpload = activeAttachments.filter((a) => !a.serverPath);
+      const uploadedById = new Map<string, { name: string; size: number; path: string; isText: boolean; preview?: string | null }>();
+      activeAttachments.forEach((a) => {
+        if (a.serverPath) {
+          uploadedById.set(a.id, {
+            name: a.name,
+            size: a.size,
+            path: a.serverPath,
+            isText: Boolean(a.isText),
+            preview: a.preview ?? null,
           });
-          inlinedText = inlinedText.replace(/\n{3,}/g, '\n\n').trim();
-
-          const fileDescriptions = uploadRes.files
-            .map((f) => {
-              if (f.isText && f.preview) {
-                return `\n\n### 📄 Прикрепленный файл: \`${f.name}\` (${(f.size / 1024).toFixed(1)} KB)\nПуть: \`${f.path}\`\n\`\`\`\n${f.preview}\n\`\`\``;
-              }
-              return `\n\n### 📎 Прикрепленный файл: \`${f.name}\` (${(f.size / 1024).toFixed(1)} KB)\nПуть на сервере: \`${f.path}\``;
-            })
-            .join('');
-
-          promptToSend = inlinedText
-            ? `${inlinedText}${fileDescriptions}`
-            : `Пожалуйста, проанализируй прикрепленные файлы:${fileDescriptions}`;
         }
-      } catch (err: any) {
-        console.error('Failed to upload files:', err);
-        setLocalError('Не удалось загрузить файлы: ' + (err.message || 'Ошибка сети'));
-        setIsUploading(false);
-        return false;
-      } finally {
-        setIsUploading(false);
+      });
+
+      if (needsUpload.length > 0) {
+        setIsUploading(true);
+        try {
+          const payload = needsUpload.map((a) => ({
+            name: a.name,
+            type: a.type,
+            size: a.size,
+            data: a.base64
+          }));
+          const uploadRes = await uploadChatFiles(payload);
+          if (uploadRes.success && uploadRes.files) {
+            needsUpload.forEach((att, idx) => {
+              const u = uploadRes.files?.[idx];
+              if (u) {
+                uploadedById.set(att.id, {
+                  name: u.name || att.name,
+                  size: u.size || att.size,
+                  path: u.path,
+                  isText: Boolean(u.isText),
+                  preview: u.preview ?? null,
+                });
+              }
+            });
+          }
+        } catch (err: any) {
+          console.error('Failed to upload files:', err);
+          setLocalError('Не удалось загрузить файлы: ' + (err.message || 'Ошибка сети'));
+          setIsUploading(false);
+          return false;
+        } finally {
+          setIsUploading(false);
+        }
+      }
+
+      const resolvedFiles = activeAttachments
+        .map((att) => ({ att, file: uploadedById.get(att.id) }))
+        .filter((entry): entry is { att: LocalAttachment; file: { name: string; size: number; path: string; isText: boolean; preview?: string | null } } => Boolean(entry.file));
+
+      if (resolvedFiles.length > 0) {
+        let inlinedText = promptToSend;
+        resolvedFiles.forEach(({ att, file }, idx) => {
+          const safeName = (file.name || att.name).replace(/\|/g, '_');
+          inlinedText = inlinedText.replace(
+            `[[FILE_SLOT:${att.id}]]`,
+            `\n[[INLINE_ATTACH:${idx + 1}|${safeName}]]\n`
+          );
+        });
+        inlinedText = inlinedText.replace(/\n{3,}/g, '\n\n').trim();
+
+        const fileDescriptions = resolvedFiles
+          .map(({ file: f }) => {
+            if (f.isText && f.preview) {
+              return `\n\n### 📄 Прикрепленный файл: \`${f.name}\` (${(f.size / 1024).toFixed(1)} KB)\nПуть: \`${f.path}\`\n\`\`\`\n${f.preview}\n\`\`\``;
+            }
+            return `\n\n### 📎 Прикрепленный файл: \`${f.name}\` (${(f.size / 1024).toFixed(1)} KB)\nПуть на сервере: \`${f.path}\``;
+          })
+          .join('');
+
+        promptToSend = inlinedText
+          ? `${inlinedText}${fileDescriptions}`
+          : `Пожалуйста, проанализируй прикрепленные файлы:${fileDescriptions}`;
       }
     }
 
@@ -719,10 +1029,20 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       ? { label: secretLabel.trim() || undefined, value: secretValue }
       : null;
 
+    if (quotes.length > 0) {
+      promptToSend = formatQuotedPrompt(quotes, promptToSend);
+    }
+
     setHistoryIndex(-1);
     tempDraftRef.current = '';
     setShowOptions(false);
     const sendPromise = onSend(promptToSend, mode, effort, engine, model, secretPayload);
+    onClearQuotes?.();
+    if (onClearDraftImmediate) {
+      onClearDraftImmediate();
+    } else {
+      onDraftTextChange?.('');
+    }
     setPrompt('');
     setAttachments([]);
     setSecretValue('');
@@ -740,8 +1060,67 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   };
 
   const hasDraftContent = Boolean(
-    prompt.trim() || attachments.length > 0 || (!isChatMode && secretValue.length > 0)
+    prompt.trim() || attachments.length > 0 || quotes.length > 0 || (!isChatMode && secretValue.length > 0)
   );
+
+  const quoteCommentRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const lastAppliedSyncedDraftIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!syncedDraft || syncedDraft.id === lastAppliedSyncedDraftIdRef.current) return;
+    lastAppliedSyncedDraftIdRef.current = syncedDraft.id;
+    const prevById = new Map(attachmentsRef.current.map((a) => [a.id, a]));
+    const incomingAtts: LocalAttachment[] = Array.isArray(syncedDraft.attachments)
+      ? syncedDraft.attachments.map((a) => {
+          const existing = prevById.get(a.id);
+          return {
+            id: a.id || crypto.randomUUID(),
+            name: a.name,
+            size: a.size,
+            type: a.mimeType || existing?.type || (a.isImage ? 'image/png' : 'application/octet-stream'),
+            base64: existing?.base64 || '',
+            uploadedUrl: a.uploadedUrl || existing?.uploadedUrl,
+            serverPath: a.serverPath || existing?.serverPath,
+            isText: a.isText,
+            preview: a.preview ?? existing?.preview ?? null,
+          };
+        })
+      : [];
+
+    const el = textareaRef.current;
+    if (el) {
+      const { plainText, presentIds } = serializeEditor(el);
+      const sameAtts =
+        incomingAtts.length === presentIds.size &&
+        incomingAtts.every((a) => presentIds.has(a.id));
+      if (plainText !== syncedDraft.text || !sameAtts) {
+        el.innerHTML = '';
+        if (syncedDraft.text) {
+          el.appendChild(document.createTextNode(syncedDraft.text));
+          if (incomingAtts.length > 0) {
+            el.appendChild(document.createTextNode(' '));
+          }
+        }
+        incomingAtts.forEach((att) => {
+          insertInlineChipNode(att);
+        });
+      }
+    }
+    attachmentsRef.current = incomingAtts;
+    setAttachments(incomingAtts);
+    setPrompt(syncedDraft.text);
+  }, [syncedDraft]);
+
+  useEffect(() => {
+    if (focusSignal <= 0) return;
+    const lastQuote = quotes[quotes.length - 1];
+    if (lastQuote && quoteCommentRefs.current[lastQuote.id]) {
+      quoteCommentRefs.current[lastQuote.id]?.focus();
+    } else if (textareaRef.current) {
+      textareaRef.current.focus();
+    }
+  }, [focusSignal]);
 
   const handleEnqueueClick = async () => {
     if (disabled || isUploading || isEnqueueing) return;
@@ -828,6 +1207,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
 
   const handleClearPrompt = () => {
     setPrompt('');
+    onDraftTextChange?.('');
     setAttachments([]);
     setHistoryIndex(-1);
     if (textareaRef.current) {
@@ -852,87 +1232,54 @@ export const PromptInput: React.FC<PromptInputProps> = ({
 
   return (
     <div className="bg-white/95 dark:bg-[#090a10]/95 backdrop-blur-xl px-3 pt-1.5 sm:px-6 sm:pt-2 pb-safe-composer transition-colors">
-      {/* Mobile Backdrop for Model Bottom Sheet */}
-      {showOptions && (
-        <div
-          onClick={() => setShowOptions(false)}
-          className="fixed inset-0 bg-black/50 backdrop-blur-xs z-40 sm:hidden"
-          aria-hidden="true"
-        />
-      )}
-
       {/* Centered container matching exact response width (max-w-3xl) */}
       <div className="max-w-3xl mx-auto w-full space-y-2" data-testid="prompt-input-container">
-      {/* Airy Minimalist Live Running Status Line (strictly above plan / prompt input) */}
+      {/* Live Running Status Line: organic ambient Canvas gradient glow snugly around the joke */}
       {isRunning && (
         <div
           data-testid="agent-running-status-bar"
           role="status"
           aria-live="polite"
-          className="flex items-center justify-between gap-3 px-1.5 py-1"
+          className="flex items-center justify-between gap-3 px-1.5 py-1.5"
         >
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            {/* Animated living AI sparkle orb */}
-            <span
-              data-testid="agent-running-sparkle-orb"
-              className="relative flex items-center justify-center w-7 h-7 shrink-0"
-              aria-hidden="true"
+          <div className="min-w-0 flex-1 flex items-center">
+            <div
+              data-testid="agent-running-joke-pill"
+              className="relative inline-flex items-center gap-2.5 max-w-full px-2.5 py-1 rounded-2xl"
             >
-              <span className="agent-orb-aura absolute inset-0.5 rounded-full" />
-              <svg
-                viewBox="0 0 28 28"
-                className="relative w-6 h-6 overflow-visible drop-shadow-[0_0_6px_rgba(168,85,247,0.45)]"
-                fill="none"
-              >
-                <defs>
-                  <linearGradient id="agentSparkleGrad" x1="4" y1="4" x2="24" y2="24" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="#ec4899" />
-                    <stop offset="50%" stopColor="#8b5cf6" />
-                    <stop offset="100%" stopColor="#3b82f6" />
-                  </linearGradient>
-                  <linearGradient id="agentTwinkleGrad" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stopColor="#f472b6" />
-                    <stop offset="100%" stopColor="#6366f1" />
-                  </linearGradient>
-                </defs>
-                {/* Main 4-point Gemini-style breathing & rotating star */}
-                <path
-                  className="agent-star-main"
-                  d="M14 4.2C14.7 9.6 18.4 13.3 23.8 14C18.4 14.7 14.7 18.4 14 23.8C13.3 18.4 9.6 14.7 4.2 14C9.6 13.3 13.3 9.6 14 4.2Z"
-                  fill="url(#agentSparkleGrad)"
-                />
-                {/* Top-right micro-sparkle */}
-                <path
-                  className="agent-star-twinkle-a"
-                  d="M22.2 2.5C22.45 4.4 23.6 5.55 25.5 5.8C23.6 6.05 22.45 7.2 22.2 9.1C21.95 7.2 20.8 6.05 18.9 5.8C20.8 5.55 21.95 4.4 22.2 2.5Z"
-                  fill="url(#agentTwinkleGrad)"
-                />
-                {/* Bottom-left micro-sparkle */}
-                <path
-                  className="agent-star-twinkle-b"
-                  d="M5.6 19.6C5.8 21.1 6.7 22 8.2 22.2C6.7 22.4 5.8 23.3 5.6 24.8C5.4 23.3 4.5 22.4 3 22.2C4.5 22 5.4 21.1 5.6 19.6Z"
-                  fill="url(#agentTwinkleGrad)"
-                />
-              </svg>
-            </span>
+              <AgentStatusWaveBg bleedX={52} bleedY={30} />
 
-            <div className="min-w-0 flex-1">
+              {/* Signature AgentNexus animated orbital loader */}
               <span
-                key={jokeIndex}
+                data-testid="agent-running-sparkle-orb"
+                className="relative z-10 flex items-center justify-center w-7 h-7 shrink-0"
+                aria-hidden="true"
+              >
+                <BrandOrbitalLogo variant="loader" size="sm" animated />
+              </span>
+
+              <span
                 data-testid="agent-running-joke"
-                className="block text-[13.5px] font-medium tracking-[-0.01em] text-zinc-800 dark:text-zinc-100 leading-snug break-words animate-in fade-in duration-300"
+                className="relative z-10 block min-h-[1.35em] text-[13.5px] font-medium tracking-[-0.01em] text-zinc-900 dark:text-zinc-50 leading-snug break-words"
                 title={
                   runningStatus?.detail
                     ? `${runningStatus.label} · ${runningStatus.detail}`
                     : runningStatus?.label || jokesList[jokeIndex % jokesList.length]
                 }
               >
-                {jokesList[jokeIndex % jokesList.length]}
+                <span>{typedJokeText}</span>
+                <span
+                  aria-hidden="true"
+                  data-testid="agent-running-joke-caret"
+                  className={`inline-block w-[1.5px] h-[1em] ml-[2px] rounded-full bg-indigo-500/80 dark:bg-indigo-400/85 align-[-0.14em] transition-opacity duration-300 ${
+                    isJokeTyping ? 'opacity-100 animate-pulse' : 'opacity-0'
+                  }`}
+                />
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0 text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+          <div className="relative z-10 flex items-center gap-2.5 shrink-0 text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
             {queuedTurns.length > 0 && (
               <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-indigo-500/12 text-indigo-600 dark:text-indigo-300 text-[11px] font-medium">
                 <ListOrdered className="w-3 h-3" />
@@ -1173,6 +1520,82 @@ export const PromptInput: React.FC<PromptInputProps> = ({
           </div>
         );
       })()}
+
+      {/* Multi-Quote Stack above composer */}
+      {quotes.length > 0 && (
+        <div
+          data-testid="quoted-snippets-stack"
+          className="queue-item-enter rounded-2xl border border-indigo-200/80 dark:border-indigo-400/25 bg-indigo-50/70 dark:bg-[#131726]/95 px-3 py-2 shadow-xs space-y-1.5"
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-indigo-700 dark:text-sky-300">
+            <div className="flex items-center gap-1.5">
+              <Quote className="w-3.5 h-3.5 shrink-0" />
+              <span>{quotes.length === 1 ? 'Цитата' : `Цитаты (${quotes.length})`}</span>
+            </div>
+            {quotes.length > 1 && onClearQuotes && (
+              <button
+                type="button"
+                data-testid="clear-all-quotes-btn"
+                onClick={onClearQuotes}
+                className="text-[11px] text-zinc-500 hover:text-rose-600 dark:text-zinc-400 dark:hover:text-rose-400 transition cursor-pointer"
+              >
+                Очистить все
+              </button>
+            )}
+          </div>
+          <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
+            {quotes.map((q, idx) => (
+              <div
+                key={q.id}
+                data-testid="quoted-snippet-item"
+                className="rounded-xl bg-white/95 dark:bg-white/[0.05] border border-indigo-200/70 dark:border-white/[0.09] border-l-2 border-l-indigo-500 dark:border-l-sky-400 px-2.5 py-2 text-xs space-y-1.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-sky-300">
+                      {quotes.length > 1 ? `${idx + 1}. ${q.author}` : q.author}
+                    </span>
+                    <p className="text-[12px] leading-snug text-zinc-700 dark:text-zinc-200 line-clamp-2 break-words whitespace-pre-wrap">
+                      {q.text}
+                    </p>
+                  </div>
+                  {onRemoveQuote && (
+                    <button
+                      type="button"
+                      data-testid="remove-quote-btn"
+                      onClick={() => onRemoveQuote(q.id)}
+                      className="p-0.5 rounded-md text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-zinc-100 dark:hover:bg-white/10 transition cursor-pointer shrink-0 mt-0.5"
+                      title="Удалить цитату"
+                      aria-label="Удалить цитату"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                {onUpdateQuoteComment && (
+                  <input
+                    ref={(el) => {
+                      quoteCommentRefs.current[q.id] = el;
+                    }}
+                    type="text"
+                    data-testid="quote-comment-input"
+                    value={q.comment || ''}
+                    onChange={(e) => onUpdateQuoteComment(q.id, e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        handleSubmit();
+                      }
+                    }}
+                    placeholder="Ваш комментарий к этой цитате (необязательно)..."
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-50/90 dark:bg-black/30 border border-zinc-200/80 dark:border-white/[0.08] focus:border-indigo-500/70 dark:focus:border-sky-400/70 focus:outline-hidden text-[12.5px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 transition"
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Main input card */}
       <div
@@ -1445,9 +1868,9 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                 document.execCommand('insertText', false, text);
               }
             }}
-            className={`rich-prompt-editor block w-full bg-transparent text-zinc-900 dark:text-zinc-100 text-base pl-4 pr-14 pt-3.5 pb-1.5 min-h-[58px] overflow-y-auto focus:outline-hidden leading-relaxed font-sans ${
-              isComposerExpanded ? 'max-h-[420px]' : 'max-h-[196px]'
-            } ${disabled || isUploading ? 'opacity-60 pointer-events-none' : ''}`}
+            className={`rich-prompt-editor block w-full bg-transparent text-zinc-900 dark:text-zinc-100 text-base pl-4 pr-14 pt-3.5 pb-1.5 min-h-[58px] max-h-[196px] overflow-y-auto focus:outline-hidden leading-relaxed font-sans ${
+              disabled || isUploading ? 'opacity-60 pointer-events-none' : ''
+            }`}
           />
 
           {/* Top-right compact controls: expand height & clear */}
@@ -1480,12 +1903,180 @@ export const PromptInput: React.FC<PromptInputProps> = ({
           data-testid="prompt-toolbar"
           className="px-3 sm:px-3.5 pb-3 pt-1.5 flex items-center justify-between gap-2 border-t border-transparent"
         >
-          {/* Engine/Model selector pill + Attach button */}
+          {/* Compact '+' menu button + Engine/Model selector pill */}
           <div ref={optionsContainerRef} className="relative flex items-center gap-2 min-w-0">
+            {/* Unified '+' Menu Trigger */}
+            <div ref={plusMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                data-testid="composer-plus-btn"
+                onClick={() => {
+                  setShowOptions(false);
+                  setShowPlusMenu((v) => !v);
+                }}
+                disabled={disabled || isUploading}
+                className={`w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-full border transition cursor-pointer disabled:opacity-40 shrink-0 active:scale-95 ${
+                  showPlusMenu || showSecretField || secretValue.length > 0
+                    ? 'border-indigo-400/60 dark:border-indigo-400/50 bg-indigo-50/90 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                    : 'border-zinc-200/90 dark:border-white/12 bg-zinc-50/90 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.08] text-zinc-700 dark:text-zinc-200'
+                }`}
+                title="Добавить файл, секрет или открыть действия"
+                aria-label="Добавить к сообщению"
+                aria-expanded={showPlusMenu}
+              >
+                <Plus className={`w-[19px] h-[19px] transition-transform duration-150 ${showPlusMenu ? 'rotate-45' : ''}`} />
+              </button>
+
+              {/* Hidden file / photo / camera inputs */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                data-testid="file-upload-input"
+                onChange={(e) => {
+                  if (e.target.files) {
+                    handleProcessFiles(e.target.files);
+                    e.target.value = '';
+                  }
+                }}
+              />
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files) {
+                    handleProcessFiles(e.target.files);
+                    e.target.value = '';
+                  }
+                }}
+              />
+              <input
+                ref={cameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files) {
+                    handleProcessFiles(e.target.files);
+                    e.target.value = '';
+                  }
+                }}
+              />
+
+              {/* Desktop Popover Menu (sm+) */}
+              {showPlusMenu && (
+                <div
+                  data-testid="composer-plus-popover"
+                  className="hidden sm:flex flex-col absolute bottom-full left-0 mb-2.5 w-[290px] rounded-2xl bg-white dark:bg-[#141724] border border-zinc-200/90 dark:border-white/12 shadow-2xl p-1.5 z-50 text-xs animate-in fade-in zoom-in-95 duration-120"
+                >
+                  <button
+                    type="button"
+                    data-testid="attach-file-btn"
+                    onClick={() => {
+                      setShowPlusMenu(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-left transition cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 font-medium text-zinc-800 dark:text-zinc-100">
+                      <FileUp className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                      <span>Файл или скриншот</span>
+                    </span>
+                    <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">до 25 МБ · Ctrl+V</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="toggle-original-photo-btn"
+                    onClick={() => setSendOriginalPhoto((v) => !v)}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-left transition cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 font-medium text-zinc-800 dark:text-zinc-100">
+                      <Scan className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                      <span>Оригинал фото</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">
+                      <span>{sendOriginalPhoto ? 'вкл' : 'без сжатия'}</span>
+                      {sendOriginalPhoto && <Check className="w-3.5 h-3.5 text-indigo-500" />}
+                    </span>
+                  </button>
+
+                  {!isChatMode && (
+                    <button
+                      type="button"
+                      data-testid="toggle-secret-input-btn"
+                      onClick={() => {
+                        setShowPlusMenu(false);
+                        setShowSecretField((prev) => {
+                          const next = !prev;
+                          if (next) setTimeout(() => secretInputRef.current?.focus(), 40);
+                          return next;
+                        });
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-left transition cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5 font-medium text-zinc-800 dark:text-zinc-100">
+                        <KeyRound className={`w-4 h-4 shrink-0 ${showSecretField || secretValue.length > 0 ? 'text-amber-500' : 'text-zinc-500 dark:text-zinc-400'}`} />
+                        <span>Секрет</span>
+                      </span>
+                      <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">пароль, токен</span>
+                    </button>
+                  )}
+
+                  <div className="my-1 border-t border-zinc-100 dark:border-white/[0.07]" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPlusMenu(false);
+                      setIsComposerExpanded((v) => !v);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-left transition cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 font-medium text-zinc-800 dark:text-zinc-100">
+                      {isComposerExpanded ? (
+                        <Minimize2 className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                      ) : (
+                        <Maximize2 className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                      )}
+                      <span>{isComposerExpanded ? 'Обычный редактор' : 'Большой редактор'}</span>
+                    </span>
+                    <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">длинная задача</span>
+                  </button>
+
+                  {isRunning && (
+                    <button
+                      type="button"
+                      disabled={!hasDraftContent || isUploading || isEnqueueing}
+                      onClick={() => {
+                        setShowPlusMenu(false);
+                        handleSubmit();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-45 text-left transition cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <span className="flex items-center gap-2.5 font-medium text-zinc-800 dark:text-zinc-100">
+                        <ListOrdered className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                        <span>В очередь</span>
+                      </span>
+                      <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">Enter</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               data-testid="engine-selector-btn"
-              onClick={() => setShowOptions((prev) => !prev)}
+              onClick={() => {
+                setShowPlusMenu(false);
+                setShowOptions((prev) => !prev);
+              }}
               className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-full border border-zinc-200/90 dark:border-white/12 bg-zinc-50/90 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.08] text-[13px] sm:text-sm text-zinc-800 dark:text-zinc-100 transition cursor-pointer font-medium min-w-0 active:scale-[0.98] ${
                 isRunning
                   ? 'max-w-[96px] sm:max-w-[280px]'
@@ -1519,60 +2110,6 @@ export const PromptInput: React.FC<PromptInputProps> = ({
               <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
             </button>
 
-            {/* Paperclip button to attach files */}
-            <button
-              type="button"
-              data-testid="attach-file-btn"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={disabled || isUploading}
-              className="w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-full border border-zinc-200/80 dark:border-white/10 bg-zinc-50/80 dark:bg-white/[0.03] hover:bg-zinc-200/70 dark:hover:bg-white/10 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white transition cursor-pointer disabled:opacity-40 shrink-0 active:scale-95"
-              title="Прикрепить файл (код, документ, изображение или лог)"
-              aria-label="Прикрепить файл"
-            >
-              <Paperclip className="w-[18px] h-[18px] sm:w-[19px] sm:h-[19px]" />
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              data-testid="file-upload-input"
-              onChange={(e) => {
-                if (e.target.files) {
-                  handleProcessFiles(e.target.files);
-                  e.target.value = '';
-                }
-              }}
-            />
-
-            {/* Secret input toggle button (Projects mode only — hidden in AI Chat) */}
-            {!isChatMode && (
-              <button
-                type="button"
-                data-testid="toggle-secret-input-btn"
-                onClick={() => {
-                  setShowSecretField((prev) => {
-                    const next = !prev;
-                    if (next) {
-                      setTimeout(() => secretInputRef.current?.focus(), 30);
-                    }
-                    return next;
-                  });
-                }}
-                disabled={disabled || isUploading}
-                className={`h-9 w-9 sm:w-auto sm:h-10 sm:px-3 flex items-center justify-center gap-1.5 rounded-full text-[13px] font-medium transition cursor-pointer disabled:opacity-40 shrink-0 active:scale-95 ${
-                  showSecretField || secretValue.length > 0
-                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-400/40'
-                    : 'border border-zinc-200/80 dark:border-white/10 bg-zinc-50/80 dark:bg-white/[0.03] hover:bg-zinc-200/70 dark:hover:bg-white/10 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
-                }`}
-                title="Передать секрет (пароль, токен или ключ) через защищённое поле"
-                aria-label="Передать секрет"
-              >
-                <KeyRound className="w-[18px] h-[18px]" />
-                <span className="hidden sm:inline">Секрет</span>
-              </button>
-            )}
-
             {/* Character & Token estimate */}
             {charCount > 0 && (
               <span
@@ -1584,11 +2121,11 @@ export const PromptInput: React.FC<PromptInputProps> = ({
               </span>
             )}
 
-            {/* Responsive Engine & Model Picker: Mobile Bottom Sheet (< sm) / Desktop Popover (sm+) */}
-            {showOptions && (
+            {/* Responsive Engine & Model Picker: Desktop Popover (sm+) / Mobile BottomSheet (< sm) */}
+            {showOptions && !isMobileViewport && (
               <div
                 data-testid="engine-options-popup"
-                className="fixed inset-x-2.5 bottom-2.5 sm:inset-auto sm:absolute sm:bottom-full sm:mb-3 sm:left-0 z-50 flex flex-col gap-3 text-xs bg-white dark:bg-[#12141e] border border-zinc-200 dark:border-white/10 p-3.5 sm:p-3.5 rounded-2xl shadow-2xl sm:w-[350px] max-h-[82dvh] overflow-y-auto pb-safe sm:pb-3.5 animate-in fade-in duration-150"
+                className="absolute bottom-full mb-3 left-0 z-50 flex flex-col gap-3 text-xs bg-white dark:bg-[#12141e] border border-zinc-200 dark:border-white/10 p-3.5 rounded-2xl shadow-2xl w-[350px] max-h-[75dvh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150"
               >
                 {/* Mobile Drag Handle + Header */}
                 <div className="flex flex-col gap-2">
@@ -1671,7 +2208,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                     </label>
 
                     <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
-                      {currentEngineObj.models.map((m) => {
+                      {sortedCurrentModels.map((m) => {
                         const isSelected = m.id === model;
                         return (
                           <button
@@ -1880,10 +2417,10 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                     <span>{sessionContext.percent}%</span>
                   </button>
 
-                  {showContextPopover && (
+                  {showContextPopover && !isMobileViewport && (
                     <div
                       data-testid="session-context-popover"
-                      className="fixed inset-x-3 bottom-24 sm:inset-auto sm:absolute sm:bottom-full sm:right-0 sm:mb-2.5 z-50 sm:w-[310px] rounded-2xl bg-white dark:bg-[#141724] border border-zinc-200/90 dark:border-white/12 shadow-2xl p-4 text-left animate-in fade-in duration-150"
+                      className="absolute bottom-full right-0 mb-2.5 z-50 w-[310px] rounded-2xl bg-white dark:bg-[#141724] border border-zinc-200/90 dark:border-white/12 shadow-2xl p-4 text-left animate-in fade-in zoom-in-95 duration-150"
                     >
                       <div className="flex items-center justify-between gap-2 mb-2.5">
                         <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -2042,6 +2579,387 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         </div>
       </div>
       </div>
+
+      {/* Mobile Native Bottom Sheet for '+' Menu (< sm) */}
+      {isMobileViewport && (
+        <BottomSheet
+          isOpen={showPlusMenu}
+          onClose={() => setShowPlusMenu(false)}
+          title="Добавить к сообщению"
+          testId="composer-plus-sheet"
+        >
+          <div className="space-y-4">
+            {/* 3 Quick Media Tiles: Камера / Фото / Файл */}
+            <div className="grid grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                data-testid="sheet-camera-btn"
+                onClick={() => {
+                  setShowPlusMenu(false);
+                  cameraInputRef.current?.click();
+                }}
+                className="flex flex-col items-center justify-center gap-2 py-4 px-2 rounded-2xl bg-white dark:bg-white/[0.06] border border-zinc-200/80 dark:border-white/[0.08] active:scale-95 transition cursor-pointer shadow-2xs"
+              >
+                <Camera className="w-6 h-6 text-indigo-600 dark:text-sky-400" />
+                <span className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">Камера</span>
+              </button>
+              <button
+                type="button"
+                data-testid="sheet-photo-btn"
+                onClick={() => {
+                  setShowPlusMenu(false);
+                  photoInputRef.current?.click();
+                }}
+                className="flex flex-col items-center justify-center gap-2 py-4 px-2 rounded-2xl bg-white dark:bg-white/[0.06] border border-zinc-200/80 dark:border-white/[0.08] active:scale-95 transition cursor-pointer shadow-2xs"
+              >
+                <Image className="w-6 h-6 text-indigo-600 dark:text-sky-400" />
+                <span className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">Фото</span>
+              </button>
+              <button
+                type="button"
+                data-testid="sheet-file-btn"
+                onClick={() => {
+                  setShowPlusMenu(false);
+                  fileInputRef.current?.click();
+                }}
+                className="flex flex-col items-center justify-center gap-2 py-4 px-2 rounded-2xl bg-white dark:bg-white/[0.06] border border-zinc-200/80 dark:border-white/[0.08] active:scale-95 transition cursor-pointer shadow-2xs"
+              >
+                <FileText className="w-6 h-6 text-indigo-600 dark:text-sky-400" />
+                <span className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">Файл</span>
+              </button>
+            </div>
+
+            {/* Original photo checkbox */}
+            <label className="flex items-start gap-3 px-1 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                data-testid="sheet-original-photo-checkbox"
+                checked={sendOriginalPhoto}
+                onChange={(e) => setSendOriginalPhoto(e.target.checked)}
+                className="mt-0.5 w-4.5 h-4.5 rounded border-zinc-300 dark:border-zinc-600 accent-indigo-600 cursor-pointer shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100 leading-snug">
+                  Фото в оригинале
+                </div>
+                <div className="text-[12px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5">
+                  Большие фото уменьшаются до 2560 px — быстрее, модели хватает
+                </div>
+              </div>
+            </label>
+
+            {/* Actions Card */}
+            <div className="rounded-2xl bg-white dark:bg-white/[0.05] border border-zinc-200/80 dark:border-white/[0.08] divide-y divide-zinc-100 dark:divide-white/[0.07] overflow-hidden">
+              {!isChatMode && (
+                <button
+                  type="button"
+                  data-testid="sheet-secret-btn"
+                  onClick={() => {
+                    setShowPlusMenu(false);
+                    setShowSecretField((prev) => {
+                      const next = !prev;
+                      if (next) setTimeout(() => secretInputRef.current?.focus(), 60);
+                      return next;
+                    });
+                  }}
+                  className="w-full flex items-center gap-3.5 px-4 py-3.5 text-left active:bg-zinc-50 dark:active:bg-white/[0.05] transition cursor-pointer"
+                >
+                  <KeyRound className={`w-5 h-5 shrink-0 ${showSecretField || secretValue.length > 0 ? 'text-amber-500' : 'text-indigo-600 dark:text-sky-400'}`} />
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-semibold text-zinc-900 dark:text-zinc-100">Секрет</div>
+                    <div className="text-[12px] text-zinc-500 dark:text-zinc-400">
+                      Пароль или токен — модель увидит только имя
+                    </div>
+                  </div>
+                </button>
+              )}
+
+              {isRunning && (
+                <button
+                  type="button"
+                  disabled={!hasDraftContent || isUploading || isEnqueueing}
+                  onClick={() => {
+                    setShowPlusMenu(false);
+                    handleSubmit();
+                  }}
+                  className="w-full flex items-center gap-3.5 px-4 py-3.5 text-left active:bg-zinc-50 dark:active:bg-white/[0.05] disabled:opacity-45 transition cursor-pointer"
+                >
+                  <ListOrdered className="w-5 h-5 text-indigo-600 dark:text-sky-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-semibold text-zinc-900 dark:text-zinc-100">В очередь</div>
+                    <div className="text-[12px] text-zinc-500 dark:text-zinc-400">
+                      Выполнится автоматически после текущего шага
+                    </div>
+                  </div>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="sheet-expand-editor-btn"
+                onClick={() => {
+                  setShowPlusMenu(false);
+                  setIsComposerExpanded((v) => !v);
+                }}
+                className="w-full flex items-center gap-3.5 px-4 py-3.5 text-left active:bg-zinc-50 dark:active:bg-white/[0.05] transition cursor-pointer"
+              >
+                {isComposerExpanded ? (
+                  <Minimize2 className="w-5 h-5 text-indigo-600 dark:text-sky-400 shrink-0" />
+                ) : (
+                  <Maximize2 className="w-5 h-5 text-indigo-600 dark:text-sky-400 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-[14px] font-semibold text-zinc-900 dark:text-zinc-100">
+                    {isComposerExpanded ? 'Обычный редактор' : 'Большой редактор'}
+                  </div>
+                  <div className="text-[12px] text-zinc-500 dark:text-zinc-400">
+                    Для длинной постановки задачи
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+        </BottomSheet>
+      )}
+
+      {/* Expanded Big Editor Modal (Desktop centered modal / Mobile BottomSheet) */}
+      <BottomSheet
+        isOpen={isComposerExpanded}
+        onClose={() => setIsComposerExpanded(false)}
+        title="Большой редактор"
+        subtitle={projectName && !isChatMode ? `Проект: ${projectName}` : undefined}
+        maxWidthClass="sm:max-w-2xl"
+        testId="expanded-editor-modal"
+      >
+        <div className="space-y-3">
+          <textarea
+            data-testid="expanded-editor-textarea"
+            value={prompt}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              setPrompt(nextVal);
+              if (textareaRef.current && attachments.length === 0) {
+                textareaRef.current.textContent = nextVal;
+              }
+              onDraftTextChange?.(nextVal);
+            }}
+            placeholder="Подробно опишите задачу, требования или вставьте текст..."
+            autoFocus
+            rows={10}
+            className="w-full min-h-[240px] sm:min-h-[320px] p-3.5 rounded-2xl bg-white dark:bg-[#0d101a] border border-zinc-200 dark:border-white/10 focus:border-indigo-500/70 focus:outline-hidden text-sm sm:text-[15px] leading-relaxed text-zinc-900 dark:text-zinc-100 resize-y font-sans"
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-mono text-zinc-400">
+              {prompt.length} симв · ~{Math.ceil(prompt.length / 4)} tok
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsComposerExpanded(false)}
+                className="px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-white/12 bg-white dark:bg-white/[0.05] hover:bg-zinc-50 dark:hover:bg-white/[0.08] text-xs font-medium text-zinc-700 dark:text-zinc-200 transition cursor-pointer"
+              >
+                Готово
+              </button>
+              <button
+                type="button"
+                data-testid="expanded-editor-send-btn"
+                disabled={!hasDraftContent || disabled || isUploading}
+                onClick={async () => {
+                  setIsComposerExpanded(false);
+                  await handleSubmit();
+                }}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+                <span>{isRunning ? 'В очередь' : 'Отправить'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </BottomSheet>
+
+      {/* Mobile Native BottomSheet for Engine & Model Picker (< sm) */}
+      {isMobileViewport && (
+        <BottomSheet
+          isOpen={showOptions}
+          onClose={() => setShowOptions(false)}
+          title="Движок и модель"
+          headerRight={
+            onRefreshEngines ? (
+              <button
+                type="button"
+                onClick={() => onRefreshEngines()}
+                disabled={isRefreshingEngines}
+                className="w-8 h-8 rounded-full bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 flex items-center justify-center transition cursor-pointer disabled:opacity-50"
+                title="Обновить список моделей"
+              >
+                <RotateCw className={`w-3.5 h-3.5 ${isRefreshingEngines ? 'animate-spin text-indigo-500' : ''}`} />
+              </button>
+            ) : undefined
+          }
+          testId="engine-options-popup"
+        >
+          <div className="space-y-4 text-xs">
+            {/* Engines */}
+            {availableEngines.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider px-0.5">
+                  Движок
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {availableEngines.map((eng) => {
+                    const isSelected = eng.id === engine;
+                    return (
+                      <button
+                        key={eng.id}
+                        type="button"
+                        disabled={!eng.isAvailable}
+                        onClick={() => eng.isAvailable && onEngineChange?.(eng.id)}
+                        className={`flex flex-col items-center gap-1.5 py-2.5 px-2 rounded-2xl border transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-50 dark:bg-indigo-500/20 border-indigo-400 dark:border-indigo-400/60 text-indigo-700 dark:text-indigo-200 font-semibold'
+                            : 'bg-white dark:bg-white/[0.05] border-zinc-200/80 dark:border-white/[0.08] text-zinc-700 dark:text-zinc-300'
+                        } ${!eng.isAvailable ? 'opacity-40 cursor-not-allowed' : ''}`}
+                      >
+                        {getEngineIcon(eng.id)}
+                        <span className="truncate max-w-full text-[11.5px]">{getEngineBrandLabel(eng.id)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Models (sorted minimal -> low -> medium -> high -> xhigh -> max) */}
+            {sortedCurrentModels.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider px-0.5">
+                  Модель ({sortedCurrentModels.length})
+                </div>
+                <div className="rounded-2xl bg-white dark:bg-white/[0.05] border border-zinc-200/80 dark:border-white/[0.08] divide-y divide-zinc-100 dark:divide-white/[0.06] overflow-hidden">
+                  {sortedCurrentModels.map((m) => {
+                    const isSelected = m.id === model;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          onModelChange?.(m.id);
+                          setShowOptions(false);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-3.5 py-3 text-left transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-50/80 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 font-semibold'
+                            : 'text-zinc-800 dark:text-zinc-200 active:bg-zinc-50 dark:active:bg-white/[0.04]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className="truncate text-[13.5px]">{m.name}</span>
+                          {m.badge && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-zinc-100 dark:bg-white/[0.08] text-zinc-500 dark:text-zinc-400 shrink-0">
+                              {m.badge}
+                            </span>
+                          )}
+                        </div>
+                        {isSelected && <Check className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Execution mode (Projects mode) */}
+            {!isChatMode && supportsMode && (
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider px-0.5">
+                  Режим работы агента
+                </label>
+                <select
+                  value={isReadOnlyMode ? 'plan' : mode}
+                  disabled={isReadOnlyMode}
+                  onChange={(e) => !isReadOnlyMode && onModeChange?.(e.target.value)}
+                  className="w-full bg-white dark:bg-white/[0.06] text-zinc-900 dark:text-zinc-100 text-sm rounded-xl px-3 py-2.5 border border-zinc-200 dark:border-white/10 focus:outline-hidden disabled:opacity-50"
+                >
+                  <option value="auto">Auto</option>
+                  <option value="accept-edits">Accept Edits</option>
+                  <option value="plan">Plan Only</option>
+                </select>
+              </div>
+            )}
+          </div>
+        </BottomSheet>
+      )}
+
+      {/* Mobile Native BottomSheet for Session Context (< sm) */}
+      {isMobileViewport && sessionContext && (
+        <BottomSheet
+          isOpen={showContextPopover}
+          onClose={() => setShowContextPopover(false)}
+          title="Контекст сессии"
+          testId="session-context-popover"
+        >
+          <div className="space-y-3.5 text-left">
+            <div className="rounded-2xl bg-white dark:bg-white/[0.05] border border-zinc-200/80 dark:border-white/[0.08] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between text-sm font-semibold">
+                <span className="text-zinc-700 dark:text-zinc-200">Заполненность</span>
+                <span className="font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
+                  {sessionContext.percent}%
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-zinc-200/80 dark:bg-zinc-800 overflow-hidden">
+                <div
+                  className={`h-full rounded-full ${
+                    sessionContext.tone === 'danger'
+                      ? 'bg-rose-500'
+                      : sessionContext.tone === 'warn'
+                      ? 'bg-amber-500'
+                      : 'bg-indigo-600 dark:bg-indigo-500'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(sessionContext.percent > 0 ? 2 : 0, sessionContext.percent))}%` }}
+                />
+              </div>
+              <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
+                {sessionContext.isExact ? '' : '~'}
+                {formatTokensRu(sessionContext.usedTokens)} / {formatTokensRu(sessionContext.maxTokens)} токенов
+              </div>
+              <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
+                {sessionContext.advice}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {onNewConversation && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowContextPopover(false);
+                    onNewConversation();
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-zinc-200 dark:border-white/12 bg-white dark:bg-white/[0.06] text-xs font-semibold text-zinc-800 dark:text-zinc-100 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Новая сессия</span>
+                </button>
+              )}
+              {!isChatMode && !isReadOnlyMode && (engine === 'gemini' || engine === 'claude') && (
+                <button
+                  type="button"
+                  disabled={Boolean(isRunning || disabled || sessionContext.usedTokens === 0)}
+                  onClick={() => {
+                    setShowContextPopover(false);
+                    onSend('/compact', mode, effort, engine, model);
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-45"
+                >
+                  <Minimize2 className="w-4 h-4" />
+                  <span>Сжать контекст</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </BottomSheet>
+      )}
     </div>
   );
 };

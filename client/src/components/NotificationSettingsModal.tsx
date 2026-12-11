@@ -19,6 +19,7 @@ import {
   playNotificationChime,
   sendNotification
 } from '../services/notificationService.ts';
+import { BottomSheet } from './BottomSheet.tsx';
 
 interface NotificationSettingsModalProps {
   isOpen: boolean;
@@ -74,11 +75,15 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
   if (!isOpen) return null;
 
   return (
-    <div
-      data-testid="notification-settings-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200"
+    <BottomSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      hideHeader
+      maxWidthClass="sm:max-w-md"
+      bodyClassName="p-0"
+      testId="notification-settings-modal"
     >
-      <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+      <div className="bg-white dark:bg-zinc-900 flex flex-col">
         {/* Header */}
         <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -254,6 +259,6 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
           </button>
         </div>
       </div>
-    </div>
+    </BottomSheet>
   );
 };

@@ -201,6 +201,32 @@ export class GeminiEngine extends BaseEngine {
       });
     }
 
+    // Normalize effort ordering within each model family: minimal -> low -> medium -> high -> xhigh -> max
+    const EFFORT_RANK = { minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6 };
+    const getFamilyKey = (m) =>
+      String(m.id || '')
+        .toLowerCase()
+        .replace(/-(?:minimal|low|medium|high|xhigh|max)$/, '');
+    const getEffortRank = (m) => {
+      const e = m.bakedEffort || String(m.id || '').toLowerCase().match(/-(minimal|low|medium|high|xhigh|max)$/)?.[1];
+      return e ? (EFFORT_RANK[e] || 99) : 0;
+    };
+
+    const familyOrder = new Map();
+    list.forEach((m) => {
+      const fam = getFamilyKey(m);
+      if (!familyOrder.has(fam)) familyOrder.set(fam, familyOrder.size);
+    });
+
+    list.sort((a, b) => {
+      if (a.id === 'auto') return -1;
+      if (b.id === 'auto') return 1;
+      const fa = familyOrder.get(getFamilyKey(a)) ?? 999;
+      const fb = familyOrder.get(getFamilyKey(b)) ?? 999;
+      if (fa !== fb) return fa - fb;
+      return getEffortRank(a) - getEffortRank(b);
+    });
+
     return list;
   }
 

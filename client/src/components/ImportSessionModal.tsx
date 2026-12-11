@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { Conversation, Project, TerminalSessionItem } from '../types.ts';
 import { fetchTerminalSessions, importTerminalSession } from '../services/api.ts';
+import { BottomSheet } from './BottomSheet.tsx';
 
 interface ImportSessionModalProps {
   isOpen: boolean;
@@ -56,15 +57,6 @@ export const ImportSessionModal: React.FC<ImportSessionModalProps> = ({
       loadSessions();
     }
   }, [isOpen, project?.id]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onEsc);
-    return () => window.removeEventListener('keydown', onEsc);
-  }, [isOpen, onClose]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -112,14 +104,15 @@ export const ImportSessionModal: React.FC<ImportSessionModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      data-testid="import-session-modal"
+    <BottomSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      hideHeader
+      maxWidthClass="sm:max-w-2xl"
+      bodyClassName="p-0"
+      testId="import-session-modal"
     >
-      <div className="w-full max-w-2xl max-h-[85dvh] flex flex-col bg-white dark:bg-[#11131d] border border-zinc-200 dark:border-white/10 rounded-2xl shadow-2xl overflow-hidden">
+      <div className="flex flex-col bg-white dark:bg-[#11131d]">
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-zinc-200 dark:border-white/10 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -194,7 +187,7 @@ export const ImportSessionModal: React.FC<ImportSessionModalProps> = ({
         )}
 
         {/* Sessions List */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 space-y-2" data-testid="terminal-sessions-list">
+        <div className="p-3 sm:p-4 space-y-2" data-testid="terminal-sessions-list">
           {isLoading ? (
             <div className="py-12 flex flex-col items-center justify-center gap-2 text-zinc-400 text-xs">
               <Loader2 className="w-5 h-5 animate-spin text-indigo-500" />
@@ -304,6 +297,6 @@ export const ImportSessionModal: React.FC<ImportSessionModalProps> = ({
           </button>
         </form>
       </div>
-    </div>
+    </BottomSheet>
   );
 };

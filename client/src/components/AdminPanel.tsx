@@ -32,6 +32,7 @@ import {
   KeyRound
 } from 'lucide-react';
 import { AccountsManager } from './AccountsManager.tsx';
+import { BrandOrbitalLogo } from './BrandOrbitalLogo.tsx';
 import {
   AdminOverview,
   AdminCatalog,
@@ -72,8 +73,10 @@ type AdminTab = 'users' | 'accounts' | 'sessions' | 'stats' | 'audit';
 
 interface AdminPanelProps {
   initialTab?: AdminTab;
+  onTabChange?: (tab: AdminTab) => void;
   onAccountActivated?: () => void;
   onConnectToSession?: (conv: { id: string; projectId: string; agyId?: string | null }) => void;
+  embedded?: boolean;
 }
 
 interface UserFormState {
@@ -115,6 +118,47 @@ function formatDateTime(ms: number | null | undefined): string {
     hour: '2-digit',
     minute: '2-digit'
   });
+}
+
+function arraysEqualAsSets(a: string[] = [], b: string[] = []): boolean {
+  const sa = new Set(a);
+  const sb = new Set(b);
+  if (sa.size !== sb.size) return false;
+  for (const item of sa) {
+    if (!sb.has(item)) return false;
+  }
+  return true;
+}
+
+function detectMatchingPresetId(form: UserFormState, presets: RolePreset[] = []): string | null {
+  for (const pr of presets) {
+    if (form.accessScope !== pr.access_scope) continue;
+    if (form.projectRole !== pr.project_role) continue;
+    if (form.canUseChat !== pr.can_use_chat) continue;
+    if (form.canUseTerminal !== pr.can_use_terminal) continue;
+    if (form.canUseGitWrite !== pr.can_use_git_write) continue;
+    if (form.canManageProjects !== pr.can_manage_projects) continue;
+    if (form.canViewServerMetrics !== pr.can_view_server_metrics) continue;
+    if (form.canImportCliSessions !== pr.can_import_cli_sessions) continue;
+    if (form.canUsePreviewProxy !== pr.can_use_preview_proxy) continue;
+
+    const pDaily = pr.daily_request_limit != null ? String(pr.daily_request_limit) : '';
+    const pWeekly = pr.weekly_request_limit != null ? String(pr.weekly_request_limit) : '';
+    if (form.dailyRequestLimit.trim() !== pDaily) continue;
+    if (form.weeklyRequestLimit.trim() !== pWeekly) continue;
+    if (form.maxConcurrentSessions !== pr.max_concurrent_sessions) continue;
+
+    const fm = form.modelPolicy;
+    const pm = pr.model_policy;
+    if (fm.chatMode !== pm.chatMode) continue;
+    if (!arraysEqualAsSets(fm.chatModels || [], pm.chatModels || [])) continue;
+    if (fm.projectMode !== pm.projectMode) continue;
+    if (!arraysEqualAsSets(fm.projectModels || [], pm.projectModels || [])) continue;
+    if (!arraysEqualAsSets(fm.allowedEngines || [], pm.allowedEngines || [])) continue;
+
+    return pr.id;
+  }
+  return null;
 }
 
 function createInitialForm(preset?: RolePreset): UserFormState {
@@ -180,8 +224,10 @@ function createInitialForm(preset?: RolePreset): UserFormState {
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   initialTab = 'users',
+  onTabChange,
   onAccountActivated,
-  onConnectToSession
+  onConnectToSession,
+  embedded = false
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
 
@@ -410,10 +456,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSavingUser(true);
     setBannerError(null);
 
+    const effectivePreset = detectMatchingPresetId(form, catalog?.presets || []) || 'custom';
     const payload = {
       telegramUsername: form.telegramUsername.trim(),
       displayName: form.displayName.trim() || `@${form.telegramUsername.trim().replace(/^@+/, '')}`,
-      rolePreset: form.rolePreset,
+      rolePreset: effectivePreset,
       accessScope: form.accessScope,
       allowedProjects: form.allowedProjects,
       projectRole: form.projectRole,
@@ -553,55 +600,98 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       data-testid="admin-panel"
       className="flex-1 min-h-0 flex flex-col bg-zinc-50 dark:bg-[#090b10] overflow-hidden"
     >
-      {/* Admin Top Header */}
-      <div className="shrink-0 border-b border-zinc-200 dark:border-white/10 bg-white dark:bg-[#0d0f16] px-4 sm:px-6 py-3.5">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-500 to-purple-600 text-white flex items-center justify-center shadow-sm shrink-0">
-              <Shield className="w-4.5 h-4.5" />
+      {/* Admin Top Header — shown only in standalone mode */}
+      {!embedded && (
+        <div
+          data-testid="admin-top-header"
+          className="shrink-0 border-b border-zinc-200 dark:border-white/10 bg-white dark:bg-[#0d0f16] px-3 sm:px-6 py-2 sm:py-3"
+        >
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 sm:gap-3">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <BrandOrbitalLogo variant="badge" sizePx={28} className="shrink-0" />
+              <div className="min-w-0">
+                <h1 className="text-sm sm:text-base font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2 truncate">
+                  <span className="truncate">
+                    Админ-панель<span className="hidden sm:inline"> AgentNexus</span>
+                  </span>
+                  {overview?.botInfo?.username && (
+                    <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20 shrink-0">
+                      <span className={`w-1.5 h-1.5 rounded-full ${overview.botInfo.running ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                      @{overview.botInfo.username}
+                    </span>
+                  )}
+                </h1>
+                <p className="hidden sm:block text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                  Управление пользователями, правами проектов, моделями и безопасностью
+                </p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-sm sm:text-base font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
-                <span>Админ-панель AgentNexus</span>
+
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={loadAll}
+                disabled={loading}
+                className="p-1.5 sm:p-2 rounded-xl border border-zinc-200 dark:border-white/10 bg-zinc-50 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                title="Обновить данные"
+                aria-label="Обновить данные"
+              >
+                <RotateCw className={`w-4 h-4 ${loading ? 'animate-spin text-indigo-500' : ''}`} />
+              </button>
+              <button
+                type="button"
+                data-testid="admin-invite-user-btn"
+                onClick={openInviteModal}
+                className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-1.5 shadow-sm transition cursor-pointer whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Пригласить<span className="hidden sm:inline"> в Telegram</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Scrollable Content */}
+      <div className={embedded ? 'w-full' : 'flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5'}>
+        <div className={embedded ? 'space-y-5' : 'max-w-6xl mx-auto space-y-5'}>
+          {embedded && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 {overview?.botInfo?.username && (
-                  <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
                     <span className={`w-1.5 h-1.5 rounded-full ${overview.botInfo.running ? 'bg-emerald-500' : 'bg-amber-500'}`} />
                     @{overview.botInfo.username}
                   </span>
                 )}
-              </h1>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Управление пользователями, правами проектов, моделями и безопасностью
-              </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={loadAll}
+                  disabled={loading}
+                  className="p-2 rounded-xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-[#11131d] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                  title="Обновить данные"
+                  aria-label="Обновить данные"
+                >
+                  <RotateCw className={`w-4 h-4 ${loading ? 'animate-spin text-indigo-500' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  data-testid="admin-invite-user-btn"
+                  onClick={openInviteModal}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-1.5 shadow-sm transition cursor-pointer whitespace-nowrap"
+                >
+                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Пригласить<span className="hidden sm:inline"> в Telegram</span>
+                  </span>
+                </button>
+              </div>
             </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={loadAll}
-              disabled={loading}
-              className="p-2 rounded-xl border border-zinc-200 dark:border-white/10 bg-zinc-50 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
-              title="Обновить данные"
-            >
-              <RotateCw className={`w-4 h-4 ${loading ? 'animate-spin text-indigo-500' : ''}`} />
-            </button>
-            <button
-              type="button"
-              data-testid="admin-invite-user-btn"
-              onClick={openInviteModal}
-              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-1.5 shadow-sm transition cursor-pointer"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>Пригласить в Telegram</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Main Scrollable Content */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5">
-        <div className="max-w-6xl mx-auto space-y-5">
+          )}
           {/* Status Toasts */}
           {bannerError && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-300 text-xs flex items-center justify-between gap-2">
@@ -680,40 +770,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           )}
 
-          {/* Sub-tabs */}
-          <div className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-zinc-200 dark:border-white/10">
-            {[
-              { id: 'users' as AdminTab, label: 'Пользователи', icon: Users, badge: users.length },
-              { id: 'accounts' as AdminTab, label: 'Аккаунты', icon: KeyRound },
-              { id: 'sessions' as AdminTab, label: 'Сессии', icon: Activity, badge: webSessions.length + runningAgents.length },
-              { id: 'stats' as AdminTab, label: 'Статистика', icon: BarChart3 },
-              { id: 'audit' as AdminTab, label: 'Аудит и настройки', icon: Settings2, badge: overview?.incidents24h || undefined }
-            ].map((t) => {
-              const Icon = t.icon;
-              const isActive = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  data-testid={`admin-tab-${t.id}`}
-                  onClick={() => setActiveTab(t.id)}
-                  className={`px-3.5 py-2 rounded-t-xl text-xs font-medium flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer border-b-2 ${
-                    isActive
-                      ? 'border-indigo-500 text-indigo-600 dark:text-indigo-400 bg-white dark:bg-[#11131d]'
-                      : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{t.label}</span>
-                  {t.badge !== undefined && t.badge > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
-                      {t.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          {/* Sub-tabs (shown only in standalone mode; unified /me hub renders its own tabs) */}
+          {!embedded && (
+            <div className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-zinc-200 dark:border-white/10">
+              {[
+                { id: 'users' as AdminTab, label: 'Пользователи', icon: Users, badge: users.length },
+                { id: 'accounts' as AdminTab, label: 'Аккаунты', icon: KeyRound },
+                { id: 'sessions' as AdminTab, label: 'Сессии', icon: Activity, badge: webSessions.length + runningAgents.length },
+                { id: 'stats' as AdminTab, label: 'Статистика', icon: BarChart3 },
+                { id: 'audit' as AdminTab, label: 'Аудит и настройки', icon: Settings2, badge: overview?.incidents24h || undefined }
+              ].map((t) => {
+                const Icon = t.icon;
+                const isActive = activeTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    data-testid={`admin-tab-${t.id}`}
+                    onClick={() => {
+                      setActiveTab(t.id);
+                      onTabChange?.(t.id);
+                    }}
+                    className={`px-3.5 py-2 rounded-t-xl text-xs font-medium flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer border-b-2 ${
+                      isActive
+                        ? 'border-indigo-500 text-indigo-600 dark:text-indigo-400 bg-white dark:bg-[#11131d]'
+                        : 'border-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{t.label}</span>
+                    {t.badge !== undefined && t.badge > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
+                        {t.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* ==================== TAB 1: USERS ==================== */}
           {activeTab === 'users' && (
@@ -1535,36 +1630,51 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
 
                 {/* Role Presets */}
-                {catalog && catalog.presets.length > 0 && (
-                  <div className="space-y-1.5">
-                    <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-                      Быстрый пресет прав
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {catalog.presets.map((pr) => {
-                        const active = form.rolePreset === pr.id;
-                        return (
-                          <button
-                            key={pr.id}
-                            type="button"
-                            data-testid={`preset-btn-${pr.id}`}
-                            onClick={() => applyPresetToForm(pr)}
-                            className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${
-                              active
-                                ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-500 text-indigo-900 dark:text-indigo-200'
-                                : 'bg-zinc-50/70 dark:bg-zinc-900/50 border-zinc-200 dark:border-white/10 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/60'
-                            }`}
+                {catalog && catalog.presets.length > 0 && (() => {
+                  const matchedPresetId = detectMatchingPresetId(form, catalog.presets);
+                  const isCustomConfig = !matchedPresetId;
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
+                          Быстрый пресет прав
+                        </label>
+                        {isCustomConfig && (
+                          <span
+                            data-testid="custom-permissions-badge"
+                            className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10.5px] font-semibold"
                           >
-                            <div className="font-semibold text-xs">{pr.name}</div>
-                            <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-snug">
-                              {pr.description}
-                            </div>
-                          </button>
-                        );
-                      })}
+                            Индивидуальные настройки
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {catalog.presets.map((pr) => {
+                          const active = matchedPresetId === pr.id;
+                          return (
+                            <button
+                              key={pr.id}
+                              type="button"
+                              data-testid={`preset-btn-${pr.id}`}
+                              data-active={active ? 'true' : 'false'}
+                              onClick={() => applyPresetToForm(pr)}
+                              className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${
+                                active
+                                  ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-500 text-indigo-900 dark:text-indigo-200'
+                                  : 'bg-zinc-50/70 dark:bg-zinc-900/50 border-zinc-200 dark:border-white/10 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/60'
+                              }`}
+                            >
+                              <div className="font-semibold text-xs">{pr.name}</div>
+                              <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-snug">
+                                {pr.description}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Access Scope & Projects */}
                 <div className="space-y-3 p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/80 dark:border-white/10">

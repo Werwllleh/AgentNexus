@@ -23,7 +23,8 @@ import {
   Cpu,
   X,
   Presentation,
-  Table2
+  Table2,
+  Quote
 } from 'lucide-react';
 import { Message, Project } from '../types.ts';
 import { ToolAccordion } from './ToolAccordion.tsx';
@@ -36,14 +37,19 @@ import {
   getExportFormatForKind,
   StudioDocKind
 } from './DocumentStudioModal.tsx';
+import { InlineSlideDeckCard } from './InlineSlideDeckCard.tsx';
+import { InlineDocCard } from './InlineDocCard.tsx';
+import { InlineSheetCard } from './InlineSheetCard.tsx';
 import { AgentPlanCard } from './AgentPlanCard.tsx';
 import { ExecutionErrorCard } from './ExecutionErrorCard.tsx';
 import { formatCompactTokens } from './TokenStatsPanel.tsx';
 import { extractInteractiveQuestions, parseStructuredAnswers } from '../services/interactiveQuestions.ts';
+import { BrandOrbitalLogo } from './BrandOrbitalLogo.tsx';
 import { extractAgentPlan } from '../services/agentPlan.ts';
 import { parseExecutionError } from '../services/executionError.ts';
 import { reportUxTelemetry } from '../services/api.ts';
 import { buildProcessSummary } from '../services/processSummary.ts';
+import { parseQuotedUserMessage } from '../services/messageQuotes.ts';
 
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
 const MEDIA_AND_DOC_EXTS = new Set([
@@ -88,6 +94,7 @@ interface MessageCardProps {
   onRetry?: () => void;
   onOpenAccounts?: () => void;
   suppressInteractiveQuestions?: boolean;
+  onQuote?: (text: string, author: 'Агент' | 'Вы', messageId: string) => void;
 }
 
 // Grammatically correct step counts in Russian
@@ -341,7 +348,8 @@ export const MessageCard: React.FC<MessageCardProps> = ({
   onContinueInCurrentProject,
   onRetry,
   onOpenAccounts,
-  suppressInteractiveQuestions = false
+  suppressInteractiveQuestions = false,
+  onQuote
 }) => {
   const [copied, setCopied] = useState(false);
   const [tokenDetailsOpen, setTokenDetailsOpen] = useState(false);
@@ -589,9 +597,42 @@ export const MessageCard: React.FC<MessageCardProps> = ({
       );
     };
 
+    const { quotes: userQuotes, body: userPromptBody } = parseQuotedUserMessage(cleanUserPrompt);
+
     const renderUserPromptWithInlineFiles = () => {
       if (!hasInlineAttachments) {
-        return <div className="text-zinc-900 dark:text-zinc-100 font-sans">{cleanUserPrompt}</div>;
+        return (
+          <div className="space-y-2">
+            {userQuotes.length > 0 && (
+              <div data-testid="message-quotes-list" className="space-y-2">
+                {userQuotes.map((q, qi) => (
+                  <div
+                    key={qi}
+                    data-testid="message-quote-card"
+                    className="rounded-xl bg-white/75 dark:bg-black/25 border border-indigo-200/70 dark:border-indigo-400/20 border-l-2 border-l-indigo-500 dark:border-l-sky-400 px-3 py-2 text-[12.5px] leading-snug text-zinc-700 dark:text-zinc-300"
+                  >
+                    <div className="flex items-center gap-1 text-[10.5px] font-semibold text-indigo-600 dark:text-sky-300 mb-0.5">
+                      <Quote className="w-3 h-3 shrink-0" />
+                      <span>{q.author}</span>
+                    </div>
+                    <div className="whitespace-pre-wrap break-words line-clamp-4">{q.text}</div>
+                    {q.comment && (
+                      <div
+                        data-testid="message-quote-comment"
+                        className="mt-2 pt-1.5 border-t border-indigo-200/60 dark:border-white/10 text-[13.5px] font-medium text-zinc-900 dark:text-zinc-50 whitespace-pre-wrap break-words"
+                      >
+                        {q.comment}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {userPromptBody && (
+              <div className="text-zinc-900 dark:text-zinc-100 font-sans">{userPromptBody}</div>
+            )}
+          </div>
+        );
       }
 
       const nodes: React.ReactNode[] = [];
@@ -671,8 +712,20 @@ export const MessageCard: React.FC<MessageCardProps> = ({
     };
 
     return (
-      <div data-testid="user-card" data-message-card="true" data-role="user" className="flex flex-col items-end my-4 w-full group">
-        <div className="flex items-center gap-2 mb-1 px-1">
+      <div data-testid="user-card" data-message-card="true" data-message-id={message.id} data-role="user" className="flex flex-col items-end my-4 w-full group">
+        <div className="flex items-center gap-1.5 mb-1 px-1">
+          {onQuote && userPromptBody.trim() && (
+            <button
+              type="button"
+              data-testid="quote-message-btn"
+              onClick={() => onQuote(userPromptBody.trim(), 'Вы', message.id)}
+              className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity flex items-center gap-1 text-[10.5px] text-zinc-400 hover:text-indigo-600 dark:hover:text-sky-300 px-1.5 py-0.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800/80 cursor-pointer"
+              title="Цитировать сообщение"
+            >
+              <Quote className="w-3 h-3" />
+              <span>Цитировать</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopyMessage}
@@ -843,6 +896,7 @@ export const MessageCard: React.FC<MessageCardProps> = ({
     <div
       data-testid="assistant-card"
       data-message-card="true"
+      data-message-id={message.id}
       data-role="assistant"
       onClick={handleCardClick}
       className="my-4 w-full min-w-0 group"
@@ -894,14 +948,32 @@ export const MessageCard: React.FC<MessageCardProps> = ({
             )}
           </div>
 
-          <button
-            onClick={handleCopyMessage}
-            className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity flex items-center gap-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 px-1.5 py-0.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800/80 cursor-pointer"
-            title="Скопировать ответ"
-          >
-            {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-            <span className="text-[10.5px]">{copied ? 'Скопировано' : 'Копировать'}</span>
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {onQuote && message.content?.trim() && (
+              <button
+                type="button"
+                data-testid="quote-message-btn"
+                onClick={() => {
+                  const sel = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() : '';
+                  const snippet = sel && sel.length >= 2 ? sel : message.content.trim().slice(0, 320);
+                  onQuote(snippet, 'Агент', message.id);
+                }}
+                className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity flex items-center gap-1 text-zinc-400 hover:text-indigo-600 dark:hover:text-sky-300 px-1.5 py-0.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800/80 cursor-pointer"
+                title="Цитировать ответ (или выделенный текст)"
+              >
+                <Quote className="w-3 h-3" />
+                <span className="text-[10.5px]">Цитировать</span>
+              </button>
+            )}
+            <button
+              onClick={handleCopyMessage}
+              className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity flex items-center gap-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 px-1.5 py-0.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800/80 cursor-pointer"
+              title="Скопировать ответ"
+            >
+              {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+              <span className="text-[10.5px]">{copied ? 'Скопировано' : 'Копировать'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Persistent Agent Plan Card (hidden while streaming because the live dock above PromptInput already displays it) */}
@@ -972,8 +1044,8 @@ export const MessageCard: React.FC<MessageCardProps> = ({
 
               {isProcessActive && (
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 font-mono">
-                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 font-mono">
+                    <BrandOrbitalLogo variant="loader" sizePx={14} animated />
                     <span>в процессе</span>
                   </span>
                 </div>
@@ -1141,71 +1213,34 @@ export const MessageCard: React.FC<MessageCardProps> = ({
           </div>
         )}
 
-        {/* Built-in Document Studio Cards (Presentations .pptx, Word .docx, Spreadsheets .xlsx) */}
+        {/* Built-in Document Studio Cards (Inline + True-Fullscreen Canvas for Slides, Word, Excel) */}
         {studioDocs.length > 0 && (
-          <div className="mt-3 space-y-2" data-testid="document-studio-cards">
+          <div className="mt-3 space-y-3" data-testid="document-studio-cards">
             {studioDocs.map((doc) => {
-              const exportFmt = getExportFormatForKind(doc.kind);
-              const label =
-                doc.kind === 'slides'
-                  ? 'Презентация · PowerPoint / Google Slides'
-                  : doc.kind === 'sheet'
-                    ? 'Таблица · Excel'
-                    : 'Документ · Word / PDF';
-              const isExp = exportingDoc === doc.filename;
+              if (doc.kind === 'slides') {
+                return (
+                  <InlineSlideDeckCard
+                    key={doc.filename}
+                    src={doc.src}
+                    filename={doc.filename}
+                  />
+                );
+              }
+              if (doc.kind === 'sheet') {
+                return (
+                  <InlineSheetCard
+                    key={doc.filename}
+                    src={doc.src}
+                    filename={doc.filename}
+                  />
+                );
+              }
               return (
-                <div
+                <InlineDocCard
                   key={doc.filename}
-                  data-testid="document-studio-card"
-                  className="p-3 rounded-xl border border-zinc-200/90 dark:border-white/15 bg-zinc-50/80 dark:bg-white/[0.03] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                      {doc.kind === 'slides' ? (
-                        <Presentation className="w-4.5 h-4.5" />
-                      ) : doc.kind === 'sheet' ? (
-                        <Table2 className="w-4.5 h-4.5" />
-                      ) : (
-                        <FileText className="w-4.5 h-4.5" />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                        {doc.filename}
-                      </div>
-                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                        {label}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      data-testid="open-document-studio-btn"
-                      onClick={() => setStudioModal(doc)}
-                      className="px-3 py-1.5 rounded-xl border border-zinc-300/90 dark:border-white/15 bg-white dark:bg-white/5 hover:bg-zinc-100 dark:hover:bg-white/10 text-zinc-800 dark:text-zinc-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition"
-                    >
-                      <span>Открыть и редактировать</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="download-exported-doc-btn"
-                      disabled={isExp}
-                      onClick={async () => {
-                        setExportingDoc(doc.filename);
-                        try {
-                          await downloadExportedSandboxFile(doc.filename, exportFmt);
-                        } finally {
-                          setExportingDoc(null);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition"
-                    >
-                      {isExp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                      <span>Скачать .{exportFmt}</span>
-                    </button>
-                  </div>
-                </div>
+                  src={doc.src}
+                  filename={doc.filename}
+                />
               );
             })}
           </div>

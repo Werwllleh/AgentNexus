@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dbRepo } from './db.js';
 import { validatePrompt, validateToolCommand, logSecurityIncident } from './guardrails.js';
@@ -27,6 +28,71 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const CHAT_USER_SANDBOX_ROOT = path.resolve(__dirname, '../data/chats/users');
 const CHAT_UPLOADS_ROOT = path.resolve(__dirname, '../data/chats/uploads');
+const GEMINI_ACCOUNTS_ROOT = path.resolve(__dirname, '../data/accounts/gemini');
+
+/**
+ * Ensures that a Gemini CLI (`agy`) conversation DB exists inside the active account's
+ * `.gemini/antigravity-cli/conversations/` directory before `--resume <agyId>`.
+ * If the session was imported from the system terminal (`~/.gemini/antigravity-cli`) or another
+ * profile, copies its `.db` (plus `brain/<id>` and `annotations/<id>.pbtxt`) into the active profile.
+ * Returns true if the DB is available for `--resume`, false if not found anywhere.
+ */
+function ensureGeminiResumeDbAvailable(agyId, targetHomeDir) {
+  if (!agyId || !/^[a-zA-Z0-9_-]+$/.test(String(agyId))) return false;
+  const targetHome = targetHomeDir || os.homedir();
+  const targetAgyRoot = path.join(targetHome, '.gemini', 'antigravity-cli');
+  const targetDb = path.join(targetAgyRoot, 'conversations', `${agyId}.db`);
+  if (fs.existsSync(targetDb)) return true;
+
+  // Candidate source roots: system HOME first, then any other isolated Gemini account profiles
+  const candidateRoots = [path.join(os.homedir(), '.gemini', 'antigravity-cli')];
+  try {
+    if (fs.existsSync(GEMINI_ACCOUNTS_ROOT)) {
+      for (const entry of fs.readdirSync(GEMINI_ACCOUNTS_ROOT, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        candidateRoots.push(path.join(GEMINI_ACCOUNTS_ROOT, entry.name, '.gemini', 'antigravity-cli'));
+      }
+    }
+  } catch {}
+
+  for (const srcRoot of candidateRoots) {
+    if (path.resolve(srcRoot) === path.resolve(targetAgyRoot)) continue;
+    const srcDb = path.join(srcRoot, 'conversations', `${agyId}.db`);
+    if (!fs.existsSync(srcDb)) continue;
+
+    try {
+      fs.mkdirSync(path.join(targetAgyRoot, 'conversations'), { recursive: true, mode: 0o700 });
+      fs.copyFileSync(srcDb, targetDb);
+      for (const suffix of ['-wal', '-shm']) {
+        if (fs.existsSync(`${srcDb}${suffix}`)) {
+          fs.copyFileSync(`${srcDb}${suffix}`, `${targetDb}${suffix}`);
+        }
+      }
+
+      const srcBrain = path.join(srcRoot, 'brain', agyId);
+      const dstBrain = path.join(targetAgyRoot, 'brain', agyId);
+      if (fs.existsSync(srcBrain) && !fs.existsSync(dstBrain)) {
+        fs.mkdirSync(path.dirname(dstBrain), { recursive: true, mode: 0o700 });
+        fs.cpSync(srcBrain, dstBrain, { recursive: true });
+      }
+
+      const srcAnn = path.join(srcRoot, 'annotations', `${agyId}.pbtxt`);
+      const dstAnn = path.join(targetAgyRoot, 'annotations', `${agyId}.pbtxt`);
+      if (fs.existsSync(srcAnn) && !fs.existsSync(dstAnn)) {
+        fs.mkdirSync(path.dirname(dstAnn), { recursive: true, mode: 0o700 });
+        fs.copyFileSync(srcAnn, dstAnn);
+      }
+
+      console.log(`[Session] Migrated agy conversation ${agyId} from ${srcRoot} to ${targetAgyRoot}`);
+      return true;
+    } catch (err) {
+      console.warn(`[Session] Failed to migrate agy conversation ${agyId}:`, err.message);
+      return false;
+    }
+  }
+
+  return false;
+}
 
 // Tools allowed in sandboxed AI Chat mode (Option B: questions + read own uploads + write/edit safe docs into personal sandbox)
 const CHAT_SANDBOX_ALLOWED_TOOLS = new Set([
@@ -1003,9 +1069,9 @@ export async function startTurn({
   const readOnlyMode = isReadOnlyProjectUser(user, projectId);
   const effectiveMode = chatSandboxed ? 'chat' : (readOnlyMode ? 'plan' : (mode || 'auto'));
 
-  // Pre-compute isolated personal sandbox directory for chatSandboxed users
+  // Pre-compute personal user-files directory for ANY AI Chat session (both sandboxed members and SuperAdmin)
   let personalChatSandboxDir = null;
-  if (chatSandboxed) {
+  if (chatSandboxed || projectId === 'chat-general') {
     personalChatSandboxDir = path.join(CHAT_USER_SANDBOX_ROOT, actorUserId.replace(/[^a-zA-Z0-9_-]/g, '_'));
     if (!fs.existsSync(personalChatSandboxDir)) {
       fs.mkdirSync(personalChatSandboxDir, { recursive: true });
@@ -1031,17 +1097,25 @@ export async function startTurn({
     agentPrompt = rawPrompt ? `${rawPrompt}\n\n${secretBlock}` : secretBlock;
   }
 
-  // Prepend strict sandbox / read-only instructions for non-superadmin users
+  const studioDocsInstruction = personalChatSandboxDir
+    ? `IMPORTANT — Built-in Document Studio & Auto-Export in UI (ALWAYS prefer these over binary python-pptx scripts so the user gets an instant interactive inline viewer/editor in chat): ` +
+      `1) For presentations (PowerPoint / Google Slides): save a structured JSON file ending in ".slides.json" inside "${personalChatSandboxDir}" with format {"title":"...","subtitle":"...","theme":"dark"|"indigo"|"emerald"|"slate","slides":[{"layout":"title"|"bullets"|"columns"|"metrics","badge":"...","title":"...","subtitle":"...","bullets":["..."],"columns":[{"title":"...","bullets":["..."]}],"metrics":[{"value":"99.9%","label":"...","description":"..."}],"notes":"..."}]} and provide the link [Открыть презентацию](/api/chats/user-files/name.slides.json) — the UI immediately embeds an interactive 16:9 slide viewer/editor directly in the chat with one-click .pptx export. ` +
+      `2) For Word documents (.docx): save a clean Markdown file ".md" inside "${personalChatSandboxDir}" and link [Открыть документ](/api/chats/user-files/name.md) — the UI opens a Word viewer/editor with one-click .docx and .pdf export. ` +
+      `3) For Excel spreadsheets (.xlsx): save ".csv" or ".sheet.json" inside "${personalChatSandboxDir}" ({"sheets":[{"name":"Лист 1","headers":[...],"rows":[[...]]}]}) and link [Открыть таблицу](/api/chats/user-files/name.csv) — the UI opens an interactive spreadsheet editor with one-click .xlsx export. `
+    : '';
+
+  // Prepend strict sandbox / read-only / AI Chat studio instructions
   if (chatSandboxed) {
     agentPrompt =
       `[SYSTEM SANDBOX DIRECTIVE: You are in isolated personal AI Chat mode. ` +
       `The user CAN attach images, PDFs, and documents via the chat upload button, and you MAY read their attached files using read_file. ` +
       `You MAY create and edit downloadable files using write_file and edit_file STRICTLY inside your personal sandbox directory "${personalChatSandboxDir}" (allowed extensions: .slides.json, .sheet.json, .json, .md, .html, .txt, .csv, .svg, .xml, .rtf, .pdf, .pptx, .docx, .xlsx, .png, .jpg). ` +
-      `IMPORTANT — Built-in Document Studio & Auto-Export in UI: ` +
-      `1) For presentations (PowerPoint / Google Slides): save a structured JSON file ending in ".slides.json" with format {"title":"...","subtitle":"...","theme":"indigo"|"emerald"|"slate"|"dark","slides":[{"layout":"title"|"bullets"|"columns","badge":"...","title":"...","subtitle":"...","bullets":["..."],"columns":[{"title":"...","bullets":["..."]}],"notes":"..."}]} and provide the link [Открыть презентацию](/api/chats/user-files/name.slides.json) — the UI automatically renders an interactive slide viewer/editor AND a direct .pptx download button. ` +
-      `2) For Word documents (.docx): save a clean Markdown file ".md" and link [Открыть документ](/api/chats/user-files/name.md) — the UI opens a Word viewer/editor with one-click .docx and .pdf export. ` +
-      `3) For Excel spreadsheets (.xlsx): save ".csv" or ".sheet.json" ({"sheets":[{"name":"Лист 1","headers":[...],"rows":[[...]]}]}) and link [Открыть таблицу](/api/chats/user-files/name.csv) — the UI opens an interactive spreadsheet editor with one-click .xlsx export. ` +
+      studioDocsInstruction +
       `STRICTLY FORBIDDEN: NEVER run shell/terminal commands (run_command/Bash), NEVER list/search/read any files outside "${personalChatSandboxDir}" or the user's attached uploads, NEVER inspect the server, projects, or system files.]\n\n` +
+      agentPrompt;
+  } else if (projectId === 'chat-general' && studioDocsInstruction) {
+    agentPrompt =
+      `[SYSTEM AI CHAT STUDIO DIRECTIVE: ${studioDocsInstruction}]\n\n` +
       agentPrompt;
   } else if (readOnlyMode) {
     agentPrompt =
@@ -1254,6 +1328,19 @@ export async function startTurn({
       dbRepo.updateConversation(actualConversationId, { agyId: null, accountId: activeAccountId });
     }
     if (engineInstance.id !== 'openai') {
+      effectivePrompt = buildCrossEngineContextPrompt(previousMessages, agentPrompt);
+    }
+  } else if (engineInstance.id === 'gemini' && safeResumeId) {
+    const activeHome = activeAccountCtx?.envOverrides?.HOME || os.homedir();
+    const dbReady = ensureGeminiResumeDbAvailable(safeResumeId, activeHome);
+    if (!dbReady) {
+      console.warn(
+        `[Session] agy conversation ${safeResumeId} not found in any profile; falling back to context prompt.`
+      );
+      safeResumeId = null;
+      if (actualConversationId) {
+        dbRepo.updateConversation(actualConversationId, { agyId: null, accountId: activeAccountId });
+      }
       effectivePrompt = buildCrossEngineContextPrompt(previousMessages, agentPrompt);
     }
   }

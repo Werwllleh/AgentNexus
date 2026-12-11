@@ -13,6 +13,7 @@ import {
   Terminal as TerminalIcon
 } from 'lucide-react';
 import { SystemMetrics } from '../types.ts';
+import { BottomSheet } from './BottomSheet.tsx';
 
 interface ServerMetricsModalProps {
   isOpen: boolean;
@@ -43,16 +44,16 @@ export const ServerMetricsModal: React.FC<ServerMetricsModalProps> = ({
     return 'bg-emerald-500';
   };
 
-  return createPortal(
-    <div
-      data-testid="metrics-details-modal"
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150"
-      onClick={onClose}
+  return (
+    <BottomSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      hideHeader
+      maxWidthClass="sm:max-w-2xl"
+      bodyClassName="p-0"
+      testId="metrics-details-modal"
     >
-      <div
-        className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden text-zinc-900 dark:text-zinc-100"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="bg-white dark:bg-zinc-900 flex flex-col text-zinc-900 dark:text-zinc-100">
         {/* Header */}
         <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between shrink-0 bg-zinc-50/50 dark:bg-zinc-950/50">
           <div className="flex items-center gap-2.5">
@@ -61,7 +62,7 @@ export const ServerMetricsModal: React.FC<ServerMetricsModalProps> = ({
             </div>
             <div>
               <h2 className="font-semibold text-sm tracking-tight flex items-center gap-2">
-                Диагностика сервера (MobaXterm Monitor)
+                Диагностика сервера
               </h2>
               <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 mt-0.5">
                 {metrics.os.hostname} • {metrics.os.distro}
@@ -89,7 +90,7 @@ export const ServerMetricsModal: React.FC<ServerMetricsModalProps> = ({
         </div>
 
         {/* Content Body */}
-        <div className="p-4 space-y-4 overflow-y-auto font-mono text-xs">
+        <div className="p-4 space-y-4 font-mono text-xs">
           {/* System Host Summary */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-zinc-50 dark:bg-zinc-950 p-3 rounded-xl border border-zinc-200/80 dark:border-zinc-800">
             <div>
@@ -263,7 +264,6 @@ export const ServerMetricsModal: React.FC<ServerMetricsModalProps> = ({
           )}
         </div>
       </div>
-    </div>,
-    document.body
+    </BottomSheet>
   );
 };

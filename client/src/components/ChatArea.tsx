@@ -19,14 +19,19 @@ import {
   GitMerge,
   Trash2,
   Plus,
-  MessageSquarePlus
+  MessageSquarePlus,
+  Quote
 } from 'lucide-react';
-import { Project, ConversationDetail, AIEngine, SecretPayload, QueuedTurn } from '../types.ts';
+import { Project, ConversationDetail, AIEngine, SecretPayload, QueuedTurn, DraftAttachmentMeta } from '../types.ts';
 import { MessageCard } from './MessageCard.tsx';
 import { PromptInput, RunningStatusInfo } from './PromptInput.tsx';
 import { extractAgentPlan } from '../services/agentPlan.ts';
 import { extractInteractiveQuestions } from '../services/interactiveQuestions.ts';
 import { computeSessionContext } from '../services/sessionContext.ts';
+import { BrandOrbitalLogo } from './BrandOrbitalLogo.tsx';
+import { QuotedSnippet, normalizeQuoteText } from '../services/messageQuotes.ts';
+import { wsClient } from '../services/websocket.ts';
+import { fetchSessionDraft, saveSessionDraft } from '../services/api.ts';
 
 interface ChatAreaProps {
   project: Project | null;
@@ -149,6 +154,342 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [isMerging, setIsMerging] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);
   const [worktreeNotice, setWorktreeNotice] = useState<string | null>(null);
+  const [quotes, setQuotes] = useState<QuotedSnippet[]>([]);
+  const [focusComposerSignal, setFocusComposerSignal] = useState(0);
+  const [syncedDraft, setSyncedDraft] = useState<{
+    id: number;
+    text: string;
+    attachments?: DraftAttachmentMeta[];
+  } | null>(null);
+  const draftTextRef = useRef<string>('');
+  const quotesRef = useRef<QuotedSnippet[]>([]);
+  const draftAttachmentsRef = useRef<DraftAttachmentMeta[]>([]);
+  const draftSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressDraftPushRef = useRef<boolean>(false);
+  const lastDraftTimestampRef = useRef<number>(0);
+
+  quotesRef.current = quotes;
+
+  const pushDraftNow = useCallback(
+    (
+      convId: string | null | undefined,
+      text: string,
+      nextQuotes: QuotedSnippet[],
+      nextAttachments: DraftAttachmentMeta[]
+    ) => {
+      if (!convId || suppressDraftPushRef.current) return;
+      if (draftSyncTimerRef.current) {
+        clearTimeout(draftSyncTimerRef.current);
+        draftSyncTimerRef.current = null;
+      }
+      lastDraftTimestampRef.current = Date.now();
+      const sentViaWs = wsClient.sendDraftUpdate(convId, text, nextQuotes, nextAttachments);
+      if (!sentViaWs) {
+        saveSessionDraft(convId, text, nextQuotes, wsClient.getTabId(), nextAttachments);
+      }
+    },
+    []
+  );
+
+  const scheduleDraftPush = useCallback(
+    (
+      convId: string | null | undefined,
+      text: string,
+      nextQuotes: QuotedSnippet[],
+      nextAttachments: DraftAttachmentMeta[] = draftAttachmentsRef.current
+    ) => {
+      if (!convId || suppressDraftPushRef.current) return;
+      if (draftSyncTimerRef.current) {
+        clearTimeout(draftSyncTimerRef.current);
+      }
+      draftSyncTimerRef.current = setTimeout(() => {
+        draftSyncTimerRef.current = null;
+        if (suppressDraftPushRef.current) return;
+        lastDraftTimestampRef.current = Date.now();
+        const sentViaWs = wsClient.sendDraftUpdate(convId, text, nextQuotes, nextAttachments);
+        if (!sentViaWs) {
+          saveSessionDraft(convId, text, nextQuotes, wsClient.getTabId(), nextAttachments);
+        }
+      }, 320);
+    },
+    []
+  );
+
+  const handleDraftTextChange = useCallback(
+    (nextText: string) => {
+      draftTextRef.current = nextText;
+      if (conversation?.id) {
+        scheduleDraftPush(conversation.id, nextText, quotesRef.current, draftAttachmentsRef.current);
+      }
+    },
+    [conversation?.id, scheduleDraftPush]
+  );
+
+  const handleDraftAttachmentsChange = useCallback(
+    (nextAttachments: DraftAttachmentMeta[]) => {
+      draftAttachmentsRef.current = nextAttachments;
+      if (conversation?.id) {
+        // Persist attachment changes immediately (no debounce) so switching tabs right after attach never loses photos
+        pushDraftNow(conversation.id, draftTextRef.current, quotesRef.current, nextAttachments);
+      }
+    },
+    [conversation?.id, pushDraftNow]
+  );
+
+  const handleClearDraftImmediate = useCallback(() => {
+    if (draftSyncTimerRef.current) {
+      clearTimeout(draftSyncTimerRef.current);
+      draftSyncTimerRef.current = null;
+    }
+    draftTextRef.current = '';
+    draftAttachmentsRef.current = [];
+    lastDraftTimestampRef.current = Date.now();
+    const convId = conversation?.id;
+    if (convId) {
+      const sentViaWs = wsClient.sendDraftUpdate(convId, '', [], []);
+      if (!sentViaWs) {
+        saveSessionDraft(convId, '', [], wsClient.getTabId(), []);
+      }
+    }
+  }, [conversation?.id]);
+  const [selectionPopover, setSelectionPopover] = useState<{
+    text: string;
+    author: 'Агент' | 'Вы';
+    messageId?: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const handleAddQuote = useCallback((rawText: string, author: 'Агент' | 'Вы', messageId?: string) => {
+    const cleaned = normalizeQuoteText(rawText);
+    if (!cleaned) return;
+    setQuotes((prev) => [
+      ...prev,
+      {
+        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        text: cleaned,
+        author,
+        messageId,
+        comment: '',
+      },
+    ]);
+    setSelectionPopover(null);
+    setFocusComposerSignal((n) => n + 1);
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleUpdateQuoteComment = useCallback((id: string, comment: string) => {
+    setQuotes((prev) => prev.map((q) => (q.id === id ? { ...q, comment } : q)));
+  }, []);
+
+  const handleRemoveQuote = useCallback((id: string) => {
+    setQuotes((prev) => prev.filter((q) => q.id !== id));
+  }, []);
+
+  const handleClearQuotes = useCallback(() => {
+    setQuotes([]);
+  }, []);
+
+  // Reset & hydrate synced cross-device draft when switching sessions
+  useEffect(() => {
+    if (draftSyncTimerRef.current) {
+      clearTimeout(draftSyncTimerRef.current);
+      draftSyncTimerRef.current = null;
+    }
+    setSelectionPopover(null);
+    lastDraftTimestampRef.current = 0;
+    const convId = conversation?.id;
+    if (!convId) {
+      draftTextRef.current = '';
+      draftAttachmentsRef.current = [];
+      setQuotes([]);
+      setSyncedDraft({ id: Date.now(), text: '', attachments: [] });
+      return;
+    }
+
+    let cancelled = false;
+    suppressDraftPushRef.current = true;
+    draftTextRef.current = '';
+    draftAttachmentsRef.current = [];
+    setQuotes([]);
+    setSyncedDraft({ id: Date.now(), text: '', attachments: [] });
+
+    fetchSessionDraft(convId).then((draft) => {
+      if (cancelled) return;
+      const incomingAtts = Array.isArray(draft?.attachments) ? draft.attachments : [];
+      if (draft && (draft.text || (draft.quotes && draft.quotes.length > 0) || incomingAtts.length > 0)) {
+        lastDraftTimestampRef.current = Number(draft.updatedAt || 0);
+        draftTextRef.current = draft.text || '';
+        draftAttachmentsRef.current = incomingAtts;
+        setQuotes(Array.isArray(draft.quotes) ? draft.quotes : []);
+        setSyncedDraft({ id: Date.now() + 1, text: draft.text || '', attachments: incomingAtts });
+      }
+      setTimeout(() => {
+        suppressDraftPushRef.current = false;
+      }, 80);
+    });
+
+    return () => {
+      cancelled = true;
+      suppressDraftPushRef.current = false;
+    };
+  }, [conversation?.id]);
+
+  // Push quote changes to other devices
+  useEffect(() => {
+    if (!conversation?.id || suppressDraftPushRef.current) return;
+    scheduleDraftPush(conversation.id, draftTextRef.current, quotes, draftAttachmentsRef.current);
+  }, [quotes, conversation?.id, scheduleDraftPush]);
+
+  // Flush any pending debounced draft when switching browser tabs or unmounting
+  useEffect(() => {
+    const convId = conversation?.id;
+    if (!convId) return;
+    const flushIfPending = () => {
+      if (draftSyncTimerRef.current) {
+        clearTimeout(draftSyncTimerRef.current);
+        draftSyncTimerRef.current = null;
+        lastDraftTimestampRef.current = Date.now();
+        saveSessionDraft(convId, draftTextRef.current, quotesRef.current, wsClient.getTabId(), draftAttachmentsRef.current);
+      }
+    };
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') flushIfPending();
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      flushIfPending();
+    };
+  }, [conversation?.id]);
+
+  // Listen for live cross-device draft updates from WebSocket
+  useEffect(() => {
+    const convId = conversation?.id;
+    if (!convId) return;
+    return wsClient.on('draft_synced', (data: any) => {
+      if (!data || data.conversationId !== convId) return;
+      if (data.senderTabId && data.senderTabId === wsClient.getTabId()) return;
+      const incomingTs = Number(data.updatedAt || 0);
+      const isReconnectSnapshot = !data.senderTabId && !data.clearedBySubmit;
+      const hasLocalDraft = Boolean(
+        draftTextRef.current.trim() || quotesRef.current.length > 0 || draftAttachmentsRef.current.length > 0
+      );
+      // Never let a stale WS reconnect snapshot overwrite newer local unsynced text/photos!
+      if (!data.clearedBySubmit && incomingTs > 0 && incomingTs < lastDraftTimestampRef.current) {
+        return;
+      }
+      if (isReconnectSnapshot && hasLocalDraft && incomingTs <= lastDraftTimestampRef.current) {
+        return;
+      }
+      // Cancel any pending debounced local push immediately so stale text cannot bounce back!
+      if (draftSyncTimerRef.current) {
+        clearTimeout(draftSyncTimerRef.current);
+        draftSyncTimerRef.current = null;
+      }
+      if (incomingTs > 0) {
+        lastDraftTimestampRef.current = incomingTs;
+      }
+      suppressDraftPushRef.current = true;
+      const incomingText = typeof data.text === 'string' ? data.text : '';
+      const incomingQuotes = Array.isArray(data.quotes) ? data.quotes : [];
+      const incomingAttachments: DraftAttachmentMeta[] = Array.isArray(data.attachments) ? data.attachments : [];
+      draftTextRef.current = incomingText;
+      draftAttachmentsRef.current = incomingAttachments;
+      setQuotes(incomingQuotes);
+      setSyncedDraft({
+        id: Date.now() + Math.random(),
+        text: incomingText,
+        attachments: incomingAttachments,
+      });
+      setTimeout(() => {
+        suppressDraftPushRef.current = false;
+      }, 120);
+    });
+  }, [conversation?.id]);
+
+  // Floating "Цитировать" button whenever user selects text inside any message card
+  useEffect(() => {
+    if (isReadOnlyMode) {
+      setSelectionPopover(null);
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const updateSelectionPopover = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setSelectionPopover(null);
+        return;
+      }
+
+      const selectedText = sel.toString().trim();
+      if (selectedText.length < 2) {
+        setSelectionPopover(null);
+        return;
+      }
+
+      const container = messagesContentRef.current;
+      if (!container) {
+        setSelectionPopover(null);
+        return;
+      }
+
+      const anchorNode = sel.anchorNode;
+      const focusNode = sel.focusNode;
+      const anchorEl = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement;
+      const focusEl = focusNode instanceof Element ? focusNode : focusNode?.parentElement;
+
+      if (!anchorEl || !focusEl || !container.contains(anchorEl) || !container.contains(focusEl)) {
+        setSelectionPopover(null);
+        return;
+      }
+
+      const cardEl = anchorEl.closest('[data-message-card="true"]') as HTMLElement | null;
+      if (!cardEl) {
+        setSelectionPopover(null);
+        return;
+      }
+
+      const range = sel.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) {
+        setSelectionPopover(null);
+        return;
+      }
+
+      const role = cardEl.getAttribute('data-role');
+      const author: 'Агент' | 'Вы' = role === 'user' ? 'Вы' : 'Агент';
+      const messageId = cardEl.getAttribute('data-message-id') || undefined;
+
+      // Clamp coordinates inside viewport with comfortable margins
+      const x = Math.max(76, Math.min(window.innerWidth - 76, rect.left + rect.width / 2));
+      const y = rect.top > 64 ? rect.top - 10 : rect.bottom + 36;
+
+      setSelectionPopover({ text: selectedText, author, messageId, x, y });
+    };
+
+    const scheduleCheck = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(updateSelectionPopover, 40);
+    };
+
+    document.addEventListener('selectionchange', scheduleCheck);
+    document.addEventListener('mouseup', scheduleCheck);
+    document.addEventListener('touchend', scheduleCheck);
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('selectionchange', scheduleCheck);
+      document.removeEventListener('mouseup', scheduleCheck);
+      document.removeEventListener('touchend', scheduleCheck);
+    };
+  }, [isReadOnlyMode]);
 
   const snapToBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -294,6 +635,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             >
               <Menu className="w-5 h-5" />
             </button>
+            <BrandOrbitalLogo variant="badge" size="sm" />
             <span className="font-semibold text-xs text-zinc-800 dark:text-zinc-200 font-mono">AgentNexus Studio</span>
           </div>
           {onOpenChatMode ? (
@@ -761,15 +1103,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </div>
             <div className="flex justify-center pt-2">
               <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800/80 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />
+                <BrandOrbitalLogo variant="loader" size="xs" animated />
                 <span>Загрузка диалога...</span>
               </span>
             </div>
           </div>
         ) : messages.length === 0 ? (
           <div className="max-w-2xl mx-auto my-10 sm:my-14 text-center space-y-4 px-2">
-            <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-600/15 border border-indigo-200 dark:border-indigo-500/25 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto shadow-xs">
-              <Sparkles className="w-7 h-7" />
+            <div className="flex items-center justify-center mx-auto">
+              <BrandOrbitalLogo variant="hero" size="lg" animated />
             </div>
             <h3 className="text-xl sm:text-2xl font-semibold text-zinc-900 dark:text-zinc-100 tracking-[-0.01em]" data-testid="chat-welcome-title">
               {isChat ? 'Чем могу помочь?' : `Рабочее пространство проекта ${project.name}`}
@@ -883,6 +1225,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       : undefined
                   }
                   suppressInteractiveQuestions={activeQuestionDock?.messageId === msg.id}
+                  onQuote={!isReadOnlyMode ? handleAddQuote : undefined}
                   onSelectOption={(optionText) => {
                     if (!isRunning) {
                       onSendPrompt(optionText);
@@ -961,8 +1304,39 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           onEffortChange={onEffortChange}
           onRefreshEngines={onRefreshEngines}
           isRefreshingEngines={isRefreshingEngines}
+          quotes={quotes}
+          onUpdateQuoteComment={handleUpdateQuoteComment}
+          onRemoveQuote={handleRemoveQuote}
+          onClearQuotes={handleClearQuotes}
+          focusSignal={focusComposerSignal}
+          syncedDraft={syncedDraft}
+          onDraftTextChange={handleDraftTextChange}
+          onDraftAttachmentsChange={handleDraftAttachmentsChange}
+          onClearDraftImmediate={handleClearDraftImmediate}
         />
       </div>
+
+      {/* Floating Selection Quote Popover */}
+      {selectionPopover && !isReadOnlyMode && (
+        <button
+          type="button"
+          data-testid="floating-quote-btn"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            handleAddQuote(selectionPopover.text, selectionPopover.author, selectionPopover.messageId);
+          }}
+          style={{
+            left: `${selectionPopover.x}px`,
+            top: `${selectionPopover.y}px`,
+          }}
+          className="fixed z-50 -translate-x-1/2 -translate-y-full inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 text-xs font-semibold shadow-xl border border-white/15 dark:border-zinc-200 hover:scale-105 active:scale-95 transition cursor-pointer animate-in fade-in zoom-in-95 duration-100"
+          title="Добавить выделенный фрагмент в цитаты"
+        >
+          <Quote className="w-3.5 h-3.5 text-sky-400 dark:text-indigo-600 shrink-0" />
+          <span>Цитировать</span>
+        </button>
+      )}
     </div>
   );
 };

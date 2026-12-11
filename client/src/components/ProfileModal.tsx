@@ -16,6 +16,9 @@ import {
   Sun,
   Moon,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  ArrowLeft,
   RotateCw
 } from 'lucide-react';
 import {
@@ -29,6 +32,7 @@ import {
 import { UsageData, UserProfileData } from '../types.ts';
 import { Theme } from '../services/theme.ts';
 import { formatQuotaReset } from '../services/usageFormat.ts';
+import { BottomSheet } from './BottomSheet.tsx';
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -38,6 +42,8 @@ interface ProfileModalProps {
   theme?: Theme;
   onToggleTheme?: () => void;
   onOpenNotificationSettings?: () => void;
+  asPage?: boolean;
+  embedded?: boolean;
 }
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
@@ -47,7 +53,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onUserUpdated,
   theme,
   onToggleTheme,
-  onOpenNotificationSettings
+  onOpenNotificationSettings,
+  asPage = false,
+  embedded = false
 }) => {
   const [data, setData] = useState<UserProfileData | null>(null);
   const [aiUsage, setAiUsage] = useState<UsageData | null>(null);
@@ -58,6 +66,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [loggingOut, setLoggingOut] = useState(false);
   const [bindLink, setBindLink] = useState<string | null>(null);
   const [copiedBind, setCopiedBind] = useState(false);
+  const [showAllSessions, setShowAllSessions] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadAiUsage = useCallback(async (force = false) => {
@@ -164,20 +173,30 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   const u = data?.user;
   const usage = data?.usage;
+  const visibleSessions = data?.sessions
+    ? showAllSessions
+      ? data.sessions
+      : data.sessions.slice(0, 2)
+    : [];
+  const hiddenSessionsCount = data?.sessions ? Math.max(0, data.sessions.length - 2) : 0;
 
-  return (
-    <div
-      className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
-      onClick={onClose}
-    >
-      <div
-        data-testid="profile-modal"
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[88dvh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-[#12141e] shadow-2xl overflow-hidden"
-      >
-        {/* Header */}
+  const content = (
+      <div className={`flex flex-col bg-white dark:bg-[#12141e] ${asPage || embedded ? 'rounded-2xl border border-zinc-200/80 dark:border-white/10 shadow-sm overflow-hidden' : ''}`}>
+        {/* Header (hidden when embedded inside AccountHubPage) */}
+        {!embedded && (
         <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200 dark:border-white/10">
           <div className="flex items-center gap-3">
+            {asPage && (
+              <button
+                type="button"
+                data-testid="profile-back-btn"
+                onClick={onClose}
+                className="p-2 -ml-1 rounded-xl text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition"
+                title="Назад"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
             <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
               {u?.isSuperAdmin ? <Shield className="w-[18px] h-[18px]" /> : <User className="w-[18px] h-[18px]" />}
             </div>
@@ -190,17 +209,20 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-xl text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!asPage && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
+        )}
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4 text-[13px]">
+        <div className="p-5 space-y-4 text-[13px]">
           {error && (
             <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-300">
               {error}
@@ -385,9 +407,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </div>
               ) : null}
 
-              {/* Appearance & Quick Settings (keeps TopBar uncluttered on mobile) */}
+              {/* Appearance & Quick Settings (mobile-only — desktop already has them in TopBar) */}
               {(onToggleTheme || onOpenNotificationSettings) && (
-                <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/80 dark:border-white/10 space-y-2.5">
+                <div
+                  data-testid="profile-mobile-quick-settings"
+                  className="sm:hidden p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/80 dark:border-white/10 space-y-2.5"
+                >
                   {onToggleTheme && (
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-2 font-medium text-zinc-800 dark:text-zinc-200">
@@ -520,10 +545,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     </button>
                   )}
                 </div>
-                <div className="space-y-1.5">
-                  {data.sessions.map((s) => (
+                <div className="space-y-1.5" data-testid="profile-sessions-list">
+                  {visibleSessions.map((s) => (
                     <div
                       key={s.sessionId}
+                      data-testid="profile-session-item"
                       className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/80 dark:border-white/10 flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
@@ -537,7 +563,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                             </span>
                           )}
                         </div>
-                        <div className="text-[11.5px] text-zinc-500 truncate max-w-[300px] mt-0.5">
+                        <div className="text-[11.5px] text-zinc-500 truncate mt-0.5">
                           {s.userAgent || 'Веб-браузер'}
                         </div>
                       </div>
@@ -553,6 +579,26 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       )}
                     </div>
                   ))}
+                  {hiddenSessionsCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="toggle-all-sessions-btn"
+                      onClick={() => setShowAllSessions((prev) => !prev)}
+                      className="w-full py-2 px-3 rounded-xl border border-dashed border-zinc-300 dark:border-white/15 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60 inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      {showAllSessions ? (
+                        <>
+                          <ChevronUp className="w-3.5 h-3.5" />
+                          <span>Свернуть список</span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="w-3.5 h-3.5" />
+                          <span>Показать все ({data.sessions.length})</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               </div>
             </>
@@ -576,10 +622,37 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             onClick={onClose}
             className="px-4 py-2 rounded-xl bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300/80 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 text-[13px] font-medium transition cursor-pointer"
           >
-            Готово
+            {asPage ? 'Назад' : 'Готово'}
           </button>
         </div>
       </div>
-    </div>
+  );
+
+  if (embedded) {
+    return <div data-testid="profile-embedded-card">{content}</div>;
+  }
+
+  if (asPage) {
+    return (
+      <div
+        data-testid="profile-page"
+        className="flex-1 min-h-0 overflow-y-auto bg-bg-primary px-3 sm:px-6 py-4 sm:py-8"
+      >
+        <div className="max-w-2xl mx-auto">{content}</div>
+      </div>
+    );
+  }
+
+  return (
+    <BottomSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      hideHeader
+      maxWidthClass="sm:max-w-lg"
+      bodyClassName="p-0"
+      testId="profile-modal"
+    >
+      {content}
+    </BottomSheet>
   );
 };

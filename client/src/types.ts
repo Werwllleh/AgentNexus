@@ -26,7 +26,21 @@ export interface ProjectMismatchInfo {
   confidence?: 'high' | 'medium';
 }
 
-export type AppMode = 'projects' | 'chat' | 'admin';
+export type AppMode = 'projects' | 'chat' | 'admin' | 'profile';
+export type AdminTab = 'users' | 'accounts' | 'sessions' | 'stats' | 'audit';
+export type MeTab = 'profile' | AdminTab;
+
+export interface DraftAttachmentMeta {
+  id: string;
+  name: string;
+  size: number;
+  isImage: boolean;
+  isText: boolean;
+  uploadedUrl: string;
+  serverPath: string;
+  preview?: string | null;
+  mimeType?: string;
+}
 
 export type AccessScope = 'chat_only' | 'selected_projects' | 'all_projects';
 export type ProjectRole = 'viewer' | 'developer';
@@ -522,6 +536,9 @@ export interface FileContentResponse {
   size: number;
   extension: string;
   content: string;
+  isBinary?: boolean;
+  isImage?: boolean;
+  mimeType?: string;
 }
 
 export interface VersionInfo {
@@ -567,6 +584,9 @@ export interface DevPortInfo {
   port: number;
   process: string;
   address: string;
+  projectId?: string | null;
+  projectName?: string | null;
+  cwd?: string | null;
 }
 
 export interface SystemMetrics {

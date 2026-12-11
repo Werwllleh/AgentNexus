@@ -8,6 +8,18 @@ class WebSocketClient {
   private reconnectTimer: any = null;
   private currentConversationId: string | null = null;
   private lastActivityAt: number = 0;
+  private tabId: string =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `tab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  getTabId(): string {
+    return this.tabId;
+  }
+
+  isOpen(): boolean {
+    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
+  }
 
   connect() {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
@@ -130,6 +142,28 @@ class WebSocketClient {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(payload));
     }
+  }
+
+  sendDraftUpdate(
+    conversationId: string,
+    text: string,
+    quotes: any[] = [],
+    attachments: any[] = []
+  ): boolean {
+    if (!conversationId || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.ws.send(
+      JSON.stringify({
+        type: 'draft_update',
+        conversationId,
+        text,
+        quotes,
+        attachments,
+        senderTabId: this.tabId,
+      })
+    );
+    return true;
   }
 
   on(event: string, listener: Listener) {

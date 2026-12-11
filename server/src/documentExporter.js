@@ -278,10 +278,63 @@ export async function exportToPptx(rawContent, filename = 'presentation.slides.j
         });
       }
 
-      if (Array.isArray(s.columns) && s.columns.length >= 2) {
-        const colW = 4.25;
-        s.columns.slice(0, 2).forEach((col, cIdx) => {
-          const x = 0.6 + cIdx * 4.55;
+      if (Array.isArray(s.metrics) && s.metrics.length >= 1) {
+        const items = s.metrics.slice(0, 4);
+        const gap = 0.25;
+        const totalW = 8.8;
+        const cardW = (totalW - gap * (items.length - 1)) / items.length;
+        items.forEach((m, mIdx) => {
+          const x = 0.6 + mIdx * (cardW + gap);
+          slide.addShape(pptx.ShapeType.roundRect, {
+            x,
+            y: contentTop + 0.15,
+            w: cardW,
+            h: 2.8,
+            fill: { color: theme.cardBg },
+            line: { color: 'E2E8F0', pt: 1 }
+          });
+          slide.addText(String(m.value ?? ''), {
+            x: x + 0.18,
+            y: contentTop + 0.45,
+            w: cardW - 0.36,
+            h: 0.75,
+            fontSize: 28,
+            bold: true,
+            color: theme.accent,
+            fontFace: 'Arial'
+          });
+          if (m.label) {
+            slide.addText(String(m.label), {
+              x: x + 0.18,
+              y: contentTop + 1.25,
+              w: cardW - 0.36,
+              h: 0.45,
+              fontSize: 14,
+              bold: true,
+              color: theme.heading,
+              fontFace: 'Arial'
+            });
+          }
+          if (m.description) {
+            slide.addText(String(m.description), {
+              x: x + 0.18,
+              y: contentTop + 1.75,
+              w: cardW - 0.36,
+              h: 0.95,
+              fontSize: 11.5,
+              color: theme.muted,
+              fontFace: 'Arial',
+              valign: 'top'
+            });
+          }
+        });
+      } else if (Array.isArray(s.columns) && s.columns.length >= 2) {
+        const cols = s.columns.slice(0, 3);
+        const gap = 0.28;
+        const totalW = 8.8;
+        const colW = (totalW - gap * (cols.length - 1)) / cols.length;
+        cols.forEach((col, cIdx) => {
+          const x = 0.6 + cIdx * (colW + gap);
           slide.addShape(pptx.ShapeType.roundRect, {
             x,
             y: contentTop,

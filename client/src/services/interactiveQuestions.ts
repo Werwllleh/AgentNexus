@@ -754,6 +754,11 @@ export function extractInteractiveQuestions(
     }
   }
 
+  const headerIsSingleVariant =
+    Boolean(rawHeaderAboveList) &&
+    /^(?:#{1,6}\s+)?(?:\*\*)?(?:Вариант|Option)\s+[А-ЯA-Z0-9]+(?:\b|[\s:.\—–(-])/i.test(
+      stripMarkdown(rawHeaderAboveList).trim()
+    );
   const headerIsReport = Boolean(rawHeaderAboveList) && isReportOrPlanHeader(rawHeaderAboveList);
   const trailingAsksSelection = Boolean(trailingQuestionLine) && isSelectionQuestion(trailingQuestionLine);
   const trailingHasMultipleQuestions =
@@ -765,9 +770,26 @@ export function extractInteractiveQuestions(
 
   const allowChoiceBlock =
     !headerIsReport &&
+    !headerIsSingleVariant &&
     !trailingIsIndependentChoice &&
     ((Boolean(questionHeader) && !trailingHasMultipleQuestions) ||
       (trailingAsksSelection && !trailingHasMultipleQuestions));
+
+  // If the list immediately above is just properties/pros/cons of ONE variant ("### Вариант 2: ...")
+  // or no valid top-level choice list was found, extract the named variant headings ("### Вариант 1", "### Вариант 2", ...)
+  if (trailingAsksSelection && !trailingHasMultipleQuestions && (headerIsSingleVariant || !allowChoiceBlock || listItems.length < 2)) {
+    const namedVariants = findNamedVariantDefinitions(content);
+    if (namedVariants.length >= 2) {
+      return [{
+        id: 'md-question',
+        question: trailingQuestionLine,
+        options: namedVariants,
+        isMultiSelect: false,
+        allowCustomInput: true,
+        source: 'markdown' as const
+      }];
+    }
+  }
 
   if (allowChoiceBlock && listItems.length >= 2 && listItems.length <= 6) {
     if (!listItems.some((item) => isItemAQuestion(item.rawText)) && !listItems.some((item) => isPathOrCommand(item.rawText))) {

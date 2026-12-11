@@ -12,7 +12,9 @@ import {
   Sparkles,
   ArrowRight,
   ShieldCheck,
-  Zap
+  Zap,
+  ChevronDown,
+  ChevronRight
 } from 'lucide-react';
 import { DevPortInfo } from '../types.ts';
 import { fetchDevPorts } from '../services/api.ts';
@@ -20,6 +22,7 @@ import { fetchDevPorts } from '../services/api.ts';
 interface WebPreviewDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  projectId?: string | null;
   projectName?: string;
 }
 
@@ -28,6 +31,7 @@ type DeviceMode = 'desktop' | 'tablet' | 'mobile';
 export const WebPreviewDrawer: React.FC<WebPreviewDrawerProps> = ({
   isOpen,
   onClose,
+  projectId,
   projectName
 }) => {
   const [deviceMode, setDeviceMode] = useState<DeviceMode>('desktop');
@@ -42,17 +46,34 @@ export const WebPreviewDrawer: React.FC<WebPreviewDrawerProps> = ({
   const [urlInput, setUrlInput] = useState<string>('http://localhost:5173');
   const [isLoadingFrame, setIsLoadingFrame] = useState(false);
   const [reloadKey, setReloadKey] = useState<number>(0);
+  const [otherPortsToggle, setOtherPortsToggle] = useState<boolean | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+
+  const projectPorts = projectId
+    ? detectedPorts.filter((p) => p.projectId && p.projectId === projectId)
+    : [];
+  const otherPorts = detectedPorts.filter(
+    (p) => !(projectId && p.projectId && p.projectId === projectId)
+  );
+  const isOtherPortsExpanded =
+    otherPortsToggle !== null ? otherPortsToggle : projectPorts.length === 0;
 
   // Load detected listening dev ports
   const refreshPorts = async () => {
     setIsLoadingPorts(true);
     try {
-      const ports = await fetchDevPorts();
+      const ports = await fetchDevPorts(projectId);
       setDetectedPorts(ports);
-      // Auto-select first detected port if current is 5173 and not in list
+      const currentProjectPorts = projectId
+        ? ports.filter((p) => p.projectId && p.projectId === projectId)
+        : [];
+      // Auto-select preferred port if current is not in list
       if (ports.length > 0 && !ports.some((p) => p.port === selectedPort)) {
-        const preferred = ports.find((p) => p.port >= 3000 && p.port <= 9999) || ports[0];
+        const preferred =
+          currentProjectPorts.find((p) => p.port >= 3000 && p.port <= 9999) ||
+          currentProjectPorts[0] ||
+          ports.find((p) => p.port >= 3000 && p.port <= 9999) ||
+          ports[0];
         if (preferred) {
           setSelectedPort(preferred.port);
         }
@@ -66,9 +87,10 @@ export const WebPreviewDrawer: React.FC<WebPreviewDrawerProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      setOtherPortsToggle(null);
       refreshPorts();
     }
-  }, [isOpen]);
+  }, [isOpen, projectId]);
 
   // Compute effective URL based on port, path, and proxy mode
   useEffect(() => {
@@ -318,51 +340,104 @@ export const WebPreviewDrawer: React.FC<WebPreviewDrawerProps> = ({
         </button>
       </div>
 
-      {/* Detected Dev Ports Pill Bar */}
-      <div className="px-3 py-1.5 bg-zinc-100/70 dark:bg-zinc-900/50 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs overflow-x-auto gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-[10px] uppercase tracking-wider font-semibold text-zinc-400 font-mono shrink-0">
-            Серверы:
-          </span>
-          <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 scrollbar-none">
-            {detectedPorts.length > 0 ? (
-              detectedPorts.slice(0, 7).map((p) => {
-                const isSelected = selectedPort === p.port;
-                return (
-                  <button
-                    key={p.port}
-                    type="button"
-                    onClick={() => handleSelectPort(p.port)}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium transition cursor-pointer shrink-0 border ${
-                      isSelected
-                        ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
-                        : 'bg-white dark:bg-zinc-800/80 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:border-blue-400'
-                    }`}
-                  >
-                    <span className="font-semibold">:{p.port}</span>
-                    <span className={`text-[9px] ${isSelected ? 'text-blue-100' : 'text-zinc-400'}`}>
-                      {p.process !== 'unknown' ? p.process : 'app'}
-                    </span>
-                  </button>
-                );
-              })
+      {/* Detected Dev Ports Pill Bar (Grouped by current project vs other server ports) */}
+      <div className="px-3 py-1.5 bg-zinc-100/70 dark:bg-zinc-900/50 border-b border-zinc-200 dark:border-zinc-800 space-y-1.5 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto py-0.5 no-scrollbar">
+            <span className="text-[10px] uppercase tracking-wider font-semibold text-zinc-500 dark:text-zinc-400 font-mono shrink-0">
+              {projectId ? 'Порты проекта:' : 'Серверы:'}
+            </span>
+
+            {projectPorts.length > 0 ? (
+              <div data-testid="current-project-ports" className="flex items-center gap-1.5">
+                {projectPorts.map((p) => {
+                  const isSelected = selectedPort === p.port;
+                  return (
+                    <button
+                      key={p.port}
+                      type="button"
+                      onClick={() => handleSelectPort(p.port)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-medium transition cursor-pointer shrink-0 border ${
+                        isSelected
+                          ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
+                          : 'bg-blue-50 dark:bg-blue-950/50 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:border-blue-500'
+                      }`}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                      <span className="font-semibold">:{p.port}</span>
+                      <span className={`text-[9px] ${isSelected ? 'text-blue-100' : 'text-blue-500 dark:text-blue-400'}`}>
+                        {p.process !== 'unknown' ? p.process : 'app'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             ) : (
-              <span className="text-[11px] text-zinc-400 font-mono italic">
-                {isLoadingPorts ? 'Поиск портов...' : 'Активных dev-портов не найдено (запустите npm run dev)'}
+              <span className="text-[11px] text-zinc-400 font-mono italic truncate">
+                {isLoadingPorts
+                  ? 'Поиск портов...'
+                  : detectedPorts.length === 0
+                  ? 'Активных dev-портов не найдено (запустите npm run dev)'
+                  : 'Порты текущего проекта не запущены'}
               </span>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={refreshPorts}
+            disabled={isLoadingPorts}
+            className="p-1 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition cursor-pointer shrink-0"
+            title="Обновить список активных портов"
+          >
+            <RotateCw className={`w-3 h-3 ${isLoadingPorts ? 'animate-spin text-blue-500' : ''}`} />
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={refreshPorts}
-          disabled={isLoadingPorts}
-          className="p-1 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition cursor-pointer shrink-0"
-          title="Обновить список активных портов"
-        >
-          <RotateCw className={`w-3 h-3 ${isLoadingPorts ? 'animate-spin text-blue-500' : ''}`} />
-        </button>
+        {otherPorts.length > 0 && (
+          <div data-testid="other-server-ports" className="pt-0.5">
+            <button
+              type="button"
+              data-testid="other-ports-toggle"
+              onClick={() => setOtherPortsToggle(!isOtherPortsExpanded)}
+              className="inline-flex items-center gap-1 text-[10px] font-mono font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer select-none transition"
+            >
+              {isOtherPortsExpanded ? (
+                <ChevronDown className="w-3 h-3 shrink-0" />
+              ) : (
+                <ChevronRight className="w-3 h-3 shrink-0" />
+              )}
+              <span>Другие порты сервера ({otherPorts.length})</span>
+            </button>
+
+            {isOtherPortsExpanded && (
+              <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                {otherPorts.map((p) => {
+                  const isSelected = selectedPort === p.port;
+                  const label = p.projectName || (p.process !== 'unknown' ? p.process : 'app');
+                  return (
+                    <button
+                      key={p.port}
+                      type="button"
+                      onClick={() => handleSelectPort(p.port)}
+                      title={p.projectName ? `${p.projectName} (${p.process})` : p.process}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium transition cursor-pointer shrink-0 border ${
+                        isSelected
+                          ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
+                          : 'bg-white dark:bg-zinc-800/80 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:border-blue-400'
+                      }`}
+                    >
+                      <span className="font-semibold">:{p.port}</span>
+                      <span className={`text-[9px] truncate max-w-[140px] ${isSelected ? 'text-blue-100' : 'text-zinc-400'}`}>
+                        {label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Viewport Canvas & Mockup Frame */}
