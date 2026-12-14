@@ -1,6 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { exec, execSync } from 'node:child_process';
+import { exec, execSync, execFileSync } from 'node:child_process';
+
+function sanitizeGitBranch(rawBranch) {
+  const b = String(rawBranch || 'master').trim();
+  if (!/^[a-zA-Z0-9._/-]+$/.test(b) || b.startsWith('-') || b.includes('..')) {
+    throw new Error('Некорректное имя Git-ветки');
+  }
+  return b;
+}
 import util from 'node:util';
 import { fileURLToPath } from 'node:url';
 
@@ -83,29 +91,30 @@ class VersionManager {
     let latestRelease = null;
     let checkSource = 'git-remote';
 
-    // 1. Try checking remote Git ref via git fetch & rev-list
+    // 1. Try checking remote Git ref via git fetch & rev-list (execFileSync prevents shell injection)
+    const safeBranch = sanitizeGitBranch(local.branch);
     try {
-      execSync(`git fetch origin ${local.branch}`, {
+      execFileSync('git', ['fetch', 'origin', safeBranch], {
         cwd: ROOT_DIR,
         encoding: 'utf-8',
         timeout: 8000
       });
 
-      const behindStr = execSync(`git rev-list --count HEAD..origin/${local.branch}`, {
+      const behindStr = execFileSync('git', ['rev-list', '--count', `HEAD..origin/${safeBranch}`], {
         cwd: ROOT_DIR,
         encoding: 'utf-8',
         timeout: 3000
       }).trim();
       commitsBehind = parseInt(behindStr, 10) || 0;
 
-      const aheadStr = execSync(`git rev-list --count origin/${local.branch}..HEAD`, {
+      const aheadStr = execFileSync('git', ['rev-list', '--count', `origin/${safeBranch}..HEAD`], {
         cwd: ROOT_DIR,
         encoding: 'utf-8',
         timeout: 3000
       }).trim();
       commitsAhead = parseInt(aheadStr, 10) || 0;
 
-      const remoteCommitFull = execSync(`git rev-parse origin/${local.branch}`, {
+      const remoteCommitFull = execFileSync('git', ['rev-parse', `origin/${safeBranch}`], {
         cwd: ROOT_DIR,
         encoding: 'utf-8',
         timeout: 3000
@@ -117,7 +126,7 @@ class VersionManager {
     } catch (err) {
       console.warn('[VersionManager] git fetch/check failed:', err.message);
       try {
-        const lsRemote = execSync(`git ls-remote origin refs/heads/${local.branch}`, {
+        const lsRemote = execFileSync('git', ['ls-remote', 'origin', `refs/heads/${safeBranch}`], {
           cwd: ROOT_DIR,
           encoding: 'utf-8',
           timeout: 5000
@@ -125,11 +134,11 @@ class VersionManager {
 
         if (lsRemote) {
           const parts = lsRemote.split(/\s+/);
-          if (parts[0] && parts[0].length >= 7) {
+          if (parts[0] && /^[0-9a-f]{7,40}$/i.test(parts[0])) {
             remoteCommit = parts[0];
             remoteCommitShort = parts[0].slice(0, 7);
             try {
-              execSync(`git merge-base --is-ancestor ${remoteCommit} HEAD`, { cwd: ROOT_DIR });
+              execFileSync('git', ['merge-base', '--is-ancestor', remoteCommit, 'HEAD'], { cwd: ROOT_DIR });
               hasUpdate = false;
             } catch {
               hasUpdate = remoteCommit !== local.commitFull;
@@ -233,6 +242,7 @@ class VersionManager {
     if (this.isUpdating) {
       throw new Error('Процесс обновления уже запущен.');
     }
+    const safeBranch = sanitizeGitBranch(branch);
 
     // Verify whether an update is actually available
     const check = await this.checkForUpdates(true);
@@ -242,7 +252,7 @@ class VersionManager {
 
     // Safety guard: prevent destroying local unpushed commits
     try {
-      const aheadStr = execSync(`git rev-list --count origin/${branch}..HEAD`, {
+      const aheadStr = execFileSync('git', ['rev-list', '--count', `origin/${safeBranch}..HEAD`], {
         cwd: ROOT_DIR,
         encoding: 'utf-8',
         timeout: 3000

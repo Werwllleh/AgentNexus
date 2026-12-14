@@ -17,7 +17,7 @@ const PROJECTS_FILE = path.resolve(import.meta.dirname, '../data/projects.json')
  * Checks whether a requested path is inside the allowed user root directory.
  * Safely resolves symlinks and prevents prefix traversal.
  */
-function isSafePath(targetPath) {
+export function isSafePath(targetPath) {
   const resolved = path.resolve(targetPath);
   return ALLOWED_ROOTS.some((root) => {
     const normalizedRoot = path.resolve(root);
@@ -132,12 +132,21 @@ export function browseDirectory(requestedPath = DEFAULT_APPS_DIR) {
 }
 
 const IMAGE_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'svg', 'bmp', 'avif'
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'svg', 'bmp', 'avif', 'jfif'
+]);
+
+const VIDEO_EXTENSIONS = new Set([
+  'mp4', 'webm', 'mov', 'm4v', 'ogv'
+]);
+
+const AUDIO_EXTENSIONS = new Set([
+  'mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus'
 ]);
 
 const BINARY_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'avif', 'wasm', 'bin', 'exe',
-  'tar', 'gz', 'zip', '7z', 'pdf', 'mp4', 'mp3', 'wav', 'db', 'sqlite', 'pyc', 'class',
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'avif', 'jfif', 'wasm', 'bin', 'exe',
+  'tar', 'gz', 'zip', '7z', 'rar', 'pdf', 'mp4', 'webm', 'mov', 'm4v', 'ogv',
+  'mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus', 'db', 'sqlite', 'pyc', 'class',
   'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'woff', 'woff2', 'ttf', 'otf', 'eot'
 ]);
 
@@ -145,6 +154,7 @@ const MIME_MAP = {
   png: 'image/png',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
+  jfif: 'image/jpeg',
   gif: 'image/gif',
   webp: 'image/webp',
   ico: 'image/x-icon',
@@ -159,9 +169,22 @@ const MIME_MAP = {
   css: 'text/css; charset=utf-8',
   js: 'application/javascript; charset=utf-8',
   mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  m4v: 'video/mp4',
+  ogv: 'video/ogg',
   mp3: 'audio/mpeg',
   wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
+  opus: 'audio/opus',
   zip: 'application/zip',
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
 };
 
 export function getMimeType(filePath) {
@@ -170,7 +193,7 @@ export function getMimeType(filePath) {
 }
 
 /**
- * Reads text file content safely, or returns metadata for images/binaries.
+ * Reads text file content safely, or returns metadata for images/video/audio/pdf/binaries.
  */
 export function readFileContent(filePath) {
   const resolved = path.resolve(filePath);
@@ -181,11 +204,14 @@ export function readFileContent(filePath) {
   const stat = fs.statSync(resolved);
   const ext = path.extname(resolved).slice(1).toLowerCase();
   const isImage = IMAGE_EXTENSIONS.has(ext);
-  const isBinary = BINARY_EXTENSIONS.has(ext) || isImage;
+  const isVideo = VIDEO_EXTENSIONS.has(ext);
+  const isAudio = AUDIO_EXTENSIONS.has(ext);
+  const isPdf = ext === 'pdf';
+  const isBinary = BINARY_EXTENSIONS.has(ext) || isImage || isVideo || isAudio || isPdf;
 
   if (isImage) {
-    if (stat.size > 15 * 1024 * 1024) {
-      throw new Error('Изображение слишком велико для предпросмотра (>15MB)');
+    if (stat.size > 25 * 1024 * 1024) {
+      throw new Error('Изображение слишком велико для предпросмотра (>25MB)');
     }
     return {
       path: resolved,
@@ -194,6 +220,25 @@ export function readFileContent(filePath) {
       extension: ext,
       isBinary: true,
       isImage: true,
+      isVideo: false,
+      isAudio: false,
+      isPdf: false,
+      mimeType: getMimeType(resolved),
+      content: ''
+    };
+  }
+
+  if (isVideo || isAudio || isPdf) {
+    return {
+      path: resolved,
+      name: path.basename(resolved),
+      size: stat.size,
+      extension: ext,
+      isBinary: true,
+      isImage: false,
+      isVideo,
+      isAudio,
+      isPdf,
       mimeType: getMimeType(resolved),
       content: ''
     };
@@ -207,6 +252,9 @@ export function readFileContent(filePath) {
       extension: ext,
       isBinary: true,
       isImage: false,
+      isVideo: false,
+      isAudio: false,
+      isPdf: false,
       mimeType: getMimeType(resolved),
       content: `[Бинарный файл (${ext.toUpperCase()}) — размер: ${Math.max(1, Math.round(stat.size / 1024))} KB]`
     };
@@ -224,6 +272,9 @@ export function readFileContent(filePath) {
     extension: ext,
     isBinary: false,
     isImage: false,
+    isVideo: false,
+    isAudio: false,
+    isPdf: false,
     mimeType: getMimeType(resolved),
     content
   };
@@ -263,6 +314,46 @@ export function uploadFileToDirectory(dirPath, { name, dataBase64 }) {
 }
 
 /**
+ * Moves a file or directory safely into a target directory.
+ */
+export function moveEntrySafely(sourcePath, targetDirPath) {
+  const resolvedSrc = path.resolve(sourcePath || '');
+  const resolvedTargetDir = path.resolve(targetDirPath || '');
+
+  if (!isSafePath(resolvedSrc) || !fs.existsSync(resolvedSrc)) {
+    throw new Error('Исходный файл или папка не найдены');
+  }
+  if (!isSafePath(resolvedTargetDir) || !fs.existsSync(resolvedTargetDir) || !fs.statSync(resolvedTargetDir).isDirectory()) {
+    throw new Error('Целевая директория не найдена или недоступна');
+  }
+
+  const srcSegments = resolvedSrc.split(path.sep);
+  const dstSegments = resolvedTargetDir.split(path.sep);
+  if (srcSegments.includes('.git') || dstSegments.includes('.git')) {
+    throw new Error('Перемещение системных файлов .git запрещено');
+  }
+
+  const baseName = path.basename(resolvedSrc);
+  const destination = path.join(resolvedTargetDir, baseName);
+
+  if (resolvedSrc === destination) {
+    return { moved: false, from: resolvedSrc, to: destination, name: baseName };
+  }
+  if (resolvedTargetDir === resolvedSrc || resolvedTargetDir.startsWith(resolvedSrc + path.sep)) {
+    throw new Error('Нельзя переместить папку внутрь самой себя');
+  }
+  if (!isSafePath(destination)) {
+    throw new Error('Доступ к целевому пути заблокирован');
+  }
+  if (fs.existsSync(destination)) {
+    throw new Error(`В целевой папке уже существует «${baseName}»`);
+  }
+
+  fs.renameSync(resolvedSrc, destination);
+  return { moved: true, from: resolvedSrc, to: destination, name: baseName };
+}
+
+/**
  * Deletes a single file safely (never deletes directories, project roots, or .git).
  */
 export function deleteFileSafely(filePath) {
@@ -283,6 +374,280 @@ export function deleteFileSafely(filePath) {
 
   fs.unlinkSync(resolved);
   return { deleted: true, path: resolved, name: path.basename(resolved) };
+}
+
+/**
+ * Saves edited UTF-8 text content into an existing file safely.
+ */
+export function writeFileSafely(filePath, content) {
+  const resolved = path.resolve(filePath || '');
+  if (!isSafePath(resolved) || !fs.existsSync(resolved)) {
+    throw new Error('Файл не найден или доступ заблокирован');
+  }
+  const stat = fs.lstatSync(resolved);
+  if (stat.isDirectory()) {
+    throw new Error('Нельзя сохранить текст поверх директории');
+  }
+  if (resolved.split(path.sep).includes('.git')) {
+    throw new Error('Редактирование системных файлов .git запрещено');
+  }
+  const text = String(content ?? '');
+  const byteLen = Buffer.byteLength(text, 'utf-8');
+  if (byteLen > 2 * 1024 * 1024) {
+    throw new Error('Файл превышает лимит редактирования (2MB)');
+  }
+  fs.writeFileSync(resolved, text, 'utf-8');
+  return { saved: true, path: resolved, name: path.basename(resolved), size: byteLen };
+}
+
+/**
+ * Creates a new empty file or subfolder inside dirPath safely.
+ */
+export function createEntrySafely(dirPath, name, isDirectory = false) {
+  const resolvedDir = path.resolve(dirPath || '');
+  if (!isSafePath(resolvedDir) || !fs.existsSync(resolvedDir) || !fs.statSync(resolvedDir).isDirectory()) {
+    throw new Error('Целевая директория не найдена или недоступна');
+  }
+  const cleanName = path.basename(String(name || '').trim()).replace(/[/\\:*?"<>|\x00-\x1f]/g, '');
+  if (!cleanName || cleanName === '.' || cleanName === '..' || cleanName === '.git') {
+    throw new Error('Некорректное имя файла или папки');
+  }
+  const target = path.join(resolvedDir, cleanName);
+  if (!isSafePath(target)) {
+    throw new Error('Доступ к целевому пути заблокирован');
+  }
+  if (fs.existsSync(target)) {
+    throw new Error(`«${cleanName}» уже существует в этой папке`);
+  }
+  if (isDirectory) {
+    fs.mkdirSync(target, { recursive: false });
+  } else {
+    fs.writeFileSync(target, '', 'utf-8');
+  }
+  return { created: true, path: target, name: cleanName, isDirectory: Boolean(isDirectory) };
+}
+
+/**
+ * Renames a file or folder within its parent directory safely.
+ */
+export function renameEntrySafely(sourcePath, newName) {
+  const resolvedSrc = path.resolve(sourcePath || '');
+  if (!isSafePath(resolvedSrc) || !fs.existsSync(resolvedSrc)) {
+    throw new Error('Исходный файл или папка не найдены');
+  }
+  if (resolvedSrc.split(path.sep).includes('.git')) {
+    throw new Error('Переименование системных файлов .git запрещено');
+  }
+  const cleanName = path.basename(String(newName || '').trim()).replace(/[/\\:*?"<>|\x00-\x1f]/g, '');
+  if (!cleanName || cleanName === '.' || cleanName === '..' || cleanName === '.git') {
+    throw new Error('Некорректное новое имя');
+  }
+  const parentDir = path.dirname(resolvedSrc);
+  const destination = path.join(parentDir, cleanName);
+  if (resolvedSrc === destination) {
+    return { renamed: false, from: resolvedSrc, to: destination, name: cleanName };
+  }
+  if (!isSafePath(destination)) {
+    throw new Error('Доступ к целевому пути заблокирован');
+  }
+  if (fs.existsSync(destination)) {
+    throw new Error(`«${cleanName}» уже существует в этой папке`);
+  }
+  fs.renameSync(resolvedSrc, destination);
+  return { renamed: true, from: resolvedSrc, to: destination, name: cleanName };
+}
+
+const IGNORED_SEARCH_DIRS = new Set([
+  'node_modules', '.git', 'dist', 'build', '.next', '.nuxt', '.cache',
+  '__pycache__', '.venv', 'venv', 'coverage', '.worktrees', '.pytest_cache', 'target'
+]);
+
+/**
+ * Fast recursive file search within a project directory (for @-mentions and File Explorer quick search).
+ */
+export function searchProjectFiles(projectPath, query = '', limit = 50) {
+  const root = path.resolve(projectPath || '');
+  if (!isSafePath(root) || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    return [];
+  }
+  const q = String(query || '').trim().toLowerCase();
+  const maxResults = Math.min(120, Math.max(5, Number(limit) || 50));
+  const matches = [];
+  let visited = 0;
+  const MAX_VISITED = 4000;
+
+  const walk = (dir, depth) => {
+    if (depth > 8 || visited >= MAX_VISITED) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (visited >= MAX_VISITED) break;
+      if (entry.isDirectory() && IGNORED_SEARCH_DIRS.has(entry.name)) continue;
+      visited += 1;
+      const fullPath = path.join(dir, entry.name);
+      const relPath = path.relative(root, fullPath).replace(/\\/g, '/');
+      const isDir = entry.isDirectory();
+      if (!q || relPath.toLowerCase().includes(q) || entry.name.toLowerCase().includes(q)) {
+        const nameLower = entry.name.toLowerCase();
+        const score = !q
+          ? (isDir ? 1 : 0)
+          : nameLower === q
+            ? 0
+            : nameLower.startsWith(q)
+              ? 1
+              : nameLower.includes(q)
+                ? 2
+                : 3;
+        matches.push({ name: entry.name, path: fullPath, relativePath: relPath, isDirectory: isDir, score });
+      }
+      if (isDir) {
+        walk(fullPath, depth + 1);
+      }
+    }
+  };
+
+  walk(root, 0);
+  matches.sort((a, b) => a.score - b.score || a.relativePath.length - b.relativePath.length || a.relativePath.localeCompare(b.relativePath));
+  return matches.slice(0, maxResults).map(({ score: _s, ...rest }) => rest);
+}
+
+/**
+ * Fast text search across project files (uses `git grep` with safe JS fallback).
+ */
+export async function grepProjectCode(projectPath, query, limit = 60) {
+  const root = path.resolve(projectPath || '');
+  if (!isSafePath(root) || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    return [];
+  }
+  const q = String(query || '').trim();
+  if (q.length < 2) return [];
+  const maxResults = Math.min(120, Math.max(5, Number(limit) || 60));
+
+  if (fs.existsSync(path.join(root, '.git'))) {
+    try {
+      const { stdout } = await execFileAsync(
+        'git',
+        ['grep', '-n', '-I', '-i', '-F', '--max-count', '8', '--', q],
+        { cwd: root, timeout: 4000, maxBuffer: 2 * 1024 * 1024 }
+      );
+      const lines = stdout.split('\n').filter(Boolean);
+      const results = [];
+      for (const line of lines) {
+        const firstColon = line.indexOf(':');
+        if (firstColon <= 0) continue;
+        const secondColon = line.indexOf(':', firstColon + 1);
+        if (secondColon <= firstColon) continue;
+        const relPath = line.slice(0, firstColon);
+        const lineNum = parseInt(line.slice(firstColon + 1, secondColon), 10) || 1;
+        const preview = line.slice(secondColon + 1).trim().slice(0, 220);
+        results.push({
+          relativePath: relPath,
+          path: path.join(root, relPath),
+          name: path.basename(relPath),
+          line: lineNum,
+          preview
+        });
+        if (results.length >= maxResults) break;
+      }
+      return results;
+    } catch (err) {
+      // git grep exits with code 1 when no matches found
+      if (err && err.code === 1) return [];
+    }
+  }
+
+  // Fallback for non-git directories
+  const files = searchProjectFiles(root, '', 200).filter((f) => !f.isDirectory);
+  const qLower = q.toLowerCase();
+  const results = [];
+  for (const f of files) {
+    if (results.length >= maxResults) break;
+    const ext = path.extname(f.name).slice(1).toLowerCase();
+    if (BINARY_EXTENSIONS.has(ext) || IMAGE_EXTENSIONS.has(ext)) continue;
+    try {
+      const st = fs.statSync(f.path);
+      if (st.size > 512 * 1024) continue;
+      const lines = fs.readFileSync(f.path, 'utf-8').split('\n');
+      let perFile = 0;
+      for (let i = 0; i < lines.length; i += 1) {
+        if (lines[i].toLowerCase().includes(qLower)) {
+          results.push({
+            relativePath: f.relativePath,
+            path: f.path,
+            name: f.name,
+            line: i + 1,
+            preview: lines[i].trim().slice(0, 220)
+          });
+          perFile += 1;
+          if (perFile >= 5 || results.length >= maxResults) break;
+        }
+      }
+    } catch { /* skip unreadable */ }
+  }
+  return results;
+}
+
+/**
+ * Returns unified git diff for a single changed file inside a project.
+ */
+export async function getGitFileDiff(projectPath, relativeFile) {
+  const root = path.resolve(projectPath || '');
+  if (!isSafePath(root) || !fs.existsSync(path.join(root, '.git'))) {
+    throw new Error('Git-репозиторий не найден');
+  }
+  const rel = String(relativeFile || '').replace(/^\/+/, '');
+  const full = path.resolve(root, rel);
+  if (!full.startsWith(root + path.sep) || !isSafePath(full)) {
+    throw new Error('Некорректный путь файла');
+  }
+  try {
+    const { stdout } = await execFileAsync('git', ['diff', 'HEAD', '--', rel], {
+      cwd: root,
+      timeout: 4000,
+      maxBuffer: 2 * 1024 * 1024
+    });
+    if (stdout.trim()) return { file: rel, diff: stdout };
+  } catch { /* try untracked */ }
+  if (fs.existsSync(full) && fs.statSync(full).isFile() && fs.statSync(full).size < 256 * 1024) {
+    const content = fs.readFileSync(full, 'utf-8');
+    const lines = content.split('\n').slice(0, 120).map((l) => `+ ${l}`).join('\n');
+    return { file: rel, diff: `--- /dev/null\n+++ b/${rel}\n${lines}` };
+  }
+  return { file: rel, diff: '' };
+}
+
+/**
+ * Reverts a single changed file (git checkout -- file) safely.
+ */
+export async function gitCheckoutFile(projectPath, relativeFile) {
+  const root = path.resolve(projectPath || '');
+  if (!isSafePath(root) || !fs.existsSync(path.join(root, '.git'))) {
+    throw new Error('Git-репозиторий не найден');
+  }
+  const rel = String(relativeFile || '').replace(/^\/+/, '');
+  const full = path.resolve(root, rel);
+  if (!full.startsWith(root + path.sep) || !isSafePath(full)) {
+    throw new Error('Некорректный путь файла');
+  }
+  try {
+    await execFileAsync('git', ['checkout', 'HEAD', '--', rel], { cwd: root, timeout: 4000 });
+    return { reverted: true, file: rel };
+  } catch {
+    // If file is untracked, remove it safely
+    const { stdout } = await execFileAsync('git', ['ls-files', '--others', '--exclude-standard', '--', rel], {
+      cwd: root,
+      timeout: 3000
+    });
+    if (stdout.trim() && fs.existsSync(full) && fs.statSync(full).isFile()) {
+      fs.unlinkSync(full);
+      return { reverted: true, file: rel, removedUntracked: true };
+    }
+    throw new Error('Не удалось откатить файл');
+  }
 }
 
 /**

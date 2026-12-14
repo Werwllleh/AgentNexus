@@ -60,8 +60,17 @@ import { accountManager } from './accountManager.js';
 import {
   browseDirectory,
   readFileContent,
+  writeFileSafely,
+  createEntrySafely,
+  renameEntrySafely,
+  searchProjectFiles,
+  grepProjectCode,
+  getGitFileDiff,
+  gitCheckoutFile,
   getMimeType,
+  isSafePath,
   uploadFileToDirectory,
+  moveEntrySafely,
   deleteFileSafely,
   getGitStatus,
   addFolderAsProject,
@@ -69,6 +78,8 @@ import {
   gitPush,
   gitDiscard
 } from './fileExplorer.js';
+import { listPm2Processes, getPm2Logs, restartPm2Process } from './pm2Manager.js';
+import { transcribeVoiceAudio } from './voiceTranscriber.js';
 import { versionManager } from './versionManager.js';
 import { worktreeManager } from './worktreeManager.js';
 import { terminalManager } from './terminalManager.js';
@@ -84,8 +95,12 @@ const __dirname = path.dirname(__filename);
 // Initialize authentication on boot
 initAuth();
 
-// Clean up any stale active sessions on server start
-dbRepo.cleanupOrphanedSessions();
+// Clean up any stale active sessions on server start ONLY on the primary instance
+// (prevents temporary test servers on non-default ports from marking live production sessions as stopped!)
+const isPrimaryPort = Number(process.env.PORT || 3050) === 3050;
+if (isPrimaryPort && process.env.SKIP_ORPHAN_CLEANUP !== '1') {
+  dbRepo.cleanupOrphanedSessions();
+}
 accountManager.ensureDefaultAccounts();
 
 // Start Telegram bot (non-blocking)
@@ -370,6 +385,10 @@ app.get('/api/chats/uploads/:filename', (req, res) => {
     if (mimeTypes[ext]) {
       res.setHeader('Content-Type', mimeTypes[ext]);
     }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (ext === '.svg' || ext === '.html' || ext === '.htm' || ext === '.xml') {
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
+    }
 
     res.sendFile(filePath);
   } catch (err) {
@@ -420,6 +439,10 @@ app.get('/api/chats/user-files/:filename', (req, res) => {
     };
     if (mimeTypes[ext]) {
       res.setHeader('Content-Type', mimeTypes[ext]);
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (ext === '.svg' || ext === '.html' || ext === '.htm' || ext === '.xml') {
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
     }
 
     res.sendFile(filePath);
@@ -940,9 +963,12 @@ app.get('/api/fs/raw', requireAuth, (req, res) => {
   try {
     const requested = req.query.path ? String(req.query.path) : '';
     const resolved = path.resolve(requested);
+    if (!requested || !isSafePath(resolved)) {
+      return res.status(403).json({ error: 'Доступ к этому файлу запрещён политикой безопасности' });
+    }
     if (!req.user.isSuperAdmin) {
       const allowedRoots = getAllowedProjectPathsForUser(req.user);
-      if (!requested || !isPathAllowedForUser(req.user, resolved, allowedRoots)) {
+      if (!isPathAllowedForUser(req.user, resolved, allowedRoots)) {
         return res.status(403).json({ error: 'Доступ к этому файлу запрещён политикой безопасности' });
       }
     }
@@ -952,10 +978,13 @@ app.get('/api/fs/raw', requireAuth, (req, res) => {
     const mime = getMimeType(resolved);
     res.setHeader('Content-Type', mime);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (/^(text\/html|image\/svg\+xml|application\/xhtml|text\/xml|application\/xml)/i.test(mime)) {
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
+    }
     if (req.query.download === '1') {
       res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(resolved))}`);
     }
-    res.sendFile(resolved);
+    res.sendFile(resolved, { dotfiles: 'allow' });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -983,6 +1012,31 @@ app.post('/api/fs/upload', requireAuth, (req, res) => {
   }
 });
 
+app.post('/api/fs/move', requireAuth, (req, res) => {
+  try {
+    if (isReadOnlyProjectUser(req.user)) {
+      return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
+    }
+    const { sourcePath, targetDirPath } = req.body || {};
+    if (!sourcePath || !targetDirPath) {
+      return res.status(400).json({ error: 'Не указаны sourcePath или targetDirPath' });
+    }
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (
+        !isPathAllowedForUser(req.user, String(sourcePath), allowedRoots) ||
+        !isPathAllowedForUser(req.user, String(targetDirPath), allowedRoots)
+      ) {
+        return res.status(403).json({ error: 'Перемещение в эту директорию запрещено вашими правами' });
+      }
+    }
+    const result = moveEntrySafely(String(sourcePath), String(targetDirPath));
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.delete('/api/fs/file', requireAuth, (req, res) => {
   try {
     if (isReadOnlyProjectUser(req.user)) {
@@ -1002,6 +1056,294 @@ app.delete('/api/fs/file', requireAuth, (req, res) => {
     res.json({ success: true, ...result });
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/fs/file', requireAuth, (req, res) => {
+  try {
+    if (isReadOnlyProjectUser(req.user)) {
+      return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
+    }
+    const { path: filePath, content } = req.body || {};
+    if (!filePath || typeof content !== 'string') {
+      return res.status(400).json({ error: 'Не указаны path или content' });
+    }
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!isPathAllowedForUser(req.user, String(filePath), allowedRoots)) {
+        return res.status(403).json({ error: 'Редактирование этого файла запрещено вашими правами' });
+      }
+    }
+    const result = writeFileSafely(String(filePath), content);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/fs/create', requireAuth, (req, res) => {
+  try {
+    if (isReadOnlyProjectUser(req.user)) {
+      return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
+    }
+    const { dirPath, name, isDirectory = false } = req.body || {};
+    if (!dirPath || !name) {
+      return res.status(400).json({ error: 'Не указаны dirPath или name' });
+    }
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!isPathAllowedForUser(req.user, String(dirPath), allowedRoots)) {
+        return res.status(403).json({ error: 'Создание в этой директории запрещено вашими правами' });
+      }
+    }
+    const result = createEntrySafely(String(dirPath), String(name), Boolean(isDirectory));
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/fs/rename', requireAuth, (req, res) => {
+  try {
+    if (isReadOnlyProjectUser(req.user)) {
+      return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
+    }
+    const { sourcePath, newName } = req.body || {};
+    if (!sourcePath || !newName) {
+      return res.status(400).json({ error: 'Не указаны sourcePath или newName' });
+    }
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!isPathAllowedForUser(req.user, String(sourcePath), allowedRoots)) {
+        return res.status(403).json({ error: 'Переименование запрещено вашими правами' });
+      }
+    }
+    const result = renameEntrySafely(String(sourcePath), String(newName));
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/fs/search', requireAuth, (req, res) => {
+  try {
+    const projectPath = req.query.path ? String(req.query.path) : '';
+    const q = req.query.q ? String(req.query.q) : '';
+    const limit = req.query.limit ? Number(req.query.limit) : 40;
+    if (!projectPath) return res.json({ items: [] });
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!isPathAllowedForUser(req.user, projectPath, allowedRoots)) {
+        return res.status(403).json({ error: 'Доступ к этой директории запрещён', items: [] });
+      }
+    }
+    const items = searchProjectFiles(projectPath, q, limit);
+    res.json({ items });
+  } catch (err) {
+    res.status(400).json({ error: err.message, items: [] });
+  }
+});
+
+app.get('/api/fs/grep', requireAuth, async (req, res) => {
+  try {
+    const projectPath = req.query.path ? String(req.query.path) : '';
+    const q = req.query.q ? String(req.query.q) : '';
+    const limit = req.query.limit ? Number(req.query.limit) : 60;
+    if (!projectPath || q.trim().length < 2) return res.json({ matches: [] });
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!isPathAllowedForUser(req.user, projectPath, allowedRoots)) {
+        return res.status(403).json({ error: 'Доступ к этой директории запрещён', matches: [] });
+      }
+    }
+    const matches = await grepProjectCode(projectPath, q, limit);
+    res.json({ matches });
+  } catch (err) {
+    res.status(400).json({ error: err.message, matches: [] });
+  }
+});
+
+app.get('/api/fs/git-diff-file', requireAuth, async (req, res) => {
+  try {
+    const projectPath = req.query.path ? String(req.query.path) : '';
+    const file = req.query.file ? String(req.query.file) : '';
+    if (!projectPath || !file) return res.status(400).json({ error: 'Не указаны path или file' });
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!isPathAllowedForUser(req.user, projectPath, allowedRoots)) {
+        return res.status(403).json({ error: 'Нет доступа к Git-статусу этого пути' });
+      }
+    }
+    const data = await getGitFileDiff(projectPath, file);
+    res.json(data);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/git/checkout-file', requireAuth, async (req, res) => {
+  try {
+    if (isReadOnlyProjectUser(req.user)) {
+      return res.status(403).json({ error: 'Ваша роль позволяет только просмотр' });
+    }
+    const { path: projectPath, file } = req.body || {};
+    if (!projectPath || !file) return res.status(400).json({ error: 'Не указаны path или file' });
+    if (!req.user.isSuperAdmin) {
+      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      if (!isPathAllowedForUser(req.user, String(projectPath), allowedRoots)) {
+        return res.status(403).json({ error: 'Нет доступа к этому проекту' });
+      }
+    }
+    const result = await gitCheckoutFile(String(projectPath), String(file));
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// PM2 Process & Logs Panel Endpoints
+app.get('/api/pm2/processes', requireAuth, async (req, res) => {
+  try {
+    if (!req.user.isSuperAdmin && !req.user.canUseTerminal && !req.user.canViewServerMetrics) {
+      return res.status(403).json({ error: 'Доступ к процессам PM2 запрещён', processes: [] });
+    }
+    const projectId = req.query.projectId ? String(req.query.projectId) : null;
+    const project = projectId ? getProjectById(projectId) : null;
+    const processes = await listPm2Processes(project?.path || null);
+    res.json({ success: true, processes });
+  } catch (err) {
+    res.status(500).json({ error: err.message, processes: [] });
+  }
+});
+
+app.get('/api/pm2/logs', requireAuth, async (req, res) => {
+  try {
+    if (!req.user.isSuperAdmin && !req.user.canUseTerminal && !req.user.canViewServerMetrics) {
+      return res.status(403).json({ error: 'Доступ к логам PM2 запрещён' });
+    }
+    const name = req.query.name ? String(req.query.name) : '';
+    const lines = req.query.lines ? Number(req.query.lines) : 120;
+    if (!name) return res.status(400).json({ error: 'Не указано имя процесса' });
+    const data = await getPm2Logs(name, lines);
+    res.json({ success: true, ...data });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/pm2/restart', requireAuth, async (req, res) => {
+  try {
+    if (!req.user.isSuperAdmin && !req.user.canUseTerminal) {
+      return res.status(403).json({ error: 'Перезапуск процессов запрещён вашими правами' });
+    }
+    const { name } = req.body || {};
+    if (!name) return res.status(400).json({ error: 'Не указано имя процесса' });
+    const result = await restartPm2Process(String(name));
+    if (!result.success) {
+      return res.status(400).json(result);
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Saved Prompt Templates / Slash Commands
+app.get('/api/prompts', requireAuth, (req, res) => {
+  const uid = getWsUserId(req.user);
+  res.json({ prompts: dbRepo.listSavedPrompts(uid) });
+});
+
+app.post('/api/prompts', requireAuth, (req, res) => {
+  try {
+    const uid = getWsUserId(req.user);
+    const saved = dbRepo.upsertSavedPrompt(uid, req.body || {});
+    res.json({ success: true, prompt: saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/prompts/:id', requireAuth, (req, res) => {
+  const uid = getWsUserId(req.user);
+  const deleted = dbRepo.deleteSavedPrompt(uid, req.params.id);
+  res.json({ success: deleted });
+});
+
+// Full-Text Message Search (RBAC-scoped)
+app.get('/api/search/messages', requireAuth, (req, res) => {
+  try {
+    const q = req.query.q ? String(req.query.q) : '';
+    const limit = req.query.limit ? Number(req.query.limit) : 30;
+    const accessibleProjects = scanProjects().filter((p) => canAccessProject(req.user, p.id));
+    const allowedProjectIds = accessibleProjects.map((p) => p.id);
+    if (req.user.canUseChat || req.user.isSuperAdmin) {
+      allowedProjectIds.push(CHAT_PROJECT_ID);
+    }
+    const results = dbRepo.searchMessages({
+      query: q,
+      allowedProjectIds,
+      userId: getWsUserId(req.user),
+      isSuperAdmin: Boolean(req.user.isSuperAdmin),
+      limit
+    });
+    res.json({ results });
+  } catch (err) {
+    res.status(400).json({ error: err.message, results: [] });
+  }
+});
+
+// Voice Transcription via Gemini Hydrogen (Low)
+app.post('/api/voice/transcribe', requireAuth, async (req, res) => {
+  try {
+    const { audioBase64, mimeType = 'audio/webm' } = req.body || {};
+    if (!audioBase64 || typeof audioBase64 !== 'string') {
+      return res.status(400).json({ error: 'Аудиоданные не переданы' });
+    }
+    const result = await transcribeVoiceAudio({ audioBase64, mimeType });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    console.error('[VoiceTranscribe] Error:', err.message);
+    res.status(400).json({ error: err.message || 'Не удалось расшифровать аудио' });
+  }
+});
+
+// Export Conversation to Markdown
+app.get('/api/conversations/:id/export', requireAuth, (req, res) => {
+  try {
+    const conv = dbRepo.getConversation(req.params.id);
+    if (!conv) return res.status(404).json({ error: 'Диалог не найден' });
+    if (!canAccessConversation(req.user, conv, { allowAdminInspect: true })) {
+      return res.status(403).json({ error: 'Нет доступа к этому диалогу' });
+    }
+    const messages = dbRepo.getMessagesByConversation(conv.id) || [];
+    const lines = [
+      `# ${conv.title || 'Диалог AgentNexus'}`,
+      '',
+      `- **Проект:** \`${conv.project_id}\``,
+      `- **ID сессии:** \`${conv.agy_id || conv.id}\``,
+      `- **Экспортировано:** ${new Date().toISOString()}`,
+      '',
+      '---',
+      ''
+    ];
+    for (const m of messages) {
+      const roleLabel = m.role === 'user' ? '## 👤 Пользователь' : `## 🤖 Агент${m.model ? ` (${m.model})` : ''}`;
+      const ts = m.created_at ? new Date(m.created_at).toLocaleString('ru-RU') : '';
+      lines.push(roleLabel + (ts ? ` — *${ts}*` : ''));
+      lines.push('');
+      lines.push(String(m.content || '').trim());
+      lines.push('');
+      lines.push('---');
+      lines.push('');
+    }
+    const md = lines.join('\n');
+    const safeFile = (conv.title || 'session').replace(/[^a-zA-Z0-9а-яА-ЯёЁ._-]+/g, '_').slice(0, 60) || 'session';
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safeFile + '.md')}`);
+    res.send(md);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 

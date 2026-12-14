@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { marked } from 'marked';
 import hljs from 'highlight.js';
+import { sanitizeHtml } from '../services/sanitizeHtml.ts';
 import 'highlight.js/styles/github-dark.css';
 import {
   Copy,
@@ -453,14 +454,19 @@ export const MessageCard: React.FC<MessageCardProps> = ({
     return parseExecutionError(cleanContent || '', message.status);
   }, [isUser, cleanContent, message.status]);
 
-  const markdownContent = parsedError ? parsedError.leadingContent : cleanContent;
+  const rawCleanContent = cleanContent;
+  const effectiveContent =
+    message.status === 'streaming' && rawCleanContent.trim() === 'Сессия была завершена или прервана.'
+      ? ''
+      : rawCleanContent;
+  const markdownContent = parsedError ? parsedError.leadingContent : effectiveContent;
 
   const htmlContent = useMemo(() => {
     if (isUser) return '';
     try {
       const normalized = normalizeChatFileUrls(markdownContent || '');
       const raw = marked.parse(normalized) as string;
-      return raw;
+      return sanitizeHtml(raw);
     } catch {
       return markdownContent || '';
     }

@@ -20,7 +20,9 @@ import {
   Trash2,
   Plus,
   MessageSquarePlus,
-  Quote
+  Quote,
+  ScrollText,
+  Download
 } from 'lucide-react';
 import { Project, ConversationDetail, AIEngine, SecretPayload, QueuedTurn, DraftAttachmentMeta } from '../types.ts';
 import { MessageCard } from './MessageCard.tsx';
@@ -31,7 +33,8 @@ import { computeSessionContext } from '../services/sessionContext.ts';
 import { BrandOrbitalLogo } from './BrandOrbitalLogo.tsx';
 import { QuotedSnippet, normalizeQuoteText } from '../services/messageQuotes.ts';
 import { wsClient } from '../services/websocket.ts';
-import { fetchSessionDraft, saveSessionDraft } from '../services/api.ts';
+import { fetchSessionDraft, saveSessionDraft, buildConversationExportUrl } from '../services/api.ts';
+import { GitChangesBar } from './GitChangesBar.tsx';
 
 interface ChatAreaProps {
   project: Project | null;
@@ -64,6 +67,7 @@ interface ChatAreaProps {
   isTerminalOpen?: boolean;
   onTogglePreview?: () => void;
   isPreviewOpen?: boolean;
+  onOpenPm2Logs?: () => void;
   isChatMode?: boolean;
   isReadOnlyMode?: boolean;
   scrollTrigger?: string;
@@ -82,7 +86,7 @@ interface ChatAreaProps {
   onEffortChange?: (effort: string) => void;
   onRefreshEngines?: () => void;
   isRefreshingEngines?: boolean;
-  restoredDraft?: { id: number; text: string } | null;
+  restoredDraft?: { id: number; text: string; mode?: 'replace' | 'append' } | null;
   queuedTurns?: QueuedTurn[];
   onRemoveQueuedTurn?: (itemId: string) => void;
   onEditQueuedTurn?: (item: QueuedTurn) => void;
@@ -117,6 +121,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   isTerminalOpen,
   onTogglePreview,
   isPreviewOpen,
+  onOpenPm2Logs,
   isChatMode,
   isReadOnlyMode = false,
   scrollTrigger = 'chat',
@@ -1003,7 +1008,34 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   <span className="hidden lg:inline">Превью</span>
                 </button>
               )}
+
+              {onOpenPm2Logs && (
+                <button
+                  type="button"
+                  data-testid="open-pm2-logs-btn"
+                  onClick={onOpenPm2Logs}
+                  className="flex items-center justify-center gap-1.5 p-1.5 sm:px-2 sm:py-1 rounded-lg hover:bg-white dark:hover:bg-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300 transition cursor-pointer shrink-0 active:scale-95"
+                  title="Логи и процессы PM2 проекта"
+                  aria-label="Логи PM2"
+                >
+                  <ScrollText className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-500" />
+                  <span className="hidden xl:inline">Логи</span>
+                </button>
+              )}
             </div>
+          )}
+
+          {conversation?.id && (
+            <a
+              href={buildConversationExportUrl(conversation.id)}
+              download
+              data-testid="export-conversation-btn"
+              className="flex items-center justify-center p-2 sm:p-1.5 rounded-lg text-zinc-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition cursor-pointer shrink-0 active:scale-95"
+              title="Экспортировать диалог в Markdown (.md)"
+              aria-label="Экспорт диалога в Markdown"
+            >
+              <Download className="w-4 h-4" />
+            </a>
           )}
 
           {onNewConversation && (
@@ -1258,6 +1290,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               <span className="w-2 h-2 rounded-full bg-indigo-500 animate-ping" />
             )}
           </button>
+        )}
+        {!isChat && (
+          <GitChangesBar
+            projectPath={conversation?.worktree_path || project?.path}
+            isRunning={isRunning}
+            isReadOnlyMode={isReadOnlyMode}
+          />
         )}
         <PromptInput
           onSend={onSendPrompt}

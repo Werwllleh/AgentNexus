@@ -39,6 +39,7 @@ import { LoginView } from './components/LoginView.tsx';
 import { AppSplashLoader } from './components/AppSplashLoader.tsx';
 import { DirectoryPickerModal } from './components/DirectoryPickerModal.tsx';
 import { ProjectFileExplorerModal } from './components/ProjectFileExplorerModal.tsx';
+import { Pm2LogsDrawer } from './components/Pm2LogsDrawer.tsx';
 import { CreateWorktreeModal } from './components/CreateWorktreeModal.tsx';
 import { TerminalDrawer } from './components/TerminalDrawer.tsx';
 import { WebPreviewDrawer } from './components/WebPreviewDrawer.tsx';
@@ -110,7 +111,7 @@ export const App: React.FC = () => {
       secret?: SecretPayload | null;
     };
   } | null>(null);
-  const [restoredDraft, setRestoredDraft] = useState<{ id: number; text: string } | null>(null);
+  const [restoredDraft, setRestoredDraft] = useState<{ id: number; text: string; mode?: 'replace' | 'append' } | null>(null);
   const [queuedTurns, setQueuedTurns] = useState<QueuedTurn[]>([]);
   const [composerNotice, setComposerNotice] = useState<{
     id: number;
@@ -166,6 +167,7 @@ export const App: React.FC = () => {
   const [isCreateWorktreeOpen, setIsCreateWorktreeOpen] = useState(false);
   const [isTerminalOpen, setIsTerminalOpen] = useState(false);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [isPm2LogsOpen, setIsPm2LogsOpen] = useState(false);
   const lastNonProfileModeRef = useRef<'projects' | 'chat'>('projects');
   const [meTab, setMeTab] = useState<'profile' | 'users' | 'accounts' | 'sessions' | 'stats' | 'audit'>(
     () => initialRouteRef.current.meTab || (initialRouteRef.current.adminTab || 'profile')
@@ -2481,6 +2483,11 @@ export const App: React.FC = () => {
         isTerminalOpen={isTerminalOpen}
         onTogglePreview={canUsePreview ? () => setIsPreviewOpen((prev) => !prev) : undefined}
         isPreviewOpen={isPreviewOpen}
+        onOpenPm2Logs={
+          currentUser?.isSuperAdmin || canUseTerminal
+            ? () => setIsPm2LogsOpen(true)
+            : undefined
+        }
         isChatMode={appMode === 'chat'}
         isReadOnlyMode={isReadOnlyProjects}
         scrollTrigger={mobileView}
@@ -2511,8 +2518,9 @@ export const App: React.FC = () => {
         onOpenAdminAccounts={
           currentUser?.isSuperAdmin
             ? () => {
-                setAdminInitialTab('accounts');
-                setAppMode('admin');
+                lastNonProfileModeRef.current = appMode === 'chat' ? 'chat' : 'projects';
+                setMeTab('accounts');
+                setAppMode('profile');
               }
             : undefined
         }
@@ -2548,6 +2556,23 @@ export const App: React.FC = () => {
         worktreeBranch={conversationDetail?.worktree_branch}
         isOpen={isProjectFilesOpen}
         onClose={() => setIsProjectFilesOpen(false)}
+        onInsertIntoComposer={(snippet) => {
+          setRestoredDraft({ id: Date.now() + Math.random(), text: snippet, mode: 'append' });
+          setIsProjectFilesOpen(false);
+          setMobileView('chat');
+        }}
+      />
+
+      <Pm2LogsDrawer
+        isOpen={isPm2LogsOpen}
+        onClose={() => setIsPm2LogsOpen(false)}
+        projectId={selectedProject?.id ?? null}
+        projectName={selectedProject?.name}
+        onSendErrorToAgent={(snippet) => {
+          setRestoredDraft({ id: Date.now() + Math.random(), text: snippet, mode: 'append' });
+          setIsPm2LogsOpen(false);
+          setMobileView('chat');
+        }}
       />
 
       <CreateWorktreeModal

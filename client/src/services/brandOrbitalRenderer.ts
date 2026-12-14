@@ -662,7 +662,8 @@ export function renderBrandOrbitalFrame({
   const isLoader = variant === 'loader';
   const isHero = variant === 'hero';
   const orbits = isLoader ? LOADER_ORBITS : HERO_ORBITS;
-  const segCount = isHero ? 88 : variant === 'badge' ? 56 : 40;
+  const isBadge = (variant as string) === 'badge';
+  const segCount = isHero ? 88 : isBadge ? 56 : 40;
   const t = animated ? timeSec : 0;
 
   // Глобальный 3D-наклон сцены (центр 0,0,0 строго закреплён в cx,cy!)
@@ -686,7 +687,7 @@ export function renderBrandOrbitalFrame({
   const drawQueue: DrawItem[] = [];
   const baseRingWidth = isLoader
     ? Math.max(1.35, size * 0.056)
-    : variant === 'badge'
+    : isBadge
       ? Math.max(1.35, size * 0.036)
       : Math.max(2.3, size * 0.030);
 

@@ -14,8 +14,8 @@
 - `server/src/auth.js`, `rbac.js`, `adminRoutes.js`, `accountManager.js` — авторизация, роли, администрирование и мультиаккаунты подписок (`agy`, `claude`, `openai`)
 - `server/src/guardrails.js`, `projectScopeGuard.js` — защита границ проектов и безопасности
 - `server/src/projectManager.js`, `fileExplorer.js`, `terminalManager.js`, `pty_bridge.py`, `worktreeManager.js`, `versionManager.js`, `devPreview.js` — работа с проектами, файлами, PTY-терминалом и git worktree
-- `server/src/db.js`, `tokenStatsManager.js`, `documentExporter.js`, `systemMetrics.js`, `telegramBot.js`, `jokesManager.js`, `envLoader.js` — БД и UX-телеметрия, аналитика расхода токенов (`agy`), экспорт документов песочницы (`.pptx`/`.docx`/`.xlsx`), метрики сервера, Telegram-бот и автопополняемая коллекция статусов (`/api/jokes`)
-- `client/src/` — React UI (`App.tsx`, `components/`, `services/`, `types.ts`, `index.css`); SPA-роуты: `/chat`, `/projects`, `/projects/<id>`, `/admin`, `/s/<uuid>`
+- `server/src/db.js`, `tokenStatsManager.js`, `documentExporter.js`, `systemMetrics.js`, `pm2Manager.js`, `voiceTranscriber.js`, `telegramBot.js`, `jokesManager.js`, `envLoader.js` — БД и UX-телеметрия, аналитика расхода токенов (`agy`), экспорт документов песочницы (`.pptx`/`.docx`/`.xlsx`), метрики сервера, логи/процессы PM2, транскрибация голоса (`Hydrogen`), Telegram-бот и автопополняемая коллекция статусов (`/api/jokes`)
+- `client/src/` — React UI (`App.tsx`, `components/`, `services/`, `types.ts`, `index.css`); SPA-роуты: `/chat`, `/projects`, `/projects/<id>`, `/me`, `/me/<tab>`, `/s/<uuid>`
 - `tests/` — автотесты и общий серверный хелпер `playwrightHelper.mjs` (глобальный Playwright + `~/.playwright-browsers`)
 
 ## Основные команды

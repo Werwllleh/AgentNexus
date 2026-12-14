@@ -480,11 +480,241 @@ export async function uploadProjectFile(
   });
 }
 
+export async function moveProjectEntry(
+  sourcePath: string,
+  targetDirPath: string
+): Promise<{ success: boolean; moved: boolean; from: string; to: string; name: string }> {
+  return request('/api/fs/move', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sourcePath, targetDirPath }),
+  });
+}
+
 export async function deleteProjectFile(
   filePath: string
 ): Promise<{ success: boolean; deleted: boolean; path: string; name: string }> {
   return request(`/api/fs/file?path=${encodeURIComponent(filePath)}`, {
     method: 'DELETE',
+  });
+}
+
+export async function saveProjectFile(
+  filePath: string,
+  content: string
+): Promise<{ success: boolean; saved: boolean; path: string; name: string; size: number }> {
+  return request('/api/fs/file', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: filePath, content }),
+  });
+}
+
+export async function createProjectEntry(
+  dirPath: string,
+  name: string,
+  isDirectory = false
+): Promise<{ success: boolean; created: boolean; path: string; name: string; isDirectory: boolean }> {
+  return request('/api/fs/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dirPath, name, isDirectory }),
+  });
+}
+
+export async function renameProjectEntry(
+  sourcePath: string,
+  newName: string
+): Promise<{ success: boolean; renamed: boolean; from: string; to: string; name: string }> {
+  return request('/api/fs/rename', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sourcePath, newName }),
+  });
+}
+
+export interface ProjectSearchFileItem {
+  name: string;
+  path: string;
+  relativePath: string;
+  isDirectory: boolean;
+}
+
+export async function searchProjectFilesApi(
+  projectPath: string,
+  q = '',
+  limit = 40
+): Promise<ProjectSearchFileItem[]> {
+  try {
+    const res = await request(
+      `/api/fs/search?path=${encodeURIComponent(projectPath)}&q=${encodeURIComponent(q)}&limit=${limit}`,
+      {},
+      { silent: true }
+    );
+    return Array.isArray(res?.items) ? res.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface ProjectGrepMatch {
+  relativePath: string;
+  path: string;
+  name: string;
+  line: number;
+  preview: string;
+}
+
+export async function grepProjectCodeApi(
+  projectPath: string,
+  q: string,
+  limit = 60
+): Promise<ProjectGrepMatch[]> {
+  try {
+    const res = await request(
+      `/api/fs/grep?path=${encodeURIComponent(projectPath)}&q=${encodeURIComponent(q)}&limit=${limit}`,
+      {},
+      { silent: true }
+    );
+    return Array.isArray(res?.matches) ? res.matches : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchGitFileDiff(
+  projectPath: string,
+  file: string
+): Promise<{ file: string; diff: string }> {
+  return request(
+    `/api/fs/git-diff-file?path=${encodeURIComponent(projectPath)}&file=${encodeURIComponent(file)}`
+  );
+}
+
+export async function checkoutGitFile(
+  projectPath: string,
+  file: string
+): Promise<{ success: boolean; reverted: boolean; file: string }> {
+  return request('/api/git/checkout-file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: projectPath, file }),
+  });
+}
+
+export interface Pm2ProcessInfo {
+  id: number;
+  name: string;
+  status: string;
+  cpu: number;
+  memoryBytes: number;
+  uptimeMs: number;
+  restarts: number;
+  cwd: string;
+  script: string;
+  outLogPath: string;
+  errLogPath: string;
+  belongsToProject: boolean;
+}
+
+export async function fetchPm2Processes(projectId?: string | null): Promise<Pm2ProcessInfo[]> {
+  try {
+    const q = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+    const res = await request(`/api/pm2/processes${q}`, {}, { silent: true });
+    return Array.isArray(res?.processes) ? res.processes : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchPm2Logs(
+  name: string,
+  lines = 120
+): Promise<{ name: string; status: string; outLines: string[]; errLines: string[] }> {
+  return request(`/api/pm2/logs?name=${encodeURIComponent(name)}&lines=${lines}`);
+}
+
+export async function restartPm2ProcessApi(
+  name: string
+): Promise<{ success: boolean; name?: string; error?: string; isSelfHost?: boolean }> {
+  return request('/api/pm2/restart', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+}
+
+export interface SavedPromptTemplate {
+  id: string;
+  title: string;
+  slashCommand: string;
+  content: string;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export async function fetchSavedPrompts(): Promise<SavedPromptTemplate[]> {
+  try {
+    const res = await request('/api/prompts', {}, { silent: true });
+    return Array.isArray(res?.prompts) ? res.prompts : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function savePromptTemplate(payload: {
+  id?: string;
+  title: string;
+  slashCommand?: string;
+  content: string;
+}): Promise<{ success: boolean; prompt: SavedPromptTemplate }> {
+  return request('/api/prompts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deletePromptTemplate(id: string): Promise<{ success: boolean }> {
+  return request(`/api/prompts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export interface MessageSearchHit {
+  messageId: string;
+  conversationId: string;
+  agyId?: string | null;
+  projectId: string;
+  conversationTitle: string;
+  role: 'user' | 'assistant';
+  snippet: string;
+  createdAt: number;
+}
+
+export async function searchMessagesApi(q: string, limit = 30): Promise<MessageSearchHit[]> {
+  try {
+    const res = await request(
+      `/api/search/messages?q=${encodeURIComponent(q)}&limit=${limit}`,
+      {},
+      { silent: true }
+    );
+    return Array.isArray(res?.results) ? res.results : [];
+  } catch {
+    return [];
+  }
+}
+
+export function buildConversationExportUrl(conversationId: string): string {
+  return `${BASE_URL}/api/conversations/${encodeURIComponent(conversationId)}/export`;
+}
+
+export async function transcribeVoiceAudioApi(
+  audioBase64: string,
+  mimeType = 'audio/webm'
+): Promise<{ success: boolean; text: string; model?: string; error?: string }> {
+  return request('/api/voice/transcribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ audioBase64, mimeType }),
   });
 }
 

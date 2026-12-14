@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { marked } from 'marked';
+import { sanitizeHtml } from '../services/sanitizeHtml.ts';
 import {
   FileText,
   Cloud,
@@ -178,9 +179,9 @@ export const InlineDocCard: React.FC<InlineDocCardProps> = ({ src, filename }) =
 
   const renderedHtml = useMemo(() => {
     try {
-      return marked.parse(content || '') as string;
+      return sanitizeHtml(marked.parse(content || '') as string);
     } catch {
-      return content;
+      return sanitizeHtml(content || '');
     }
   }, [content]);
 

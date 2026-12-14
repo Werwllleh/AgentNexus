@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { marked } from 'marked';
+import { sanitizeHtml } from '../services/sanitizeHtml.ts';
 import {
   X,
   FileText,
@@ -90,9 +91,9 @@ export const MarkdownViewerModal: React.FC<MarkdownViewerModalProps> = ({
   const renderedHtml = useMemo(() => {
     if (!content) return '';
     try {
-      return marked.parse(content) as string;
+      return sanitizeHtml(marked.parse(content) as string);
     } catch {
-      return content;
+      return sanitizeHtml(content);
     }
   }, [content]);
 

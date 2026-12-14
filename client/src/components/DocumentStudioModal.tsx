@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { marked } from 'marked';
+import { sanitizeHtml } from '../services/sanitizeHtml.ts';
 import {
   X,
   Download,
@@ -380,9 +381,9 @@ export const DocumentStudioModal: React.FC<DocumentStudioModalProps> = ({
   const renderedDocHtml = useMemo(() => {
     if (kind !== 'doc') return '';
     try {
-      return marked.parse(docText || '') as string;
+      return sanitizeHtml(marked.parse(docText || '') as string);
     } catch {
-      return docText;
+      return sanitizeHtml(docText || '');
     }
   }, [kind, docText]);
 

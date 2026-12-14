@@ -48,6 +48,7 @@ import { getActiveJokes, loadServerJokes, pickNextJokeIndex } from '../services/
 import { BrandOrbitalLogo } from './BrandOrbitalLogo.tsx';
 import { AgentStatusWaveBg } from './AgentStatusWaveBg.tsx';
 import { BottomSheet } from './BottomSheet.tsx';
+import { AtMentionPopup, SlashTemplatesPopup, VoiceInputButton } from './ComposerPopovers.tsx';
 import { QuotedSnippet, formatQuotedPrompt } from '../services/messageQuotes.ts';
 
 interface LocalAttachment {
@@ -107,7 +108,7 @@ interface PromptInputProps {
   projects?: Project[];
   selectedProjectId?: string | null;
   onSelectProject?: (projectId: string) => void;
-  restoredDraft?: { id: number; text: string } | null;
+  restoredDraft?: { id: number; text: string; mode?: 'replace' | 'append' } | null;
   queuedTurns?: QueuedTurn[];
   onRemoveQueuedTurn?: (itemId: string) => void;
   onEditQueuedTurn?: (item: QueuedTurn) => void;
@@ -249,6 +250,9 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   const [typedJokeText, setTypedJokeText] = useState<string>('');
   const [isJokeTyping, setIsJokeTyping] = useState<boolean>(false);
   const [showContextPopover, setShowContextPopover] = useState(false);
+  const [atMentionQuery, setAtMentionQuery] = useState<string | null>(null);
+  const [slashPopupOpen, setSlashPopupOpen] = useState(false);
+  const [slashFilter, setSlashFilter] = useState('');
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [sendOriginalPhoto, setSendOriginalPhoto] = useState(false);
   const [isComposerExpanded, setIsComposerExpanded] = useState(false);
@@ -523,9 +527,84 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       const next = prev.filter((a) => presentIds.has(a.id));
       return next.length === prev.length ? prev : next;
     });
+
+    // Detect @file mention at end of text (in Projects mode)
+    if (!isChatMode && projectPath) {
+      const atMatch = plainText.match(/(?:^|\s)@([^\s@]{0,60})$/);
+      if (atMatch) {
+        setAtMentionQuery(atMatch[1] || '');
+      } else {
+        setAtMentionQuery(null);
+      }
+    } else {
+      setAtMentionQuery(null);
+    }
+
+    // Detect /slash command at start of text
+    const slashMatch = plainText.match(/^\/([^\s/]{0,32})$/);
+    if (slashMatch) {
+      setSlashPopupOpen(true);
+      setSlashFilter(slashMatch[1] || '');
+    } else if (slashPopupOpen && !plainText.startsWith('/')) {
+      setSlashPopupOpen(false);
+      setSlashFilter('');
+    }
   };
 
-  // Restore prompt text synchronously before paint if user cancelled a mismatch confirmation
+  const handleSelectAtMention = (relativePath: string) => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const { plainText } = serializeEditor(el);
+    const replaced = plainText.replace(/(^|\s)@([^\s@]{0,60})$/, `$1${relativePath} `);
+    setEditorPlainText(replaced);
+    setAtMentionQuery(null);
+    setTimeout(() => {
+      el.focus();
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      } catch {
+        // ignore
+      }
+    }, 10);
+  };
+
+  const handleSelectSlashTemplate = (templateContent: string) => {
+    const el = textareaRef.current;
+    setSlashPopupOpen(false);
+    setSlashFilter('');
+    if (!el) return;
+    setEditorPlainText(templateContent);
+    setTimeout(() => {
+      el.focus();
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      } catch {
+        // ignore
+      }
+    }, 10);
+  };
+
+  const handleVoiceTranscript = (transcript: string) => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const { plainText } = serializeEditor(el);
+    const needsSpace = plainText.length > 0 && !/\s$/.test(plainText);
+    el.appendChild(document.createTextNode((needsSpace ? ' ' : '') + transcript));
+    syncEditorState();
+    el.focus();
+  };
+
+  // Restore or append prompt text synchronously before paint (e.g. mismatch cancel or insert file path from File Explorer)
   const lastRestoredDraftIdRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (
@@ -534,12 +613,32 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       restoredDraft.id !== lastRestoredDraftIdRef.current
     ) {
       lastRestoredDraftIdRef.current = restoredDraft.id;
-      setEditorPlainText(restoredDraft.text);
+      if (restoredDraft.mode === 'append' && textareaRef.current) {
+        const el = textareaRef.current;
+        const { plainText } = serializeEditor(el);
+        const needsLeadingSpace = plainText.length > 0 && !/\s$/.test(plainText);
+        const chunk = (needsLeadingSpace ? ' ' : '') + restoredDraft.text;
+        el.appendChild(document.createTextNode(chunk));
+        syncEditorState();
+      } else {
+        setEditorPlainText(restoredDraft.text);
+      }
       setTimeout(() => {
-        if (textareaRef.current) {
-          textareaRef.current.focus();
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          try {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            range.collapse(false);
+            const sel = window.getSelection();
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+          } catch {
+            // ignore
+          }
         }
-      }, 20);
+      }, 25);
     }
   }, [restoredDraft]);
 
@@ -1873,6 +1972,23 @@ export const PromptInput: React.FC<PromptInputProps> = ({
             }`}
           />
 
+          {/* @-file Mentions & /Slash Templates Popovers */}
+          <AtMentionPopup
+            projectPath={!isChatMode ? projectPath : undefined}
+            query={atMentionQuery}
+            onSelect={handleSelectAtMention}
+            onClose={() => setAtMentionQuery(null)}
+          />
+          <SlashTemplatesPopup
+            isOpen={slashPopupOpen}
+            filterQuery={slashFilter}
+            onSelect={handleSelectSlashTemplate}
+            onClose={() => {
+              setSlashPopupOpen(false);
+              setSlashFilter('');
+            }}
+          />
+
           {/* Top-right compact controls: expand height & clear */}
           <div className="absolute top-2.5 right-2.5 flex items-center gap-0.5">
             {(prompt.length > 0 || attachments.length > 0) && (
@@ -2004,6 +2120,23 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                       <span>{sendOriginalPhoto ? 'вкл' : 'без сжатия'}</span>
                       {sendOriginalPhoto && <Check className="w-3.5 h-3.5 text-indigo-500" />}
                     </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="open-slash-templates-btn"
+                    onClick={() => {
+                      setShowPlusMenu(false);
+                      setSlashFilter('');
+                      setSlashPopupOpen(true);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-left transition cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 font-medium text-zinc-800 dark:text-zinc-100">
+                      <Sparkles className="w-4 h-4 text-indigo-500 shrink-0" />
+                      <span>Шаблоны и команды</span>
+                    </span>
+                    <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0">/</span>
                   </button>
 
                   {!isChatMode && (
@@ -2498,6 +2631,10 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                 </div>
               );
             })()}
+            <VoiceInputButton
+              disabled={disabled || isUploading}
+              onTranscript={handleVoiceTranscript}
+            />
             {isRunning ? (() => {
               const isBusy = Boolean(disabled || isUploading || isEnqueueing);
               return (

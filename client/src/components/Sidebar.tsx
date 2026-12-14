@@ -16,9 +16,11 @@ import {
   Archive,
   ArchiveRestore,
   MoreHorizontal,
-  Pin
+  Pin,
+  MessageSquare
 } from 'lucide-react';
 import { Project, Conversation } from '../types.ts';
+import { searchMessagesApi, MessageSearchHit } from '../services/api.ts';
 import { buildSessionHref, buildSessionAbsoluteUrl } from '../services/sessionUrl.ts';
 import {
   SessionContextMenu,
@@ -101,12 +103,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ convId: string; x: number; y: number } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [messageSearchHits, setMessageSearchHits] = useState<MessageSearchHit[]>([]);
+  const [isSearchingMessages, setIsSearchingMessages] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg((prev) => (prev === msg ? null : prev)), 2200);
   };
+
+  // Debounced full-text message search across conversations
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 2) {
+      setMessageSearchHits([]);
+      setIsSearchingMessages(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsSearchingMessages(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const hits = await searchMessagesApi(trimmed, 20);
+        if (!cancelled) {
+          setMessageSearchHits(hits);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsSearchingMessages(false);
+        }
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery]);
 
   // Ctrl+K focuses sidebar search
   useEffect(() => {
@@ -503,6 +537,68 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
+  const handleMessageHitClick = (hit: MessageSearchHit) => {
+    if (hit.projectId && hit.projectId !== selectedProjectId) {
+      onSelectProject(hit.projectId);
+    }
+    onSelectConversation(hit.conversationId);
+    onCloseMobile?.();
+  };
+
+  const trimmedSearchQuery = searchQuery.trim();
+  const shouldShowMessageSearchBlock =
+    trimmedSearchQuery.length >= 2 && (isSearchingMessages || messageSearchHits.length > 0);
+
+  const messageSearchBlock = shouldShowMessageSearchBlock ? (
+    <div
+      data-testid="sidebar-message-search-results"
+      className="pt-2 mt-2 border-t border-zinc-200/80 dark:border-white/10 space-y-1.5"
+    >
+      <div className="px-2 py-0.5 flex items-center justify-between gap-1.5 text-[10.5px] font-semibold text-zinc-500 dark:text-zinc-400">
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          <MessageSquare className="w-3 h-3 text-indigo-500 shrink-0" />
+          <span className="truncate">
+            Совпадения в сообщениях ({messageSearchHits.length})
+          </span>
+        </span>
+        {isSearchingMessages && (
+          <Loader2 className="w-3 h-3 text-indigo-500 animate-spin shrink-0" />
+        )}
+      </div>
+
+      {messageSearchHits.length > 0 && (
+        <div className="space-y-1">
+          {messageSearchHits.map((hit) => (
+            <button
+              key={hit.messageId}
+              type="button"
+              onClick={() => handleMessageHitClick(hit)}
+              className="w-full text-left px-2.5 py-2 rounded-xl border border-zinc-200/70 dark:border-white/10 bg-white/80 dark:bg-zinc-900/60 hover:bg-indigo-50/70 dark:hover:bg-indigo-500/10 hover:border-indigo-300/70 dark:hover:border-indigo-500/30 transition cursor-pointer space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <span className="text-[12px] font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                  {hit.conversationTitle || 'Новый диалог'}
+                </span>
+                <span
+                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                    hit.role === 'user'
+                      ? 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                      : 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                  }`}
+                >
+                  {hit.role === 'user' ? 'Вы' : 'Агент'}
+                </span>
+              </div>
+              <div className="text-[11.5px] leading-snug text-zinc-500 dark:text-zinc-400 line-clamp-2 break-words">
+                {hit.snippet}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  ) : null;
+
   return (
     <>
       {/* Mobile Backdrop */}
@@ -782,7 +878,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
 
-          {isLoadingConversations && filteredConversations.length === 0 ? (
+          {isLoadingConversations && filteredConversations.length === 0 && !shouldShowMessageSearchBlock ? (
             <div data-testid="sidebar-sessions-skeleton" className="space-y-2 py-1 px-1">
               {[0, 1, 2, 3].map((i) => (
                 <div key={i} className="p-2.5 rounded-xl bg-zinc-100/70 dark:bg-white/[0.03] space-y-1.5 animate-pulse">
@@ -792,15 +888,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ))}
             </div>
           ) : filteredConversations.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center text-center px-3 py-6 text-zinc-400 dark:text-zinc-500 text-xs">
-              {isRecentScope ? (
-                <span>Нет недавних сессий</span>
-              ) : appMode === 'projects' && !selectedProjectId ? (
-                <span>Выберите проект выше</span>
-              ) : (
-                <span>Нет сессий в этом проекте</span>
-              )}
-            </div>
+            shouldShowMessageSearchBlock ? (
+              <div
+                data-testid="conversations-list-container"
+                className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5 overscroll-contain"
+              >
+                <div className="px-2 py-2 text-center text-zinc-400 dark:text-zinc-500 text-xs">
+                  {isRecentScope ? (
+                    <span>Нет совпадений среди недавних сессий</span>
+                  ) : appMode === 'projects' && !selectedProjectId ? (
+                    <span>Выберите проект выше</span>
+                  ) : (
+                    <span>Нет совпадений по названиям сессий</span>
+                  )}
+                </div>
+                {messageSearchBlock}
+              </div>
+            ) : (
+              <div className="flex-1 flex items-center justify-center text-center px-3 py-6 text-zinc-400 dark:text-zinc-500 text-xs">
+                {isRecentScope ? (
+                  <span>Нет недавних сессий</span>
+                ) : appMode === 'projects' && !selectedProjectId ? (
+                  <span>Выберите проект выше</span>
+                ) : (
+                  <span>Нет сессий в этом проекте</span>
+                )}
+              </div>
+            )
           ) : isRecentScope ? (
             <div
               data-testid="conversations-list-container"
@@ -818,6 +932,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {reviewedList.map(renderConvItem)}
                 </div>
               )}
+              {messageSearchBlock}
             </div>
           ) : (
             <div
@@ -869,6 +984,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {filteredConversations.map(renderConvItem)}
                 </div>
               )}
+
+              {messageSearchBlock}
             </div>
           )}
         </div>

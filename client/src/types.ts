@@ -538,6 +538,9 @@ export interface FileContentResponse {
   content: string;
   isBinary?: boolean;
   isImage?: boolean;
+  isVideo?: boolean;
+  isAudio?: boolean;
+  isPdf?: boolean;
   mimeType?: string;
 }
 

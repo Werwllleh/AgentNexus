@@ -192,6 +192,18 @@ db.exec(`
     PRIMARY KEY (user_id, conversation_id)
   );
 
+  CREATE TABLE IF NOT EXISTS saved_prompts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    slash_command TEXT,
+    content TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_saved_prompts_user ON saved_prompts(user_id);
+
   CREATE INDEX IF NOT EXISTS idx_conversations_proj ON conversations(project_id);
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
   CREATE INDEX IF NOT EXISTS idx_steps_msg ON steps(message_id);
@@ -1432,5 +1444,112 @@ export const dbRepo = {
       String(userId),
       String(conversationId)
     );
+  },
+
+  // --- Saved User Prompt Templates / Slash Commands ---
+  listSavedPrompts(userId) {
+    if (!userId) return [];
+    return db
+      .prepare('SELECT id, title, slash_command AS slashCommand, content, created_at AS createdAt, updated_at AS updatedAt FROM saved_prompts WHERE user_id = ? ORDER BY updated_at DESC')
+      .all(String(userId));
+  },
+
+  upsertSavedPrompt(userId, { id, title, slashCommand = '', content }) {
+    if (!userId || !title || !content) throw new Error('Название и текст шаблона обязательны');
+    const uid = String(userId);
+    const now = Date.now();
+    const promptId = id ? String(id) : `prm-${now}-${Math.random().toString(36).slice(2, 7)}`;
+    const safeTitle = String(title).trim().slice(0, 80);
+    const safeSlash = String(slashCommand || '')
+      .trim()
+      .replace(/^\/+/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .toLowerCase()
+      .slice(0, 32);
+    const safeContent = String(content).trim().slice(0, 10000);
+
+    db.prepare(`
+      INSERT INTO saved_prompts (id, user_id, title, slash_command, content, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        slash_command = excluded.slash_command,
+        content = excluded.content,
+        updated_at = excluded.updated_at
+      WHERE saved_prompts.user_id = excluded.user_id
+    `).run(promptId, uid, safeTitle, safeSlash, safeContent, now, now);
+
+    return { id: promptId, title: safeTitle, slashCommand: safeSlash, content: safeContent, updatedAt: now };
+  },
+
+  deleteSavedPrompt(userId, id) {
+    if (!userId || !id) return false;
+    const info = db
+      .prepare('DELETE FROM saved_prompts WHERE id = ? AND user_id = ?')
+      .run(String(id), String(userId));
+    return info.changes > 0;
+  },
+
+  // --- Full-text Message Search (RBAC-scoped) ---
+  searchMessages({ query, allowedProjectIds = null, userId = null, isSuperAdmin = false, limit = 30 }) {
+    const q = String(query || '').trim();
+    if (q.length < 2) return [];
+    const maxLimit = Math.min(60, Math.max(5, Number(limit) || 30));
+    const pattern = `%${q}%`;
+
+    const where = ['(m.content LIKE ? OR c.title LIKE ?)'];
+    const params = [pattern, pattern];
+
+    if (!isSuperAdmin) {
+      if (Array.isArray(allowedProjectIds) && allowedProjectIds.length > 0) {
+        const placeholders = allowedProjectIds.map(() => '?').join(',');
+        where.push(`(c.project_id IN (${placeholders}) OR c.owner_user_id = ?)`);
+        params.push(...allowedProjectIds, String(userId || ''));
+      } else {
+        where.push('c.owner_user_id = ?');
+        params.push(String(userId || ''));
+      }
+    }
+
+    const rows = db
+      .prepare(`
+        SELECT
+          m.id AS messageId,
+          m.conversation_id AS conversationId,
+          m.role AS role,
+          m.content AS content,
+          m.created_at AS createdAt,
+          c.title AS conversationTitle,
+          c.project_id AS projectId,
+          c.agy_id AS agyId
+        FROM messages m
+        INNER JOIN conversations c ON c.id = m.conversation_id
+        WHERE ${where.join(' AND ')}
+        ORDER BY m.created_at DESC
+        LIMIT ?
+      `)
+      .all(...params, maxLimit);
+
+    const qLower = q.toLowerCase();
+    return rows.map((r) => {
+      const text = String(r.content || '').replace(/\s+/g, ' ').trim();
+      const idx = text.toLowerCase().indexOf(qLower);
+      let snippet = text.slice(0, 140);
+      if (idx >= 0) {
+        const start = Math.max(0, idx - 45);
+        const end = Math.min(text.length, idx + q.length + 85);
+        snippet = (start > 0 ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
+      }
+      return {
+        messageId: r.messageId,
+        conversationId: r.conversationId,
+        agyId: r.agyId || null,
+        projectId: r.projectId,
+        conversationTitle: r.conversationTitle || 'Без названия',
+        role: r.role,
+        snippet,
+        createdAt: r.createdAt
+      };
+    });
   }
 };
