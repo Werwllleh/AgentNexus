@@ -27,7 +27,7 @@ export interface ProjectMismatchInfo {
 }
 
 export type AppMode = 'projects' | 'chat' | 'admin' | 'profile';
-export type AdminTab = 'users' | 'accounts' | 'sessions' | 'stats' | 'audit';
+export type AdminTab = 'users' | 'accounts' | 'gateway' | 'sessions' | 'stats' | 'audit';
 export type MeTab = 'profile' | AdminTab;
 
 export interface DraftAttachmentMeta {

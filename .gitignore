@@ -17,6 +17,7 @@ server/data/auth.json
 server/data/backups/
 server/data/chats/
 server/data/accounts/
+server/data/api_workspaces/
 server/data/.account_key
 tests/screenshots/
 __pycache__/

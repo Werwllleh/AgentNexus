@@ -202,7 +202,42 @@ db.exec(`
     updated_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS api_gateway_keys (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    project_id TEXT,
+    key_prefix TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    allowed_models TEXT NOT NULL DEFAULT '[]',
+    default_model TEXT,
+    rate_limit_rpm INTEGER NOT NULL DEFAULT 30,
+    daily_request_limit INTEGER,
+    doc_updated_at INTEGER,
+    total_requests INTEGER NOT NULL DEFAULT 0,
+    total_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    total_completion_tokens INTEGER NOT NULL DEFAULT 0,
+    last_used_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS api_gateway_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    status_code INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT,
+    created_at INTEGER NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_saved_prompts_user ON saved_prompts(user_id);
+  CREATE INDEX IF NOT EXISTS idx_api_gateway_keys_hash ON api_gateway_keys(key_hash);
+  CREATE INDEX IF NOT EXISTS idx_api_gateway_logs_key_ts ON api_gateway_logs(key_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_api_gateway_logs_ts ON api_gateway_logs(created_at);
 
   CREATE INDEX IF NOT EXISTS idx_conversations_proj ON conversations(project_id);
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
@@ -1551,5 +1586,221 @@ export const dbRepo = {
         createdAt: r.createdAt
       };
     });
+  },
+
+  // --- AI Gateway API Keys & Logs ---
+  listGatewayKeys() {
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const dayStartMs = startOfDay.getTime();
+
+    const rows = db
+      .prepare(`
+        SELECT k.*,
+          (
+            SELECT COUNT(*) FROM api_gateway_logs l
+            WHERE l.key_id = k.id AND l.created_at >= ?
+          ) AS daily_requests
+        FROM api_gateway_keys k
+        ORDER BY k.created_at DESC
+      `)
+      .all(dayStartMs);
+
+    return rows;
+  },
+
+  getGatewayKeyById(id) {
+    if (!id) return null;
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const dayStartMs = startOfDay.getTime();
+    return (
+      db
+        .prepare(`
+          SELECT k.*,
+            (
+              SELECT COUNT(*) FROM api_gateway_logs l
+              WHERE l.key_id = k.id AND l.created_at >= ?
+            ) AS daily_requests
+          FROM api_gateway_keys k
+          WHERE k.id = ?
+        `)
+        .get(dayStartMs, String(id)) || null
+    );
+  },
+
+  getGatewayKeyByHash(keyHash) {
+    if (!keyHash) return null;
+    return db.prepare('SELECT * FROM api_gateway_keys WHERE key_hash = ?').get(String(keyHash)) || null;
+  },
+
+  getGatewayDailyRequestCount(keyId) {
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const row = db
+      .prepare('SELECT COUNT(*) AS cnt FROM api_gateway_logs WHERE key_id = ? AND created_at >= ?')
+      .get(String(keyId), startOfDay.getTime());
+    return Number(row?.cnt || 0);
+  },
+
+  createGatewayKey({
+    id,
+    name,
+    projectId = null,
+    keyPrefix,
+    keyHash,
+    allowedModels = [],
+    defaultModel = null,
+    rateLimitRpm = 30,
+    dailyRequestLimit = null,
+    docUpdatedAt = null
+  }) {
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO api_gateway_keys (
+        id, name, project_id, key_prefix, key_hash, is_active,
+        allowed_models, default_model, rate_limit_rpm, daily_request_limit,
+        doc_updated_at, total_requests, total_prompt_tokens, total_completion_tokens,
+        last_used_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 0, 0, 0, NULL, ?, ?)
+    `).run(
+      String(id),
+      String(name).trim(),
+      projectId ? String(projectId).trim() : null,
+      String(keyPrefix),
+      String(keyHash),
+      JSON.stringify(Array.isArray(allowedModels) ? allowedModels : []),
+      defaultModel ? String(defaultModel).trim() : null,
+      Math.max(1, Math.min(600, Number(rateLimitRpm) || 30)),
+      dailyRequestLimit !== null && dailyRequestLimit !== undefined && Number(dailyRequestLimit) > 0
+        ? Math.floor(Number(dailyRequestLimit))
+        : null,
+      docUpdatedAt || now,
+      now,
+      now
+    );
+    return this.getGatewayKeyById(id);
+  },
+
+  updateGatewayKey(id, patch = {}) {
+    const existing = this.getGatewayKeyById(id);
+    if (!existing) return null;
+
+    const now = Date.now();
+    const sets = ['updated_at = ?'];
+    const params = [now];
+
+    if (typeof patch.name === 'string' && patch.name.trim()) {
+      sets.push('name = ?');
+      params.push(patch.name.trim().slice(0, 120));
+    }
+    if (patch.projectId !== undefined) {
+      sets.push('project_id = ?');
+      params.push(patch.projectId ? String(patch.projectId).trim() : null);
+    }
+    if (typeof patch.isActive === 'boolean') {
+      sets.push('is_active = ?');
+      params.push(patch.isActive ? 1 : 0);
+    }
+    if (Array.isArray(patch.allowedModels)) {
+      sets.push('allowed_models = ?');
+      params.push(JSON.stringify(patch.allowedModels));
+    }
+    if (patch.defaultModel !== undefined) {
+      sets.push('default_model = ?');
+      params.push(patch.defaultModel ? String(patch.defaultModel).trim() : null);
+    }
+    if (patch.rateLimitRpm !== undefined) {
+      sets.push('rate_limit_rpm = ?');
+      params.push(Math.max(1, Math.min(600, Number(patch.rateLimitRpm) || 30)));
+    }
+    if (patch.dailyRequestLimit !== undefined) {
+      const lim =
+        patch.dailyRequestLimit !== null && patch.dailyRequestLimit !== '' && Number(patch.dailyRequestLimit) > 0
+          ? Math.floor(Number(patch.dailyRequestLimit))
+          : null;
+      sets.push('daily_request_limit = ?');
+      params.push(lim);
+    }
+    if (patch.keyPrefix && patch.keyHash) {
+      sets.push('key_prefix = ?', 'key_hash = ?');
+      params.push(String(patch.keyPrefix), String(patch.keyHash));
+    }
+    if (patch.docUpdatedAt !== undefined) {
+      sets.push('doc_updated_at = ?');
+      params.push(Number(patch.docUpdatedAt) || now);
+    }
+
+    params.push(String(id));
+    db.prepare(`UPDATE api_gateway_keys SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    return this.getGatewayKeyById(id);
+  },
+
+  deleteGatewayKey(id) {
+    if (!id) return false;
+    db.prepare('DELETE FROM api_gateway_logs WHERE key_id = ?').run(String(id));
+    const info = db.prepare('DELETE FROM api_gateway_keys WHERE id = ?').run(String(id));
+    return info.changes > 0;
+  },
+
+  recordGatewayLog({
+    keyId,
+    model,
+    statusCode,
+    durationMs = 0,
+    promptTokens = 0,
+    completionTokens = 0,
+    errorMessage = null
+  }) {
+    const now = Date.now();
+    const pTok = Math.max(0, Math.round(Number(promptTokens) || 0));
+    const cTok = Math.max(0, Math.round(Number(completionTokens) || 0));
+    const dur = Math.max(0, Math.round(Number(durationMs) || 0));
+
+    db.prepare(`
+      INSERT INTO api_gateway_logs (
+        key_id, model, status_code, duration_ms, prompt_tokens, completion_tokens, error_message, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      String(keyId),
+      String(model || 'unknown'),
+      Number(statusCode) || 200,
+      dur,
+      pTok,
+      cTok,
+      errorMessage ? String(errorMessage).slice(0, 500) : null,
+      now
+    );
+
+    db.prepare(`
+      UPDATE api_gateway_keys
+      SET total_requests = total_requests + 1,
+          total_prompt_tokens = total_prompt_tokens + ?,
+          total_completion_tokens = total_completion_tokens + ?,
+          last_used_at = ?
+      WHERE id = ?
+    `).run(pTok, cTok, now, String(keyId));
+
+    // Trim logs older than 30 days occasionally
+    if (Math.random() < 0.05) {
+      const cutoff = now - 30 * 24 * 60 * 60 * 1000;
+      db.prepare('DELETE FROM api_gateway_logs WHERE created_at < ?').run(cutoff);
+    }
+  },
+
+  listGatewayLogs(keyId, limit = 50) {
+    const maxLimit = Math.min(200, Math.max(1, Number(limit) || 50));
+    return db
+      .prepare(`
+        SELECT id, key_id AS keyId, model, status_code AS statusCode,
+               duration_ms AS durationMs, prompt_tokens AS promptTokens,
+               completion_tokens AS completionTokens, error_message AS errorMessage,
+               created_at AS createdAt
+        FROM api_gateway_logs
+        WHERE key_id = ?
+        ORDER BY created_at DESC
+        LIMIT ?
+      `)
+      .all(String(keyId), maxLimit);
   }
 };

@@ -5,6 +5,7 @@ import {
   Shield,
   Users,
   KeyRound,
+  Webhook,
   Activity,
   BarChart3,
   Settings2
@@ -38,6 +39,7 @@ const SUPERADMIN_TABS: Array<{
   { id: 'profile', label: 'Профиль', icon: User, testId: 'me-tab-profile' },
   { id: 'users', label: 'Пользователи', icon: Users, testId: 'admin-tab-users' },
   { id: 'accounts', label: 'Аккаунты', icon: KeyRound, testId: 'admin-tab-accounts' },
+  { id: 'gateway', label: 'API-шлюз', shortLabel: 'API', icon: Webhook, testId: 'admin-tab-gateway' },
   { id: 'sessions', label: 'Сессии', icon: Activity, testId: 'admin-tab-sessions' },
   { id: 'stats', label: 'Статистика', icon: BarChart3, testId: 'admin-tab-stats' },
   { id: 'audit', label: 'Аудит и настройки', shortLabel: 'Аудит', icon: Settings2, testId: 'admin-tab-audit' },

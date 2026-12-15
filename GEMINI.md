@@ -11,7 +11,7 @@
 ## Карта ключевых модулей
 - `server/src/index.js` — HTTP/WebSocket сервер и API-роуты
 - `server/src/sessionManager.js`, `engines/`, `cliSessionImporter.js` — управление AI-сессиями и адаптеры CLI-движков
-- `server/src/auth.js`, `rbac.js`, `adminRoutes.js`, `accountManager.js` — авторизация, роли, администрирование и мультиаккаунты подписок (`agy`, `claude`, `openai`)
+- `server/src/auth.js`, `rbac.js`, `adminRoutes.js`, `accountManager.js`, `apiGateway.js` — авторизация, роли, администрирование, мультиаккаунты подписок (`agy`, `claude`, `openai`) и OpenAI-совместимый AI-шлюз (`/api/v1/models`, `/api/v1/chat/completions`, ключи `anx_...` + изолированные песочницы `doc.md`)
 - `server/src/guardrails.js`, `projectScopeGuard.js` — защита границ проектов и безопасности
 - `server/src/projectManager.js`, `fileExplorer.js`, `terminalManager.js`, `pty_bridge.py`, `worktreeManager.js`, `versionManager.js`, `devPreview.js` — работа с проектами, файлами, PTY-терминалом и git worktree
 - `server/src/db.js`, `tokenStatsManager.js`, `documentExporter.js`, `systemMetrics.js`, `pm2Manager.js`, `voiceTranscriber.js`, `telegramBot.js`, `jokesManager.js`, `envLoader.js` — БД и UX-телеметрия, аналитика расхода токенов (`agy`), экспорт документов песочницы (`.pptx`/`.docx`/`.xlsx`), метрики сервера, логи/процессы PM2, транскрибация голоса (`Hydrogen`), Telegram-бот и автопополняемая коллекция статусов (`/api/jokes`)

@@ -1,6 +1,6 @@
 import { AppMode, AdminTab, MeTab } from '../types.ts';
 
-const VALID_ADMIN_TABS: readonly AdminTab[] = ['users', 'accounts', 'sessions', 'stats', 'audit'];
+const VALID_ADMIN_TABS: readonly AdminTab[] = ['users', 'accounts', 'gateway', 'sessions', 'stats', 'audit'];
 
 function parseAdminTab(raw: string | null | undefined): AdminTab | null {
   if (!raw) return null;

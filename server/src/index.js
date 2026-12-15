@@ -39,6 +39,7 @@ import {
 } from './rbac.js';
 import { telegramBot } from './telegramBot.js';
 import { createAdminRouter, createProfileRouter } from './adminRoutes.js';
+import { createGatewayPublicRouter } from './apiGateway.js';
 import {
   setWss,
   broadcast,
@@ -335,6 +336,9 @@ app.post('/api/auth/refresh', requireAuth, (req, res) => {
 
 // Chat Uploads Directory
 const CHAT_UPLOADS_DIR = path.resolve(__dirname, '../data/chats/uploads');
+
+// Public OpenAI-compatible AI Gateway (/api/v1/*) authenticated by per-project Bearer anx_... keys
+app.use('/api/v1', createGatewayPublicRouter());
 
 // All routes below require valid authentication
 app.use('/api', requireAuth);

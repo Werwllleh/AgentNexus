@@ -29,9 +29,11 @@ import {
   Link2,
   Settings2,
   AlertTriangle,
-  KeyRound
+  KeyRound,
+  Webhook
 } from 'lucide-react';
 import { AccountsManager } from './AccountsManager.tsx';
+import { ApiGatewayPanel } from './ApiGatewayPanel.tsx';
 import { BrandOrbitalLogo } from './BrandOrbitalLogo.tsx';
 import {
   AdminOverview,
@@ -69,7 +71,7 @@ import {
 } from '../services/api.ts';
 import { TokenStatsPanel } from './TokenStatsPanel.tsx';
 
-type AdminTab = 'users' | 'accounts' | 'sessions' | 'stats' | 'audit';
+type AdminTab = 'users' | 'accounts' | 'gateway' | 'sessions' | 'stats' | 'audit';
 
 interface AdminPanelProps {
   initialTab?: AdminTab;
@@ -657,41 +659,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* Main Scrollable Content */}
       <div className={embedded ? 'w-full' : 'flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5'}>
         <div className={embedded ? 'space-y-5' : 'max-w-6xl mx-auto space-y-5'}>
-          {embedded && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                {overview?.botInfo?.username && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
-                    <span className={`w-1.5 h-1.5 rounded-full ${overview.botInfo.running ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                    @{overview.botInfo.username}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={loadAll}
-                  disabled={loading}
-                  className="p-2 rounded-xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-[#11131d] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
-                  title="Обновить данные"
-                  aria-label="Обновить данные"
-                >
-                  <RotateCw className={`w-4 h-4 ${loading ? 'animate-spin text-indigo-500' : ''}`} />
-                </button>
-                <button
-                  type="button"
-                  data-testid="admin-invite-user-btn"
-                  onClick={openInviteModal}
-                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-1.5 shadow-sm transition cursor-pointer whitespace-nowrap"
-                >
-                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    Пригласить<span className="hidden sm:inline"> в Telegram</span>
-                  </span>
-                </button>
-              </div>
-            </div>
-          )}
           {/* Status Toasts */}
           {bannerError && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-300 text-xs flex items-center justify-between gap-2">
@@ -713,69 +680,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           )}
 
-          {/* Overview KPI Cards */}
-          {overview && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="p-3.5 rounded-2xl bg-white dark:bg-[#11131d] border border-zinc-200/80 dark:border-white/10">
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
-                  <span>Участники</span>
-                  <Users className="w-3.5 h-3.5 text-indigo-500" />
-                </div>
-                <div className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-1 font-mono">
-                  {overview.usersTotal}
-                </div>
-                <div className="text-[10.5px] text-zinc-500 mt-0.5">
-                  активных: {overview.usersActive} · ожидают: {overview.usersInvited}
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-white dark:bg-[#11131d] border border-zinc-200/80 dark:border-white/10">
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
-                  <span>Активные сессии</span>
-                  <Activity className="w-3.5 h-3.5 text-emerald-500" />
-                </div>
-                <div className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-1 font-mono">
-                  {overview.webSessionsCount}
-                </div>
-                <div className="text-[10.5px] text-zinc-500 mt-0.5">
-                  AI-задач в работе: {overview.runningAgentsCount}
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-white dark:bg-[#11131d] border border-zinc-200/80 dark:border-white/10">
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
-                  <span>Запросов (24ч)</span>
-                  <BarChart3 className="w-3.5 h-3.5 text-sky-500" />
-                </div>
-                <div className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-1 font-mono">
-                  {overview.requests24h}
-                </div>
-                <div className="text-[10.5px] text-zinc-500 mt-0.5">
-                  по всем движкам и моделям
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-white dark:bg-[#11131d] border border-zinc-200/80 dark:border-white/10">
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
-                  <span>Событий безопасности</span>
-                  <FileWarning className={`w-3.5 h-3.5 ${overview.incidents24h > 0 ? 'text-amber-500' : 'text-zinc-400'}`} />
-                </div>
-                <div className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-1 font-mono">
-                  {overview.incidents24h}
-                </div>
-                <div className="text-[10.5px] text-zinc-500 mt-0.5">
-                  за последние 24 часа
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* Sub-tabs (shown only in standalone mode; unified /me hub renders its own tabs) */}
           {!embedded && (
             <div className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-zinc-200 dark:border-white/10">
               {[
                 { id: 'users' as AdminTab, label: 'Пользователи', icon: Users, badge: users.length },
                 { id: 'accounts' as AdminTab, label: 'Аккаунты', icon: KeyRound },
+                { id: 'gateway' as AdminTab, label: 'API-шлюз', icon: Webhook },
                 { id: 'sessions' as AdminTab, label: 'Сессии', icon: Activity, badge: webSessions.length + runningAgents.length },
                 { id: 'stats' as AdminTab, label: 'Статистика', icon: BarChart3 },
                 { id: 'audit' as AdminTab, label: 'Аудит и настройки', icon: Settings2, badge: overview?.incidents24h || undefined }
@@ -813,15 +724,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {/* ==================== TAB 1: USERS ==================== */}
           {activeTab === 'users' && (
             <div className="space-y-3" data-testid="admin-users-section">
-              <div className="relative max-w-sm">
-                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Поиск по имени или @username..."
-                  className="w-full pl-9 pr-3 py-2 rounded-xl text-xs bg-white dark:bg-[#11131d] border border-zinc-200 dark:border-white/10 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:border-indigo-500"
-                />
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="relative flex-1 min-w-[200px] max-w-sm">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Поиск по имени или @username..."
+                    className="w-full pl-9 pr-3 py-2 rounded-xl text-xs bg-white dark:bg-[#11131d] border border-zinc-200 dark:border-white/10 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:border-indigo-500"
+                  />
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={loadAll}
+                    disabled={loading}
+                    className="p-2 rounded-xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-[#11131d] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                    title="Обновить список"
+                    aria-label="Обновить список"
+                  >
+                    <RotateCw className={`w-4 h-4 ${loading ? 'animate-spin text-indigo-500' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="admin-invite-user-btn"
+                    onClick={openInviteModal}
+                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-1.5 shadow-sm transition cursor-pointer whitespace-nowrap"
+                  >
+                    <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Пригласить<span className="hidden sm:inline"> в Telegram</span>
+                    </span>
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-2.5">
@@ -998,6 +934,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {activeTab === 'accounts' && (
             <AccountsManager onAccountActivated={() => onAccountActivated?.()} />
           )}
+
+          {/* ==================== TAB 1c: AI GATEWAY ==================== */}
+          {activeTab === 'gateway' && <ApiGatewayPanel />}
 
           {/* ==================== TAB 2: SESSIONS ==================== */}
           {activeTab === 'sessions' && (
@@ -1268,6 +1207,89 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {/* ==================== TAB 3: USAGE STATS ==================== */}
           {activeTab === 'stats' && (
             <div className="space-y-4" data-testid="admin-stats-section">
+              {/* Bot Status + Overview KPI Cards */}
+              {overview && (
+                <div className="space-y-3" data-testid="admin-stats-overview">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {overview.botInfo?.username && (
+                        <span
+                          data-testid="admin-bot-badge"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20"
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${overview.botInfo.running ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                          @{overview.botInfo.username}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={loadAll}
+                      disabled={loading}
+                      className="p-2 rounded-xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-[#11131d] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                      title="Обновить сводку"
+                      aria-label="Обновить сводку"
+                    >
+                      <RotateCw className={`w-4 h-4 ${loading ? 'animate-spin text-indigo-500' : ''}`} />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3" data-testid="admin-overview-kpi-grid">
+                    <div className="p-3.5 rounded-2xl bg-white dark:bg-[#11131d] border border-zinc-200/80 dark:border-white/10">
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
+                        <span>Участники</span>
+                        <Users className="w-3.5 h-3.5 text-indigo-500" />
+                      </div>
+                      <div className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-1 font-mono">
+                        {overview.usersTotal}
+                      </div>
+                      <div className="text-[10.5px] text-zinc-500 mt-0.5">
+                        активных: {overview.usersActive} · ожидают: {overview.usersInvited}
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-white dark:bg-[#11131d] border border-zinc-200/80 dark:border-white/10">
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
+                        <span>Активные сессии</span>
+                        <Activity className="w-3.5 h-3.5 text-emerald-500" />
+                      </div>
+                      <div className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-1 font-mono">
+                        {overview.webSessionsCount}
+                      </div>
+                      <div className="text-[10.5px] text-zinc-500 mt-0.5">
+                        AI-задач в работе: {overview.runningAgentsCount}
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-white dark:bg-[#11131d] border border-zinc-200/80 dark:border-white/10">
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
+                        <span>Запросов (24ч)</span>
+                        <BarChart3 className="w-3.5 h-3.5 text-sky-500" />
+                      </div>
+                      <div className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-1 font-mono">
+                        {overview.requests24h}
+                      </div>
+                      <div className="text-[10.5px] text-zinc-500 mt-0.5">
+                        по всем движкам и моделям
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-white dark:bg-[#11131d] border border-zinc-200/80 dark:border-white/10">
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
+                        <span>Событий безопасности</span>
+                        <FileWarning className={`w-3.5 h-3.5 ${overview.incidents24h > 0 ? 'text-amber-500' : 'text-zinc-400'}`} />
+                      </div>
+                      <div className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mt-1 font-mono">
+                        {overview.incidents24h}
+                      </div>
+                      <div className="text-[10.5px] text-zinc-500 mt-0.5">
+                        за последние 24 часа
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="text-xs text-zinc-500 dark:text-zinc-400">
                   Всего запросов за период: <strong className="text-zinc-900 dark:text-zinc-100 font-mono">{stats?.total || 0}</strong>

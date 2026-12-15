@@ -1201,3 +1201,135 @@ export async function saveSessionDraft(
     return null;
   }
 }
+
+// ==================== AI Gateway (API Keys & doc.md) ====================
+export interface GatewayModelOption {
+  id: string;
+  name: string;
+  isHydrogen: boolean;
+}
+
+export interface GatewayKeyItem {
+  id: string;
+  name: string;
+  projectId: string | null;
+  keyPrefix: string;
+  isActive: boolean;
+  allowedModels: string[];
+  defaultModel: string;
+  rateLimitRpm: number;
+  dailyRequestLimit: number | null;
+  dailyRequests: number;
+  totalRequests: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  docChars: number;
+  docEstimatedTokens: number;
+  docUpdatedAt: number | null;
+  lastUsedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GatewayLogItem {
+  id: number;
+  keyId: string;
+  model: string;
+  statusCode: number;
+  durationMs: number;
+  promptTokens: number;
+  completionTokens: number;
+  errorMessage: string | null;
+  createdAt: number;
+}
+
+export interface GatewayKeysResponse {
+  keys: GatewayKeyItem[];
+  models: GatewayModelOption[];
+  defaultModels: string[];
+  projects: Array<{ id: string; name: string }>;
+  localBaseUrl: string;
+}
+
+export async function fetchGatewayKeys(): Promise<GatewayKeysResponse> {
+  return request('/api/admin/gateway/keys');
+}
+
+export async function createGatewayKey(payload: {
+  name: string;
+  projectId?: string | null;
+  allowedModels: string[];
+  defaultModel?: string | null;
+  rateLimitRpm?: number;
+  dailyRequestLimit?: number | null;
+  docContent?: string;
+}): Promise<{ key: GatewayKeyItem; rawApiKey: string }> {
+  return request('/api/admin/gateway/keys', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateGatewayKey(
+  id: string,
+  payload: {
+    name?: string;
+    projectId?: string | null;
+    isActive?: boolean;
+    allowedModels?: string[];
+    defaultModel?: string | null;
+    rateLimitRpm?: number;
+    dailyRequestLimit?: number | null;
+  }
+): Promise<{ key: GatewayKeyItem }> {
+  return request(`/api/admin/gateway/keys/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function rotateGatewayKey(id: string): Promise<{ key: GatewayKeyItem; rawApiKey: string }> {
+  return request(`/api/admin/gateway/keys/${encodeURIComponent(id)}/rotate`, {
+    method: 'POST'
+  });
+}
+
+export async function deleteGatewayKey(id: string): Promise<{ ok: boolean }> {
+  return request(`/api/admin/gateway/keys/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+}
+
+export async function fetchGatewayKeyDoc(
+  id: string
+): Promise<{ keyId: string; content: string; chars: number; estimatedTokens: number; updatedAt: number }> {
+  return request(`/api/admin/gateway/keys/${encodeURIComponent(id)}/doc`);
+}
+
+export async function saveGatewayKeyDoc(
+  id: string,
+  content: string
+): Promise<{ keyId: string; content: string; chars: number; estimatedTokens: number; updatedAt: number }> {
+  return request(`/api/admin/gateway/keys/${encodeURIComponent(id)}/doc`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content })
+  });
+}
+
+export async function compressGatewayKeyDoc(
+  id: string,
+  content: string
+): Promise<{ content: string; chars: number; estimatedTokens: number; model: string }> {
+  return request(`/api/admin/gateway/keys/${encodeURIComponent(id)}/compress-doc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content })
+  });
+}
+
+export async function fetchGatewayKeyLogs(id: string, limit = 50): Promise<{ logs: GatewayLogItem[] }> {
+  return request(`/api/admin/gateway/keys/${encodeURIComponent(id)}/logs?limit=${limit}`);
+}

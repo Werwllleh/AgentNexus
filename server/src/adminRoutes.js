@@ -27,6 +27,7 @@ import { syncAgyTranscripts, getTokenAnalytics } from './tokenStatsManager.js';
 import { accountManager } from './accountManager.js';
 import { telegramBot } from './telegramBot.js';
 import { logSecurityIncident } from './guardrails.js';
+import { createGatewayAdminRouter } from './apiGateway.js';
 
 const INVITE_TTL_MS = 72 * 60 * 60 * 1000; // 72 hours
 
@@ -151,6 +152,7 @@ export function createProfileRouter() {
 export function createAdminRouter() {
   const router = express.Router();
   router.use(requireSuperAdmin);
+  router.use('/gateway', createGatewayAdminRouter());
 
   // Dashboard Overview
   router.get('/overview', async (req, res) => {
