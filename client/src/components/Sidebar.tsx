@@ -69,6 +69,8 @@ interface SidebarProps {
   appMode?: 'projects' | 'chat';
   isLoadingProjects?: boolean;
   isLoadingConversations?: boolean;
+  scope?: 'projects' | 'recent';
+  onScopeChange?: (scope: 'projects' | 'recent') => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -92,10 +94,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenDirectoryPicker,
   appMode = 'projects',
   isLoadingProjects = false,
-  isLoadingConversations = false
+  isLoadingConversations = false,
+  scope,
+  onScopeChange
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [sidebarScope, setSidebarScope] = useState<'projects' | 'recent'>('projects');
+  const [internalSidebarScope, setInternalSidebarScope] = useState<'projects' | 'recent'>('projects');
+  const sidebarScope = scope ?? internalSidebarScope;
+  const setSidebarScope = onScopeChange ?? setInternalSidebarScope;
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'waiting' | 'archived'>('all');
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');

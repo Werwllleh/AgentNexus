@@ -53,6 +53,7 @@ import { buildProcessSummary } from '../services/processSummary.ts';
 import { parseQuotedUserMessage } from '../services/messageQuotes.ts';
 
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'avif']);
 const MEDIA_AND_DOC_EXTS = new Set([
   // Media
   'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'ico', 'avif',
@@ -218,16 +219,19 @@ marked.use({
         const fn = src.split('/server/data/chats/uploads/').pop();
         src = `/api/chats/uploads/${fn}`;
       } else if (src.startsWith('file:///')) {
-        const fn = src.split('/').pop();
-        src = `/api/chats/uploads/${fn}`;
+        const cleanPath = decodeURIComponent(src.slice('file://'.length)).split('#')[0];
+        src = `/api/fs/raw?path=${encodeURIComponent(cleanPath)}`;
+      } else if (src.startsWith('/home/')) {
+        const cleanPath = src.split('#')[0];
+        src = `/api/fs/raw?path=${encodeURIComponent(cleanPath)}`;
       }
 
       const alt = text || title || 'Изображение';
-      const downloadUrl = `${src}${src.includes('?') ? '&' : '?'}download=true`;
+      const downloadUrl = `${src}${src.includes('?') ? '&download=1' : '?download=true'}`;
 
       return `<div class="chat-image-card my-3 p-2 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#121520] max-w-xl shadow-xs">
   <div class="relative group rounded-xl overflow-hidden bg-black/10 dark:bg-black/30 flex items-center justify-center">
-    <img src="${src}" alt="${alt}" class="w-full h-auto max-h-96 object-contain rounded-xl transition duration-200" loading="lazy" />
+    <img src="${src}" alt="${alt}" class="w-full h-auto max-h-96 object-contain rounded-xl transition duration-200 cursor-zoom-in" loading="lazy" />
     <div class="absolute top-2 right-2 flex items-center gap-1.5 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity bg-black/75 backdrop-blur-md px-2.5 py-1 rounded-lg text-white text-xs">
       <a href="${src}" target="_blank" rel="noopener noreferrer" class="hover:text-indigo-300 text-[11px]" title="Открыть изображение">
         Открыть
@@ -250,6 +254,7 @@ marked.use({
       const rawHref = (href || '').trim();
       const ext = extractHrefExtension(rawHref);
       const isMarkdownFile = MARKDOWN_EXTS.has(ext);
+      const isImageFile = IMAGE_EXTS.has(ext);
       const isMediaOrDoc = MEDIA_AND_DOC_EXTS.has(ext);
 
       // 1. Markdown files (.md/.markdown/.mdx) -> open built-in Markdown viewer modal on click (never download badge!)
@@ -275,6 +280,43 @@ marked.use({
         return `<a href="#md-view" data-md-viewer-src="${safeSrc}" data-md-viewer-name="${safeLabel}" class="md-viewer-link inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 font-mono text-xs transition cursor-pointer no-underline">
           <span>${text}</span>
           <span class="text-[10px] font-sans opacity-75">Просмотр</span>
+        </a>`;
+      }
+
+      // 1b. Local / uploaded image links (.png, .jpg, .webp, etc.) -> open built-in Lightbox viewer on click
+      if (
+        isImageFile &&
+        (rawHref.startsWith('file:///') ||
+          rawHref.startsWith('/api/chats/uploads/') ||
+          rawHref.startsWith('/api/chats/user-files/') ||
+          rawHref.startsWith('/home/'))
+      ) {
+        let imgUrl = rawHref;
+        if (imgUrl.includes('/server/data/chats/uploads/')) {
+          const fn = imgUrl.split('/server/data/chats/uploads/').pop()?.split('#')[0];
+          imgUrl = `/api/chats/uploads/${fn}`;
+        } else if (imgUrl.includes('/server/data/chats/users/')) {
+          const fn = imgUrl.split('/').pop()?.split('#')[0];
+          imgUrl = `/api/chats/user-files/${fn}`;
+        } else if (imgUrl.startsWith('file:///')) {
+          const cleanPath = decodeURIComponent(imgUrl.slice('file://'.length)).split('#')[0];
+          imgUrl = `/api/fs/raw?path=${encodeURIComponent(cleanPath)}`;
+        } else if (imgUrl.startsWith('/home/')) {
+          const cleanPath = imgUrl.split('#')[0];
+          imgUrl = `/api/fs/raw?path=${encodeURIComponent(cleanPath)}`;
+        }
+        const plainLabel = text.replace(/<[^>]+>/g, '').trim() || 'image.png';
+        const safeUrl = escapeHtmlAttr(encodeURIComponent(imgUrl));
+        const safeRawUrl = escapeHtmlAttr(imgUrl);
+        const safeLabel = escapeHtmlAttr(encodeURIComponent(plainLabel));
+        const safeAttrLabel = escapeHtmlAttr(plainLabel);
+        return `<a href="#img-view" data-img-viewer-url="${safeUrl}" data-img-viewer-name="${safeLabel}" title="Открыть ${safeAttrLabel}" class="img-viewer-link group flex flex-col w-full min-w-0 rounded-xl overflow-hidden border border-zinc-200/90 dark:border-white/10 bg-zinc-50 dark:bg-[#141722] hover:border-indigo-400/70 dark:hover:border-indigo-400/50 shadow-2xs hover:shadow-md transition cursor-pointer no-underline">
+          <span class="relative block w-full aspect-[4/3] bg-zinc-100 dark:bg-black/40 overflow-hidden">
+            <img src="${safeRawUrl}" alt="${safeAttrLabel}" loading="lazy" class="w-full h-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.03]" />
+          </span>
+          <span class="px-1.5 py-1 flex items-center gap-1 text-[10px] font-mono text-zinc-700 dark:text-zinc-300 bg-white/90 dark:bg-[#141722] min-w-0">
+            <span class="truncate">${text}</span>
+          </span>
         </a>`;
       }
 
@@ -332,6 +374,59 @@ function normalizeChatFileUrls(text: string): string {
       /(?:file:\/\/\/)?\/[^\s'")]+?\/server\/data\/chats\/users\/[^/\s'")]+?\/([a-zA-Z0-9._-]+)/g,
       '/api/chats/user-files/$1'
     );
+}
+
+// Group inline .img-viewer-link thumbnails into a clean responsive 3-col (mobile) / 4-5-col (desktop) grid
+function groupImageThumbnails(html: string): string {
+  if (!html || !html.includes('img-viewer-link') || typeof window === 'undefined' || typeof DOMParser === 'undefined') {
+    return html;
+  }
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const containers = new Set<Element>();
+    doc.querySelectorAll('a.img-viewer-link').forEach((link) => {
+      if (link.parentElement) containers.add(link.parentElement);
+    });
+
+    containers.forEach((parent) => {
+      const directLinks = Array.from(parent.children).filter(
+        (child) => child.tagName === 'A' && child.classList.contains('img-viewer-link')
+      );
+      if (directLinks.length === 0) return;
+
+      const grid = doc.createElement('div');
+      grid.setAttribute('data-testid', 'img-thumbs-grid');
+      grid.className = 'img-thumbs-grid grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 gap-2 mt-2 mb-1';
+
+      // Remove stray separator punctuation text nodes (commas, dots, semicolons, "и") adjacent to extracted links
+      const firstLink = directLinks[0];
+      let cursor: ChildNode | null = firstLink;
+      while (cursor) {
+        const next = cursor.nextSibling;
+        if (cursor.nodeType === Node.ELEMENT_NODE && (cursor as Element).classList.contains('img-viewer-link')) {
+          grid.appendChild(cursor);
+        } else if (cursor.nodeType === Node.TEXT_NODE) {
+          const t = (cursor.textContent || '').trim();
+          if (!t || /^[,.;•·/\\|—–-]+$/.test(t) || t === 'и') {
+            cursor.remove();
+          } else {
+            break;
+          }
+        } else {
+          break;
+        }
+        cursor = next;
+      }
+
+      if (grid.children.length > 0) {
+        parent.appendChild(grid);
+      }
+    });
+
+    return doc.body.innerHTML;
+  } catch {
+    return html;
+  }
 }
 
 const SWITCH_PROJECT_MARKER_RE = /\[\[SWITCH_PROJECT:([^|\]]+)\|([^\]]+)\]\]/g;
@@ -466,7 +561,7 @@ export const MessageCard: React.FC<MessageCardProps> = ({
     try {
       const normalized = normalizeChatFileUrls(markdownContent || '');
       const raw = marked.parse(normalized) as string;
-      return sanitizeHtml(raw);
+      return groupImageThumbnails(sanitizeHtml(raw));
     } catch {
       return markdownContent || '';
     }
@@ -528,7 +623,7 @@ export const MessageCard: React.FC<MessageCardProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Delegated click handler for code block copy buttons & .md file viewer links
+  // Delegated click handler for code block copy buttons, .md file viewer links & image viewer links
   const handleCardClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const mdLink = (e.target as HTMLElement).closest('.md-viewer-link') as HTMLElement | null;
     if (mdLink) {
@@ -539,6 +634,26 @@ export const MessageCard: React.FC<MessageCardProps> = ({
       if (rawSrc) {
         setMdViewer({ src: rawSrc, name: rawName });
       }
+      return;
+    }
+
+    const imgLink = (e.target as HTMLElement).closest('.img-viewer-link') as HTMLElement | null;
+    if (imgLink) {
+      e.preventDefault();
+      e.stopPropagation();
+      const rawUrl = imgLink.dataset.imgViewerUrl ? decodeURIComponent(imgLink.dataset.imgViewerUrl) : '';
+      const rawName = imgLink.dataset.imgViewerName ? decodeURIComponent(imgLink.dataset.imgViewerName) : 'Изображение';
+      if (rawUrl) {
+        setLightboxImage({ url: rawUrl, name: rawName });
+      }
+      return;
+    }
+
+    const cardImg = (e.target as HTMLElement).closest('.chat-image-card img') as HTMLImageElement | null;
+    if (cardImg && cardImg.src) {
+      e.preventDefault();
+      e.stopPropagation();
+      setLightboxImage({ url: cardImg.src, name: cardImg.alt || 'Изображение' });
       return;
     }
 
@@ -868,7 +983,7 @@ export const MessageCard: React.FC<MessageCardProps> = ({
                     <span className="hidden sm:inline">Открыть</span>
                   </a>
                   <a
-                    href={`${lightboxImage.url}?download=true`}
+                    href={`${lightboxImage.url}${lightboxImage.url.includes('?') ? '&download=1' : '?download=true'}`}
                     download
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-white/10 text-emerald-300 transition"
                   >
@@ -1376,6 +1491,59 @@ export const MessageCard: React.FC<MessageCardProps> = ({
           kind={studioModal.kind}
           onClose={() => setStudioModal(null)}
         />
+      )}
+
+      {lightboxImage && (
+        <div
+          data-testid="image-lightbox-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxImage.name}
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-md flex flex-col items-center justify-center p-4 sm:p-8 animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-[92vw] max-h-[88vh] flex flex-col items-center"
+          >
+            <div className="w-full flex items-center justify-between gap-4 mb-3 text-white text-xs">
+              <span className="font-mono truncate max-w-[55vw]">{lightboxImage.name}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={lightboxImage.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 transition inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Открыть</span>
+                </a>
+                <a
+                  href={`${lightboxImage.url}${lightboxImage.url.includes('?') ? '&download=1' : '?download=true'}`}
+                  download
+                  className="px-2.5 py-1.5 rounded-lg bg-indigo-500/80 hover:bg-indigo-500 transition inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Скачать</span>
+                </a>
+                <button
+                  type="button"
+                  data-testid="image-lightbox-close"
+                  onClick={() => setLightboxImage(null)}
+                  className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 transition cursor-pointer"
+                  aria-label="Закрыть"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <img
+              src={lightboxImage.url}
+              alt={lightboxImage.name}
+              className="max-w-[90vw] max-h-[78vh] w-auto h-auto object-contain rounded-xl shadow-2xl border border-white/10"
+            />
+          </div>
+        </div>
       )}
     </div>
   );

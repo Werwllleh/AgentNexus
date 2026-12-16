@@ -862,30 +862,70 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     removeBtn.textContent = '×';
     chip.appendChild(removeBtn);
 
-    const spacer = document.createTextNode(' ');
+    const insertAfterNode = (targetRange: Range | null) => {
+      if (isImage) {
+        const br1 = document.createElement('br');
+        if (targetRange) {
+          targetRange.deleteContents();
+          targetRange.insertNode(br1);
+          targetRange.insertNode(chip);
+          // In contentEditable, if br1 is the very last node, browsers collapse it until a trailing <br> exists
+          const hasNextSibling = Boolean(br1.nextSibling && (br1.nextSibling.nodeType !== Node.TEXT_NODE || br1.nextSibling.textContent));
+          if (!hasNextSibling) {
+            const brSentinel = document.createElement('br');
+            br1.parentNode?.insertBefore(brSentinel, br1.nextSibling);
+          }
+          targetRange.setStartAfter(br1);
+          targetRange.collapse(true);
+          sel?.removeAllRanges();
+          sel?.addRange(targetRange);
+        } else {
+          el.appendChild(chip);
+          el.appendChild(br1);
+          const brSentinel = document.createElement('br');
+          el.appendChild(brSentinel);
+          try {
+            const range = document.createRange();
+            range.setStartAfter(br1);
+            range.collapse(true);
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      const spacer = document.createTextNode(' ');
+      if (targetRange) {
+        targetRange.deleteContents();
+        targetRange.insertNode(spacer);
+        targetRange.insertNode(chip);
+        targetRange.setStartAfter(spacer);
+        targetRange.collapse(true);
+        sel?.removeAllRanges();
+        sel?.addRange(targetRange);
+      } else {
+        el.appendChild(chip);
+        el.appendChild(spacer);
+        try {
+          const range = document.createRange();
+          range.setStartAfter(spacer);
+          range.collapse(true);
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        } catch {
+          // ignore
+        }
+      }
+    };
 
     const sel = window.getSelection();
     if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
-      const range = sel.getRangeAt(0);
-      range.deleteContents();
-      range.insertNode(spacer);
-      range.insertNode(chip);
-      range.setStartAfter(spacer);
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
+      insertAfterNode(sel.getRangeAt(0));
     } else {
-      el.appendChild(chip);
-      el.appendChild(spacer);
-      try {
-        const range = document.createRange();
-        range.setStartAfter(spacer);
-        range.collapse(true);
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-      } catch {
-        // ignore
-      }
+      insertAfterNode(null);
     }
     el.focus();
   };
@@ -1330,7 +1370,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   const estimatedTokens = Math.ceil(charCount / 4);
 
   return (
-    <div className="bg-white/95 dark:bg-[#090a10]/95 backdrop-blur-xl px-3 pt-1.5 sm:px-6 sm:pt-2 pb-safe-composer transition-colors">
+    <div className="bg-white dark:bg-[#090a10] px-3 pt-1.5 sm:px-6 sm:pt-2 pb-safe-composer transition-colors">
       {/* Centered container matching exact response width (max-w-3xl) */}
       <div className="max-w-3xl mx-auto w-full space-y-2" data-testid="prompt-input-container">
       {/* Live Running Status Line: organic ambient Canvas gradient glow snugly around the joke */}

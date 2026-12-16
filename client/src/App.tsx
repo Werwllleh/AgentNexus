@@ -82,6 +82,24 @@ export const App: React.FC = () => {
   const [mobileView, setMobileView] = useState<'sessions' | 'chat'>(() =>
     initialRouteRef.current.sessionId ? 'chat' : 'sessions'
   );
+  const [sessionsScope, setSessionsScopeState] = useState<'projects' | 'recent'>(() => {
+    if (initialRouteRef.current.sessionsScope) {
+      return initialRouteRef.current.sessionsScope;
+    }
+    try {
+      return window.sessionStorage.getItem('pm_sessions_scope') === 'recent' ? 'recent' : 'projects';
+    } catch {
+      return 'projects';
+    }
+  });
+  const setSessionsScope = useCallback((next: 'projects' | 'recent') => {
+    setSessionsScopeState(next);
+    try {
+      window.sessionStorage.setItem('pm_sessions_scope', next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const pendingConversationIdRef = useRef<string | null>(null);
   const [conversationDetail, setConversationDetail] = useState<ConversationDetail | null>(null);
   const conversationDetailRef = useRef<ConversationDetail | null>(null);
@@ -439,25 +457,29 @@ export const App: React.FC = () => {
       projectId: selectedProjectId,
       sessionId: appMode === 'admin' || appMode === 'profile' ? null : selectedConversationId,
       meTab: currentUser?.isSuperAdmin ? meTab : 'profile',
+      sessionsScope,
     });
 
     if (currentFull !== targetUrl) {
       if (isPopStateNavRef.current) {
         isPopStateNavRef.current = false;
-      } else if (window.location.pathname === '/' && !window.location.search) {
-        // Initial root normalization (/ -> /projects or /chat) uses replaceState so Back doesn't bounce
+      } else if (
+        (window.location.pathname === '/' && !window.location.search) ||
+        (window.location.pathname.startsWith('/projects') && targetUrl.startsWith('/projects'))
+      ) {
+        // Initial root normalization & switching Проекты <-> Последние use replaceState so Back from /s/<uuid> returns directly to the active tab
         window.history.replaceState(null, '', targetUrl);
       } else {
         window.history.pushState(null, '', targetUrl);
       }
     }
-  }, [selectedProjectId, selectedConversationId, appMode, meTab, currentUser?.isSuperAdmin, isProjectsLoaded, isAuthenticated]);
+  }, [selectedProjectId, selectedConversationId, appMode, meTab, sessionsScope, currentUser?.isSuperAdmin, isProjectsLoaded, isAuthenticated]);
 
   // Handle browser Back / Forward navigation across /chat, /projects, /me/<tab> and /s/<uuid>
   useEffect(() => {
     const handlePopState = () => {
       isPopStateNavRef.current = true;
-      const { mode, sessionId, projectId, meTab: parsedMeTab, adminTab } = parseUrlRoute();
+      const { mode, sessionId, projectId, meTab: parsedMeTab, adminTab, sessionsScope: parsedScope } = parseUrlRoute();
       if (mode === 'profile' || mode === 'admin') {
         const nextTab = currentUser?.isSuperAdmin ? (parsedMeTab || adminTab || 'profile') : 'profile';
         setMeTab(nextTab);
@@ -482,12 +504,17 @@ export const App: React.FC = () => {
       setAppMode('projects');
       setSelectedConversationId(null);
       setConversationDetail(null);
+      if (parsedScope === 'recent') {
+        setSessionsScope('recent');
+      } else if (parsedScope === 'projects' || projectId) {
+        setSessionsScope('projects');
+      }
       setSelectedProjectId(projectId);
       setMobileView('sessions');
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [openSessionById, currentUser?.isSuperAdmin]);
+  }, [openSessionById, currentUser?.isSuperAdmin, setSessionsScope]);
 
   // Load projects
   const loadProjects = useCallback(async () => {
@@ -2426,6 +2453,8 @@ export const App: React.FC = () => {
         appMode={appMode === 'chat' ? 'chat' : 'projects'}
         isLoadingProjects={isLoadingProjects}
         isLoadingConversations={isLoadingConversations}
+        scope={sessionsScope}
+        onScopeChange={setSessionsScope}
       />
 
       {/* Mobile full-screen Project-Scoped Sessions Inbox (hidden on md+ where Sidebar handles it) */}
@@ -2437,6 +2466,8 @@ export const App: React.FC = () => {
             sessions={conversations}
             allSessions={allSessions}
             selectedConversationId={selectedConversationId}
+            scope={sessionsScope}
+            onScopeChange={setSessionsScope}
             onSelectProject={(projId) => {
               setAppMode('projects');
               setSelectedProjectId(projId);
@@ -2475,7 +2506,11 @@ export const App: React.FC = () => {
         securityError={securityError}
         onDismissSecurityError={() => setSecurityError(null)}
         onOpenMobile={() => setIsMobileNavOpen(true)}
-        onBackToSessions={() => setMobileView('sessions')}
+        onBackToSessions={() => {
+          setSelectedConversationId(null);
+          setConversationDetail(null);
+          setMobileView('sessions');
+        }}
         onOpenProjectFiles={() => setIsProjectFilesOpen(true)}
         onMergeWorktree={canUseGitWrite ? handleMergeWorktree : undefined}
         onDiscardWorktree={canUseGitWrite ? handleDiscardWorktree : undefined}

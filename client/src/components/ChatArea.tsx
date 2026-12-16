@@ -13,6 +13,7 @@ import {
   Files,
   ChevronDown,
   ChevronLeft,
+  ArrowDown,
   Play,
   FileSearch,
   CheckCircle2,
@@ -1271,25 +1272,32 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       </div>
 
       {/* Input area - Fixed / Sticky Bottom with smooth top fade & Scroll-to-Bottom button */}
-      <div className="shrink-0 sticky bottom-0 z-30 w-full min-w-0 relative">
+      <div className="shrink-0 sticky bottom-0 z-30 w-full min-w-0 relative bg-white dark:bg-[#090a10]">
         <div
-          className="pointer-events-none absolute -top-6 inset-x-0 h-6 bg-gradient-to-t from-white/95 dark:from-[#090a10]/95 to-transparent"
+          data-testid="chat-bottom-fade"
+          className={`pointer-events-none absolute inset-x-0 transition-opacity duration-200 ${
+            showScrollBottom
+              ? '-top-14 h-14 bg-gradient-to-t from-white via-white/85 to-transparent dark:from-[#090a10] dark:via-[#090a10]/85 dark:to-transparent opacity-100'
+              : '-top-4 h-4 bg-gradient-to-t from-white to-transparent dark:from-[#090a10] dark:to-transparent opacity-100'
+          }`}
           aria-hidden="true"
         />
         {showScrollBottom && (
-          <button
-            type="button"
-            onClick={scrollToBottom}
-            data-testid="scroll-bottom-btn"
-            className="absolute -top-12 right-4 sm:right-8 z-40 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md text-zinc-800 dark:text-zinc-100 border border-zinc-200/90 dark:border-white/15 shadow-lg hover:shadow-xl text-xs font-medium hover:border-indigo-500 transition-all cursor-pointer animate-in fade-in duration-150"
-            title="Прокрутить к последнему сообщению"
-          >
-            <ChevronDown className="w-4 h-4" />
-            <span>Вниз</span>
-            {hasNewWhileScrolled && (
-              <span className="w-2 h-2 rounded-full bg-indigo-500 animate-ping" />
-            )}
-          </button>
+          <div className="pointer-events-none absolute -top-10 inset-x-0 z-40 flex justify-center">
+            <button
+              type="button"
+              onClick={scrollToBottom}
+              data-testid="scroll-bottom-btn"
+              className="pointer-events-auto relative flex items-center justify-center w-8 h-8 rounded-full bg-white dark:bg-[#161925] text-zinc-600 dark:text-zinc-200 border border-zinc-200/95 dark:border-white/15 shadow-[0_2px_10px_rgba(15,23,42,0.12)] dark:shadow-[0_4px_14px_rgba(0,0,0,0.45)] hover:text-zinc-900 dark:hover:text-white hover:border-zinc-300 dark:hover:border-white/25 hover:shadow-[0_4px_14px_rgba(15,23,42,0.16)] active:scale-95 transition-all cursor-pointer animate-in fade-in zoom-in-95 duration-150"
+              title="Прокрутить к последнему сообщению"
+              aria-label="Прокрутить вниз"
+            >
+              <ArrowDown className="w-4 h-4 stroke-[2]" />
+              {hasNewWhileScrolled && (
+                <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-indigo-500 ring-2 ring-white dark:ring-[#161925]" />
+              )}
+            </button>
+          </div>
         )}
         {!isChat && (
           <GitChangesBar

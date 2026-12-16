@@ -96,6 +96,8 @@ interface SessionsInboxProps {
   onOpenImportSession?: () => void;
   onOpenDirectoryPicker?: () => void;
   isLoading?: boolean;
+  scope?: 'projects' | 'recent';
+  onScopeChange?: (scope: 'projects' | 'recent') => void;
 }
 
 export const SessionsInbox: React.FC<SessionsInboxProps> = ({
@@ -112,9 +114,13 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
   onNewSession,
   onOpenImportSession,
   onOpenDirectoryPicker,
-  isLoading = false
+  isLoading = false,
+  scope,
+  onScopeChange
 }) => {
-  const [inboxScope, setInboxScope] = useState<'projects' | 'recent'>('projects');
+  const [internalScope, setInternalScope] = useState<'projects' | 'recent'>('projects');
+  const inboxScope = scope ?? internalScope;
+  const setInboxScope = onScopeChange ?? setInternalScope;
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'waiting' | 'archived'>('all');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');

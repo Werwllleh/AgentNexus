@@ -37,6 +37,7 @@ export function buildAppRouteHref(params: {
   sessionId?: string | null;
   adminTab?: AdminTab | null;
   meTab?: MeTab | null;
+  sessionsScope?: 'projects' | 'recent' | null;
 }): string {
   if (params.mode === 'profile' || params.mode === 'admin') {
     const resolvedTab =
@@ -50,6 +51,9 @@ export function buildAppRouteHref(params: {
   }
   if (params.mode === 'chat') {
     return '/chat';
+  }
+  if (params.sessionsScope === 'recent') {
+    return '/projects?tab=recent';
   }
   if (params.projectId && params.projectId !== 'chat-general') {
     return `/projects/${encodeURIComponent(params.projectId)}`;
@@ -71,6 +75,7 @@ export interface ParsedUrlRoute {
   projectId: string | null;
   adminTab?: AdminTab | null;
   meTab?: MeTab | null;
+  sessionsScope?: 'projects' | 'recent' | null;
 }
 
 /**
@@ -90,6 +95,9 @@ export function parseUrlRoute(
   const params = new URLSearchParams(search);
   const queryProject = params.get('project') || null;
   const querySession = params.get('session');
+  const queryTabRaw = params.get('tab')?.trim().toLowerCase();
+  const parsedSessionsScope: 'projects' | 'recent' | null =
+    queryTabRaw === 'recent' ? 'recent' : queryTabRaw === 'projects' ? 'projects' : null;
   const queryModeRaw = params.get('mode');
   const queryMode: AppMode | null =
     queryModeRaw === 'chat' || queryModeRaw === 'projects' || queryModeRaw === 'admin' || queryModeRaw === 'profile'
@@ -140,9 +148,10 @@ export function parseUrlRoute(
         mode: 'projects',
         projectId: decodedProj || null,
         sessionId: decodedSess && isUuid(decodedSess) ? decodedSess : null,
+        sessionsScope: parsedSessionsScope,
       };
     }
-    return { mode: 'projects', sessionId: null, projectId: queryProject };
+    return { mode: 'projects', sessionId: null, projectId: queryProject, sessionsScope: parsedSessionsScope };
   }
 
   // 4. Direct session link: /s/<uuid> or /session/<uuid>
