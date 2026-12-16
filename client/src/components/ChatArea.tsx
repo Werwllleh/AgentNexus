@@ -834,8 +834,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     <div className="flex-1 flex flex-col h-full min-h-0 bg-white dark:bg-[#090a10] min-w-0 transition-colors duration-200 overflow-hidden relative">
       {/* Sub-Header: Shown ONLY in Projects mode (AI Chat uses the clean single TopBar without duplicate headers!) */}
       {!isChat && (
-      <header className="h-12 border-b border-zinc-200/80 dark:border-white/10 bg-white/95 dark:bg-[#090a10]/95 backdrop-blur px-3.5 sm:px-5 flex items-center justify-between shrink-0 z-20 sticky top-0 gap-2.5">
-        <div className="flex items-center gap-2 min-w-0 flex-1 text-[13px]">
+      <header
+        data-testid="project-chat-header"
+        className="h-12 border-b border-zinc-200/80 dark:border-white/10 bg-white/95 dark:bg-[#090a10]/95 backdrop-blur px-2.5 sm:px-5 flex items-center justify-between shrink-0 z-20 sticky top-0 gap-1.5 sm:gap-2.5 overflow-hidden"
+      >
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden text-[13px]">
           {/* Mobile Back to Sessions Inbox button (matches Screenshot 2) */}
           {onBackToSessions && (
             <button
@@ -851,15 +854,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )}
           {/* Project / Chat pill */}
           <span
-            className="inline-flex items-center gap-1.5 font-semibold text-zinc-900 dark:text-zinc-100 shrink-0"
+            data-testid="header-project-title"
+            className="inline-flex items-center gap-1.5 font-semibold text-zinc-900 dark:text-zinc-100 min-w-0 flex-1 sm:flex-initial sm:shrink-0 overflow-hidden"
             title={isChat ? 'Свободный AI Чат' : project.path}
           >
             {isChat ? (
               <Sparkles className="w-4 h-4 text-indigo-500 shrink-0" />
             ) : (
-              <FolderGit2 className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+              <FolderGit2 className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0 hidden xs:block sm:block" />
             )}
-            <span className="truncate max-w-[140px] sm:max-w-[210px]">
+            <span className="truncate block min-w-0 sm:max-w-[210px]">
               {isChat ? 'AI Чат' : project.name}
             </span>
           </span>
@@ -1031,7 +1035,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               href={buildConversationExportUrl(conversation.id)}
               download
               data-testid="export-conversation-btn"
-              className="flex items-center justify-center p-2 sm:p-1.5 rounded-lg text-zinc-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition cursor-pointer shrink-0 active:scale-95"
+              className="flex items-center justify-center p-1.5 rounded-lg text-zinc-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition cursor-pointer shrink-0 active:scale-95"
               title="Экспортировать диалог в Markdown (.md)"
               aria-label="Экспорт диалога в Markdown"
             >
@@ -1044,7 +1048,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               type="button"
               data-testid="header-new-chat-btn"
               onClick={onNewConversation}
-              className="flex items-center justify-center p-2 sm:p-1.5 rounded-lg text-zinc-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition cursor-pointer shrink-0 active:scale-95"
+              className="flex items-center justify-center p-1.5 rounded-lg text-zinc-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition cursor-pointer shrink-0 active:scale-95"
               title="Начать новый диалог (Ctrl+N)"
               aria-label="Новый диалог"
             >
@@ -1053,7 +1057,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )}
 
           {isRunning && (
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="hidden sm:flex items-center gap-1.5 shrink-0">
               <button
                 onClick={onStop}
                 className="flex items-center gap-1.5 p-2 sm:px-2.5 sm:py-1 rounded-xl sm:rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition shadow-sm cursor-pointer"

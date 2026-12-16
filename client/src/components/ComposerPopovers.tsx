@@ -431,6 +431,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
   const [isLocked, setIsLocked] = useState(false);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [livePreview, setLivePreview] = useState('');
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -440,6 +441,12 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const speechRecRef = useRef<any>(null);
+  const activeModeRef = useRef<'speech' | 'recorder' | null>(null);
+  const speechUnavailableRef = useRef<boolean>(false);
+  const speechFinalRef = useRef<string>('');
+  const speechInterimRef = useRef<string>('');
+  const stoppingRef = useRef<boolean>(false);
   const cancelledRef = useRef<boolean>(false);
   const timerRef = useRef<number | null>(null);
   const startingRef = useRef<boolean>(false);
@@ -451,6 +458,12 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
   const CANCEL_SLIDE_X = 72;
   const QUICK_TAP_MS = 280;
 
+  const getSpeechRecognitionCtor = (): any => {
+    if (typeof window === 'undefined') return null;
+    return (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
+  };
+
+  const supportsSpeechApi = Boolean(getSpeechRecognitionCtor());
   const supportsMediaRecorder =
     typeof window !== 'undefined' &&
     typeof navigator !== 'undefined' &&
@@ -474,9 +487,33 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
     }
   };
 
+  const startElapsedTimer = (onAutoStop: () => void) => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+    }
+    setElapsedSec(0);
+    timerRef.current = window.setInterval(() => {
+      setElapsedSec((prev) => {
+        if (prev >= 179) {
+          onAutoStop();
+        }
+        return prev + 1;
+      });
+    }, 1000);
+  };
+
   useEffect(() => {
     return () => {
       cancelledRef.current = true;
+      stoppingRef.current = true;
+      try {
+        if (speechRecRef.current) {
+          speechRecRef.current.abort();
+          speechRecRef.current = null;
+        }
+      } catch {
+        // ignore
+      }
       try {
         if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
           mediaRecorderRef.current.stop();
@@ -488,7 +525,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
     };
   }, []);
 
-  if (!supportsMediaRecorder) return null;
+  if (!supportsSpeechApi && !supportsMediaRecorder) return null;
 
   const showTempError = (msg: string) => {
     setVoiceError(msg);
@@ -518,12 +555,158 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
     }
   };
 
-  const stopAndTranscribe = () => {
-    if (status !== 'recording' && !mediaRecorderRef.current) return;
-    cancelledRef.current = false;
+  const finishSpeechSession = () => {
+    stopTracksAndTimer();
+    const combined = `${speechFinalRef.current} ${speechInterimRef.current}`.replace(/\s+/g, ' ').trim();
+    speechFinalRef.current = '';
+    speechInterimRef.current = '';
+    speechRecRef.current = null;
+    activeModeRef.current = null;
+    stoppingRef.current = false;
+    setLivePreview('');
     resetGestureState();
-    // Keep recording for 350ms tail so the final syllable (e.g. short 1s "запуш")
-    // is never clipped and MediaRecorder flushes a complete Opus frame.
+    setStatus('idle');
+    setElapsedSec(0);
+
+    if (cancelledRef.current) return;
+    if (combined) {
+      onTranscript(combined);
+    } else {
+      showTempError('Речь не распознана');
+    }
+  };
+
+  const startSpeechRecognition = (initialLocked = false): boolean => {
+    const SpeechCtor = getSpeechRecognitionCtor();
+    if (!SpeechCtor || speechUnavailableRef.current) return false;
+
+    try {
+      const rec = new SpeechCtor();
+      rec.lang = 'ru-RU';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+
+      speechFinalRef.current = '';
+      speechInterimRef.current = '';
+      stoppingRef.current = false;
+      cancelledRef.current = false;
+      activeModeRef.current = 'speech';
+      speechRecRef.current = rec;
+      setLivePreview('');
+
+      rec.onresult = (event: any) => {
+        if (cancelledRef.current) return;
+        let sessionFinal = '';
+        let interim = '';
+        for (let i = 0; i < event.results.length; i++) {
+          const result = event.results[i];
+          const text = String(result?.[0]?.transcript || '');
+          if (result.isFinal) {
+            sessionFinal += (sessionFinal ? ' ' : '') + text.trim();
+          } else {
+            interim += (interim ? ' ' : '') + text.trim();
+          }
+        }
+        // Keep previously committed finals across mobile auto-restarts
+        const base = speechFinalRef.current;
+        const mergedFinal = sessionFinal
+          ? base && !sessionFinal.startsWith(base)
+            ? `${base} ${sessionFinal}`.trim()
+            : sessionFinal
+          : base;
+        if (sessionFinal) {
+          speechFinalRef.current = mergedFinal;
+        }
+        speechInterimRef.current = interim;
+        setLivePreview(`${speechFinalRef.current} ${interim}`.replace(/\s+/g, ' ').trim());
+      };
+
+      rec.onerror = (event: any) => {
+        const code = String(event?.error || '');
+        if (cancelledRef.current) return;
+
+        // If browser's speech service is unavailable, silently fall back to MediaRecorder + Hydrogen
+        if (
+          (code === 'service-not-allowed' || code === 'network' || code === 'language-not-supported') &&
+          supportsMediaRecorder
+        ) {
+          speechUnavailableRef.current = true;
+          try {
+            rec.abort();
+          } catch {}
+          speechRecRef.current = null;
+          activeModeRef.current = null;
+          stopTracksAndTimer();
+          setLivePreview('');
+          setStatus('idle');
+          startMediaRecorderRecording(isLockedRef.current);
+          return;
+        }
+
+        if (code === 'not-allowed' || code === 'audio-capture') {
+          cancelledRef.current = true;
+          stopTracksAndTimer();
+          speechRecRef.current = null;
+          activeModeRef.current = null;
+          setLivePreview('');
+          resetGestureState();
+          setStatus('idle');
+          showTempError(code === 'audio-capture' ? 'Микрофон недоступен' : 'Доступ к микрофону запрещён');
+          return;
+        }
+        // 'no-speech' and 'aborted' are handled cleanly in onend
+      };
+
+      rec.onend = () => {
+        if (activeModeRef.current !== 'speech') return;
+        // On Android Chrome, SpeechRecognition may auto-stop after a brief pause while user is still recording:
+        // seamlessly restart if user hasn't released/stopped yet!
+        if (!stoppingRef.current && !cancelledRef.current) {
+          try {
+            rec.start();
+            return;
+          } catch {
+            // If restart fails, finalize whatever text was captured
+          }
+        }
+        finishSpeechSession();
+      };
+
+      rec.start();
+      isLockedRef.current = initialLocked;
+      setIsLocked(initialLocked);
+      setStatus('recording');
+      startElapsedTimer(() => stopAndTranscribe());
+      return true;
+    } catch {
+      speechRecRef.current = null;
+      activeModeRef.current = null;
+      return false;
+    }
+  };
+
+  const stopAndTranscribe = () => {
+    if (status !== 'recording' && !mediaRecorderRef.current && !speechRecRef.current) return;
+    cancelledRef.current = false;
+    stoppingRef.current = true;
+    resetGestureState();
+
+    if (activeModeRef.current === 'speech' && speechRecRef.current) {
+      setStatus('transcribing');
+      const rec = speechRecRef.current;
+      // Short 220ms tail so the last syllable of a 1-second phrase ("запуш") is captured cleanly
+      window.setTimeout(() => {
+        try {
+          rec.stop();
+        } catch {
+          finishSpeechSession();
+        }
+      }, 220);
+      return;
+    }
+
+    // MediaRecorder fallback path: 350ms tail grace so Opus frame flushes cleanly
     setStatus('transcribing');
     window.setTimeout(() => {
       try {
@@ -546,12 +729,31 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
 
   const cancelRecording = () => {
     cancelledRef.current = true;
+    stoppingRef.current = true;
+    setLivePreview('');
     resetGestureState();
     try {
       navigator.vibrate?.(10);
     } catch {
       // ignore
     }
+
+    if (activeModeRef.current === 'speech' && speechRecRef.current) {
+      try {
+        speechRecRef.current.abort();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+      activeModeRef.current = null;
+      speechFinalRef.current = '';
+      speechInterimRef.current = '';
+      stopTracksAndTimer();
+      setStatus('idle');
+      setElapsedSec(0);
+      return;
+    }
+
     try {
       const rec = mediaRecorderRef.current;
       if (rec && rec.state !== 'inactive') {
@@ -568,12 +770,14 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
     }
   };
 
-  const startRecording = async (initialLocked = false) => {
-    if (disabled || status !== 'idle' || startingRef.current) return;
+  const startMediaRecorderRecording = async (initialLocked = false) => {
+    if (disabled || startingRef.current) return;
     startingRef.current = true;
     setVoiceError(null);
     cancelledRef.current = false;
+    stoppingRef.current = false;
     chunksRef.current = [];
+    activeModeRef.current = 'recorder';
     isLockedRef.current = initialLocked;
     setIsLocked(initialLocked);
 
@@ -591,12 +795,12 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
 
-      // If user cancelled while waiting for mic permission
       if (cancelledRef.current) {
         stream.getTracks().forEach((t) => {
           try { t.stop(); } catch {}
         });
         startingRef.current = false;
+        activeModeRef.current = null;
         resetGestureState();
         setStatus('idle');
         return;
@@ -619,6 +823,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
         const chunks = chunksRef.current;
         chunksRef.current = [];
         mediaRecorderRef.current = null;
+        activeModeRef.current = null;
         resetGestureState();
 
         if (wasCancelled) {
@@ -651,7 +856,6 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
             reader.onerror = () => reject(new Error('Ошибка чтения аудио'));
             reader.readAsDataURL(blob);
           });
-          // Send clean base64 (strip any data:audio/webm;codecs=opus;base64, prefix safely)
           const rawBase64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl;
           const res = await transcribeVoiceAudioApi(rawBase64, effectiveMime);
           if (res?.text) {
@@ -667,35 +871,27 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
         }
       };
 
-      // Start without tiny timeslice so mobile Chrome/Safari produces one clean, valid container blob on stop()
       recorder.start();
-      setElapsedSec(0);
       setStatus('recording');
       startingRef.current = false;
 
-      // If pointer was released while getUserMedia was resolving: auto-lock into hands-free mode
       if (releasedBeforeStartRef.current && !isLockedRef.current) {
         releasedBeforeStartRef.current = false;
         lockRecording();
       }
 
-      timerRef.current = window.setInterval(() => {
-        setElapsedSec((prev) => {
-          // Auto-stop at 3 minutes to stay well under upload/timeout limits
-          if (prev >= 179) {
-            try {
-              if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-                mediaRecorderRef.current.stop();
-              }
-            } catch {
-              // ignore
-            }
+      startElapsedTimer(() => {
+        try {
+          if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+            mediaRecorderRef.current.stop();
           }
-          return prev + 1;
-        });
-      }, 1000);
+        } catch {
+          // ignore
+        }
+      });
     } catch (err: any) {
       startingRef.current = false;
+      activeModeRef.current = null;
       stopTracksAndTimer();
       resetGestureState();
       setStatus('idle');
@@ -704,6 +900,19 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
       } else {
         showTempError('Микрофон недоступен');
       }
+    }
+  };
+
+  const startRecording = (initialLocked = false) => {
+    if (disabled || status !== 'idle' || startingRef.current) return;
+    setVoiceError(null);
+    // Prefer native browser Web Speech API (instant, zero hallucinations on short Russian commands),
+    // automatically falling back to MediaRecorder + Hydrogen where unavailable.
+    if (startSpeechRecognition(initialLocked)) {
+      return;
+    }
+    if (supportsMediaRecorder) {
+      startMediaRecorderRecording(initialLocked);
     }
   };
 
@@ -753,16 +962,13 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
     if (isLockedRef.current) return;
 
     if (startingRef.current) {
-      // Released before getUserMedia resolved -> treat as quick tap and lock once started
       releasedBeforeStartRef.current = true;
       return;
     }
 
     if (heldMs < QUICK_TAP_MS) {
-      // Quick tap / click -> auto-lock into hands-free mode (works effortlessly on desktop & mobile tap)
       lockRecording();
     } else {
-      // Released after holding -> stop & transcribe immediately (Telegram push-to-talk)
       stopAndTranscribe();
     }
   };
@@ -789,6 +995,18 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
           className="absolute bottom-full right-0 mb-2 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-medium whitespace-nowrap shadow-lg z-50 animate-in fade-in duration-120"
         >
           {voiceError}
+        </div>
+      )}
+
+      {/* Live Web Speech interim transcript preview bubble */}
+      {status === 'recording' && livePreview && (
+        <div
+          data-testid="voice-live-preview"
+          className={`pointer-events-none absolute bottom-full ${
+            isHoldingActive ? 'right-12' : 'right-0'
+          } mb-2.5 max-w-[220px] sm:max-w-[340px] px-3 py-1.5 rounded-xl bg-zinc-900/90 dark:bg-zinc-100/95 text-white dark:text-zinc-900 text-xs shadow-lg z-50 truncate`}
+        >
+          {livePreview}
         </div>
       )}
 
@@ -830,8 +1048,8 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
             type="button"
             data-testid="voice-stop-btn"
             onClick={stopAndTranscribe}
-            title="Остановить и расшифровать через Hydrogen"
-            aria-label="Остановить и расшифровать"
+            title="Остановить и вставить текст"
+            aria-label="Остановить и вставить текст"
             className="w-7 h-7 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center transition cursor-pointer shadow-xs"
           >
             <Square className="w-3 h-3 fill-current" />
@@ -841,7 +1059,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
         <div
           data-testid="voice-transcribing-pill"
           className="h-9 sm:h-10 px-3 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-300/70 dark:border-indigo-500/35 flex items-center gap-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300"
-          title="Расшифровка речи моделью Hydrogen..."
+          title="Завершение распознавания речи..."
         >
           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
           <span className="hidden sm:inline">Расшифровка...</span>
