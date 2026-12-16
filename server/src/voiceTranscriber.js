@@ -45,13 +45,16 @@ function resolveHydrogenModelId() {
  * Always cleans up the temporary audio file in `finally`.
  */
 export async function transcribeVoiceAudio({ audioBase64, mimeType = 'audio/webm' }) {
-  const cleanBase64 = String(audioBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+  const rawStr = String(audioBase64 || '').trim();
+  const cleanBase64 = rawStr.startsWith('data:')
+    ? rawStr.slice(rawStr.indexOf(',') + 1).trim()
+    : rawStr;
   if (!cleanBase64) {
     throw new Error('Пустая аудиозапись');
   }
 
   const buffer = Buffer.from(cleanBase64, 'base64');
-  if (buffer.length < 128) {
+  if (buffer.length < 32) {
     throw new Error('Запись слишком короткая');
   }
   if (buffer.length > 15 * 1024 * 1024) {

@@ -9,7 +9,9 @@ import {
   Square,
   Loader2,
   X,
-  Check
+  Check,
+  Lock,
+  ChevronUp
 } from 'lucide-react';
 import {
   ProjectSearchFileItem,
@@ -402,6 +404,7 @@ export const SlashTemplatesPopup: React.FC<SlashTemplatesPopupProps> = ({
 interface VoiceInputButtonProps {
   disabled?: boolean;
   onTranscript: (text: string) => void;
+  onStatusChange?: (status: 'idle' | 'recording' | 'transcribing') => void;
 }
 
 function pickSupportedAudioMime(): string {
@@ -423,16 +426,30 @@ function formatRecSeconds(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, onTranscript }) => {
+export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, onTranscript, onStatusChange }) => {
   const [status, setStatus] = useState<'idle' | 'recording' | 'transcribing'>('idle');
+  const [isLocked, setIsLocked] = useState(false);
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [elapsedSec, setElapsedSec] = useState(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const cancelledRef = useRef<boolean>(false);
   const timerRef = useRef<number | null>(null);
+  const startingRef = useRef<boolean>(false);
+  const isLockedRef = useRef<boolean>(false);
+  const pointerDownRef = useRef<{ pointerId: number; startX: number; startY: number; startedAt: number } | null>(null);
+  const releasedBeforeStartRef = useRef<boolean>(false);
+
+  const LOCK_SLIDE_Y = 48;
+  const CANCEL_SLIDE_X = 72;
+  const QUICK_TAP_MS = 280;
 
   const supportsMediaRecorder =
     typeof window !== 'undefined' &&
@@ -480,14 +497,111 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
     }, 3500);
   };
 
-  const startRecording = async () => {
-    if (disabled || status !== 'idle') return;
+  const resetGestureState = () => {
+    pointerDownRef.current = null;
+    releasedBeforeStartRef.current = false;
+    isLockedRef.current = false;
+    setIsLocked(false);
+    setDragOffset({ x: 0, y: 0 });
+  };
+
+  const lockRecording = () => {
+    if (isLockedRef.current) return;
+    isLockedRef.current = true;
+    setIsLocked(true);
+    setDragOffset({ x: 0, y: 0 });
+    pointerDownRef.current = null;
+    try {
+      navigator.vibrate?.(15);
+    } catch {
+      // ignore
+    }
+  };
+
+  const stopAndTranscribe = () => {
+    if (status !== 'recording' && !mediaRecorderRef.current) return;
+    cancelledRef.current = false;
+    resetGestureState();
+    // Keep recording for 350ms tail so the final syllable (e.g. short 1s "запуш")
+    // is never clipped and MediaRecorder flushes a complete Opus frame.
+    setStatus('transcribing');
+    window.setTimeout(() => {
+      try {
+        const rec = mediaRecorderRef.current;
+        if (rec && rec.state !== 'inactive') {
+          try {
+            rec.requestData();
+          } catch {
+            // requestData is optional on some implementations
+          }
+          rec.stop();
+        }
+      } catch {
+        stopTracksAndTimer();
+        setStatus('idle');
+        setElapsedSec(0);
+      }
+    }, 350);
+  };
+
+  const cancelRecording = () => {
+    cancelledRef.current = true;
+    resetGestureState();
+    try {
+      navigator.vibrate?.(10);
+    } catch {
+      // ignore
+    }
+    try {
+      const rec = mediaRecorderRef.current;
+      if (rec && rec.state !== 'inactive') {
+        rec.stop();
+      } else {
+        stopTracksAndTimer();
+        setStatus('idle');
+        setElapsedSec(0);
+      }
+    } catch {
+      stopTracksAndTimer();
+      setStatus('idle');
+      setElapsedSec(0);
+    }
+  };
+
+  const startRecording = async (initialLocked = false) => {
+    if (disabled || status !== 'idle' || startingRef.current) return;
+    startingRef.current = true;
     setVoiceError(null);
     cancelledRef.current = false;
     chunksRef.current = [];
+    isLockedRef.current = initialLocked;
+    setIsLocked(initialLocked);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          }
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+
+      // If user cancelled while waiting for mic permission
+      if (cancelledRef.current) {
+        stream.getTracks().forEach((t) => {
+          try { t.stop(); } catch {}
+        });
+        startingRef.current = false;
+        resetGestureState();
+        setStatus('idle');
+        return;
+      }
+
       streamRef.current = stream;
       const mime = pickSupportedAudioMime();
       const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
@@ -505,16 +619,24 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
         const chunks = chunksRef.current;
         chunksRef.current = [];
         mediaRecorderRef.current = null;
+        resetGestureState();
 
-        if (wasCancelled || chunks.length === 0) {
+        if (wasCancelled) {
           setStatus('idle');
           setElapsedSec(0);
           return;
         }
 
+        if (chunks.length === 0) {
+          setStatus('idle');
+          setElapsedSec(0);
+          showTempError('Нет данных с микрофона — попробуйте ещё раз');
+          return;
+        }
+
         const effectiveMime = recorder.mimeType || mime || 'audio/webm';
         const blob = new Blob(chunks, { type: effectiveMime });
-        if (blob.size < 256) {
+        if (blob.size < 32) {
           setStatus('idle');
           setElapsedSec(0);
           showTempError('Запись слишком короткая');
@@ -529,7 +651,9 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
             reader.onerror = () => reject(new Error('Ошибка чтения аудио'));
             reader.readAsDataURL(blob);
           });
-          const res = await transcribeVoiceAudioApi(dataUrl, effectiveMime);
+          // Send clean base64 (strip any data:audio/webm;codecs=opus;base64, prefix safely)
+          const rawBase64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl;
+          const res = await transcribeVoiceAudioApi(rawBase64, effectiveMime);
           if (res?.text) {
             onTranscript(res.text);
           } else {
@@ -543,9 +667,18 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
         }
       };
 
-      recorder.start(250);
+      // Start without tiny timeslice so mobile Chrome/Safari produces one clean, valid container blob on stop()
+      recorder.start();
       setElapsedSec(0);
       setStatus('recording');
+      startingRef.current = false;
+
+      // If pointer was released while getUserMedia was resolving: auto-lock into hands-free mode
+      if (releasedBeforeStartRef.current && !isLockedRef.current) {
+        releasedBeforeStartRef.current = false;
+        lockRecording();
+      }
+
       timerRef.current = window.setInterval(() => {
         setElapsedSec((prev) => {
           // Auto-stop at 3 minutes to stay well under upload/timeout limits
@@ -562,7 +695,9 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
         });
       }, 1000);
     } catch (err: any) {
+      startingRef.current = false;
       stopTracksAndTimer();
+      resetGestureState();
       setStatus('idle');
       if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
         showTempError('Доступ к микрофону запрещён');
@@ -572,32 +707,79 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
     }
   };
 
-  const stopAndTranscribe = () => {
-    if (status !== 'recording') return;
-    cancelledRef.current = false;
+  const handleMicPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (disabled || status !== 'idle' || startingRef.current) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
     try {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop();
-      }
+      e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      stopTracksAndTimer();
-      setStatus('idle');
+      // ignore if capture unsupported
+    }
+    releasedBeforeStartRef.current = false;
+    pointerDownRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startedAt: Date.now()
+    };
+    setDragOffset({ x: 0, y: 0 });
+    startRecording(false);
+  };
+
+  const handleMicPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const down = pointerDownRef.current;
+    if (!down || down.pointerId !== e.pointerId || isLockedRef.current) return;
+    const dx = Math.min(0, e.clientX - down.startX);
+    const dy = Math.min(0, e.clientY - down.startY);
+    setDragOffset({ x: dx, y: dy });
+
+    if (Math.abs(dy) >= LOCK_SLIDE_Y && Math.abs(dy) > Math.abs(dx)) {
+      lockRecording();
+      return;
+    }
+    if (Math.abs(dx) >= CANCEL_SLIDE_X && Math.abs(dx) > Math.abs(dy)) {
+      cancelRecording();
     }
   };
 
-  const cancelRecording = () => {
-    if (status !== 'recording') return;
-    cancelledRef.current = true;
-    try {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop();
-      }
-    } catch {
-      stopTracksAndTimer();
-      setStatus('idle');
-      setElapsedSec(0);
+  const handleMicPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const down = pointerDownRef.current;
+    if (!down || down.pointerId !== e.pointerId) return;
+    const heldMs = Date.now() - down.startedAt;
+    pointerDownRef.current = null;
+    setDragOffset({ x: 0, y: 0 });
+
+    if (isLockedRef.current) return;
+
+    if (startingRef.current) {
+      // Released before getUserMedia resolved -> treat as quick tap and lock once started
+      releasedBeforeStartRef.current = true;
+      return;
+    }
+
+    if (heldMs < QUICK_TAP_MS) {
+      // Quick tap / click -> auto-lock into hands-free mode (works effortlessly on desktop & mobile tap)
+      lockRecording();
+    } else {
+      // Released after holding -> stop & transcribe immediately (Telegram push-to-talk)
+      stopAndTranscribe();
     }
   };
+
+  const handleMicPointerCancel = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const down = pointerDownRef.current;
+    if (!down || down.pointerId !== e.pointerId || isLockedRef.current) return;
+    pointerDownRef.current = null;
+    setDragOffset({ x: 0, y: 0 });
+    if (status === 'recording') {
+      lockRecording();
+    }
+  };
+
+  const lockProgress = Math.min(1, Math.abs(dragOffset.y) / LOCK_SLIDE_Y);
+  const cancelProgress = Math.min(1, Math.abs(dragOffset.x) / CANCEL_SLIDE_X);
+  const isHoldingActive = status === 'recording' && !isLocked;
 
   return (
     <div className="relative flex items-center shrink-0">
@@ -610,13 +792,30 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
         </div>
       )}
 
-      {status === 'recording' ? (
+      {/* Telegram-style slide-up Lock indicator while holding mic */}
+      {isHoldingActive && (
+        <div
+          data-testid="voice-lock-indicator"
+          style={{ transform: `translateY(${Math.max(-20, dragOffset.y * 0.35)}px)` }}
+          className={`pointer-events-none absolute bottom-full right-0.5 mb-3 z-50 flex flex-col items-center gap-1 px-2 py-2 rounded-full border shadow-lg transition-colors ${
+            lockProgress >= 0.7
+              ? 'bg-indigo-600 text-white border-indigo-500'
+              : 'bg-white dark:bg-[#161925] text-zinc-600 dark:text-zinc-200 border-zinc-200 dark:border-white/15'
+          }`}
+        >
+          <Lock className="w-3.5 h-3.5" />
+          <ChevronUp className="w-3 h-3 animate-bounce" />
+        </div>
+      )}
+
+      {status === 'recording' && isLocked ? (
         <div
           data-testid="voice-recording-pill"
           className="h-9 sm:h-10 pl-2.5 pr-1.5 rounded-full bg-rose-50 dark:bg-rose-500/15 border border-rose-300/80 dark:border-rose-500/40 flex items-center gap-1.5 text-xs font-mono text-rose-700 dark:text-rose-300"
         >
           <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
           <span className="tabular-nums font-semibold">{formatRecSeconds(elapsedSec)}</span>
+          <Lock className="w-3 h-3 opacity-60 shrink-0" aria-hidden="true" />
           <button
             type="button"
             data-testid="voice-cancel-btn"
@@ -648,17 +847,40 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ disabled, on
           <span className="hidden sm:inline">Расшифровка...</span>
         </div>
       ) : (
-        <button
-          type="button"
-          data-testid="voice-input-btn"
-          disabled={disabled}
-          onClick={startRecording}
-          title="Голосовой ввод (транскрибация через Hydrogen)"
-          aria-label="Голосовой ввод"
-          className="w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 active:scale-95 disabled:opacity-40 border border-zinc-200/90 dark:border-white/12 bg-zinc-50/90 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.08] text-zinc-600 dark:text-zinc-300"
-        >
-          <Mic className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {isHoldingActive && (
+            <div
+              data-testid="voice-hold-pill"
+              style={{ opacity: Math.max(0.35, 1 - cancelProgress * 0.65) }}
+              className="h-9 sm:h-10 px-2.5 rounded-full bg-rose-50 dark:bg-rose-500/15 border border-rose-300/80 dark:border-rose-500/40 flex items-center gap-1.5 text-xs font-mono text-rose-700 dark:text-rose-300 select-none"
+            >
+              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
+              <span className="tabular-nums font-semibold">{formatRecSeconds(elapsedSec)}</span>
+              <span className="text-[10.5px] font-sans opacity-75 whitespace-nowrap">
+                {cancelProgress >= 0.6 ? 'Отмена' : '← отмена · ↑ 🔒'}
+              </span>
+            </div>
+          )}
+          <button
+            type="button"
+            data-testid="voice-input-btn"
+            disabled={disabled}
+            onPointerDown={handleMicPointerDown}
+            onPointerMove={handleMicPointerMove}
+            onPointerUp={handleMicPointerUp}
+            onPointerCancel={handleMicPointerCancel}
+            onContextMenu={(e) => e.preventDefault()}
+            title="Удерживайте для записи (свайп ↑ для фиксации, ← для отмены) или нажмите для записи без удержания"
+            aria-label="Голосовой ввод"
+            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 touch-none select-none disabled:opacity-40 border ${
+              isHoldingActive
+                ? 'bg-rose-600 border-rose-500 text-white scale-110 shadow-md shadow-rose-500/30'
+                : 'border-zinc-200/90 dark:border-white/12 bg-zinc-50/90 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 active:scale-95'
+            }`}
+          >
+            <Mic className="w-4 h-4" />
+          </button>
+        </div>
       )}
     </div>
   );

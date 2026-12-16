@@ -256,9 +256,21 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [sendOriginalPhoto, setSendOriginalPhoto] = useState(false);
   const [isComposerExpanded, setIsComposerExpanded] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<'idle' | 'recording' | 'transcribing'>('idle');
+  const isVoiceActive = voiceStatus !== 'idle';
+  const [previewAttachment, setPreviewAttachment] = useState<{ url: string; name: string; size: number } | null>(null);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
+
+  useEffect(() => {
+    if (!previewAttachment) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewAttachment(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewAttachment]);
 
   useEffect(() => {
     const onResize = () => setIsMobileViewport(window.innerWidth < 640);
@@ -811,18 +823,29 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
   };
 
-  const insertInlineChipNode = (att: LocalAttachment) => {
+  const insertInlineChipNode = (att: LocalAttachment, options?: { uploading?: boolean }) => {
     const el = textareaRef.current;
     if (!el) return;
+
+    const ext = att.name.split('.').pop()?.toLowerCase() || '';
+    const isImage = att.type?.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
+    const isUploadingNow = Boolean(options?.uploading);
 
     const chip = document.createElement('span');
     chip.setAttribute('contenteditable', 'false');
     chip.setAttribute('data-inline-attachment-id', att.id);
     chip.setAttribute('data-testid', `attachment-chip-${att.id}`);
-    chip.className = 'inline-attach-chip';
-
-    const ext = att.name.split('.').pop()?.toLowerCase() || '';
-    const isImage = att.type?.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
+    chip.setAttribute('data-upload-status', isUploadingNow ? 'uploading' : 'uploaded');
+    chip.className = [
+      'inline-attach-chip',
+      isImage ? 'inline-attach-chip--image' : '',
+      isUploadingNow ? 'inline-attach-chip--uploading' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    if (isImage) {
+      chip.title = `Нажмите, чтобы посмотреть ${att.name}`;
+    }
 
     if (isImage) {
       const img = document.createElement('img');
@@ -847,7 +870,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
 
     const sizeSpan = document.createElement('span');
     sizeSpan.className = 'inline-attach-size';
-    sizeSpan.textContent = formatFileSize(att.size);
+    sizeSpan.textContent = isUploadingNow ? 'Загрузка…' : formatFileSize(att.size);
 
     meta.appendChild(nameSpan);
     meta.appendChild(sizeSpan);
@@ -1007,12 +1030,25 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         base64: processed.base64
       };
       newAttachments.push(att);
-      insertInlineChipNode(att);
+      insertInlineChipNode(att, { uploading: true });
     }
     if (newAttachments.length === 0) return;
     const nextWithPending = [...attachmentsRef.current, ...newAttachments];
     attachmentsRef.current = nextWithPending;
     setAttachments(nextWithPending);
+
+    const markChipsDone = (status: 'uploaded' | 'pending') => {
+      const el = textareaRef.current;
+      if (!el) return;
+      newAttachments.forEach((att) => {
+        const chip = el.querySelector(`[data-inline-attachment-id="${CSS.escape(att.id)}"]`) as HTMLElement | null;
+        if (!chip) return;
+        chip.classList.remove('inline-attach-chip--uploading');
+        chip.setAttribute('data-upload-status', status);
+        const sizeEl = chip.querySelector('.inline-attach-size');
+        if (sizeEl) sizeEl.textContent = formatFileSize(att.size);
+      });
+    };
 
     // Eagerly upload files in background so draft sync works across tabs & devices immediately
     try {
@@ -1044,9 +1080,13 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         attachmentsRef.current = updated;
         setAttachments(updated);
         onDraftAttachmentsChange?.(toDraftAttachmentsMeta(updated));
+        markChipsDone('uploaded');
+      } else {
+        markChipsDone('pending');
       }
     } catch (err) {
       console.warn('[PromptInput] Background draft file upload failed, will retry on submit:', err);
+      markChipsDone('pending');
     }
   };
 
@@ -1992,6 +2032,22 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                 e.stopPropagation();
                 const attId = removeBtn.getAttribute('data-remove-attachment-id');
                 if (attId) handleRemoveAttachment(attId);
+                return;
+              }
+              const chipEl = target?.closest?.('[data-inline-attachment-id]') as HTMLElement | null;
+              if (chipEl) {
+                const attId = chipEl.getAttribute('data-inline-attachment-id');
+                const att = attachmentsRef.current.find((a) => a.id === attId);
+                if (att) {
+                  const ext = att.name.split('.').pop()?.toLowerCase() || '';
+                  const isImg = Boolean(att.type?.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext));
+                  const previewUrl = att.base64 || att.uploadedUrl || '';
+                  if (isImg && previewUrl) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setPreviewAttachment({ url: previewUrl, name: att.name, size: att.size });
+                  }
+                }
               }
             }}
             onPaste={async (e) => {
@@ -2250,12 +2306,12 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                 setShowPlusMenu(false);
                 setShowOptions((prev) => !prev);
               }}
-              className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-full border border-zinc-200/90 dark:border-white/12 bg-zinc-50/90 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.08] text-[13px] sm:text-sm text-zinc-800 dark:text-zinc-100 transition cursor-pointer font-medium min-w-0 active:scale-[0.98] ${
+              className={`${isVoiceActive ? 'hidden sm:flex' : 'flex'} items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-full border border-zinc-200/90 dark:border-white/12 bg-zinc-50/90 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.08] text-[13px] sm:text-sm text-zinc-800 dark:text-zinc-100 transition cursor-pointer font-medium min-w-0 active:scale-[0.98] ${
                 isRunning
-                  ? 'max-w-[96px] sm:max-w-[280px]'
+                  ? 'max-w-[104px] sm:max-w-[280px]'
                   : hasCustomOrchestratorPair
-                  ? 'max-w-[210px] sm:max-w-[390px]'
-                  : 'max-w-[210px] sm:max-w-[320px]'
+                  ? 'max-w-[190px] sm:max-w-[390px]'
+                  : 'max-w-[190px] sm:max-w-[320px]'
               }`}
               title={
                 isOrchestratorSelected
@@ -2552,7 +2608,10 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                   : 'text-indigo-600 dark:text-indigo-400';
 
               return (
-                <div ref={contextPopoverRef} className="relative">
+                <div
+                  ref={contextPopoverRef}
+                  className={`relative shrink-0 ${isRunning || isVoiceActive ? 'hidden sm:block' : ''}`}
+                >
                   <button
                     type="button"
                     data-testid="session-context-btn"
@@ -2674,6 +2733,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
             <VoiceInputButton
               disabled={disabled || isUploading}
               onTranscript={handleVoiceTranscript}
+              onStatusChange={setVoiceStatus}
             />
             {isRunning ? (() => {
               const isBusy = Boolean(disabled || isUploading || isEnqueueing);
@@ -2706,7 +2766,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                   ) : (
                     <>
                       <ListOrdered className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                      <span className="sm:hidden">Очередь</span>
+                      {!isVoiceActive && <span className="sm:hidden">Очередь</span>}
                       <span className="hidden sm:inline">В очередь</span>
                       {queuedTurns.length > 0 && (
                         <span
@@ -3136,6 +3196,44 @@ export const PromptInput: React.FC<PromptInputProps> = ({
             </div>
           </div>
         </BottomSheet>
+      )}
+
+      {/* Composer Attached Image Preview Lightbox */}
+      {previewAttachment && (
+        <div
+          data-testid="composer-image-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={previewAttachment.name}
+          onClick={() => setPreviewAttachment(null)}
+          className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-md flex flex-col items-center justify-center p-4 sm:p-8 animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-[92vw] max-h-[88vh] flex flex-col items-center"
+          >
+            <div className="w-full flex items-center justify-between gap-4 mb-3 text-white text-xs">
+              <div className="min-w-0">
+                <div className="font-mono truncate max-w-[60vw]">{previewAttachment.name}</div>
+                <div className="text-[10.5px] text-white/60 font-mono">{formatFileSize(previewAttachment.size)}</div>
+              </div>
+              <button
+                type="button"
+                data-testid="composer-image-lightbox-close"
+                onClick={() => setPreviewAttachment(null)}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 transition cursor-pointer shrink-0"
+                aria-label="Закрыть просмотр"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewAttachment.url}
+              alt={previewAttachment.name}
+              className="max-w-[90vw] max-h-[78vh] w-auto h-auto object-contain rounded-xl shadow-2xl border border-white/10"
+            />
+          </div>
+        </div>
       )}
     </div>
   );
