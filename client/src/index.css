@@ -543,17 +543,35 @@ body,
   background: #1c2030;
 }
 
-.inline-attach-chip--image {
+.inline-attach-chip--image,
+.inline-attach-chip--video {
   cursor: pointer;
 }
 
-.inline-attach-chip--image:hover {
+.inline-attach-chip--image:hover,
+.inline-attach-chip--video:hover {
   border-color: rgba(99, 102, 241, 0.55);
   box-shadow: 0 2px 8px rgba(99, 102, 241, 0.12);
 }
 
-.dark .inline-attach-chip--image:hover {
+.dark .inline-attach-chip--image:hover,
+.dark .inline-attach-chip--video:hover {
   border-color: rgba(129, 140, 248, 0.55);
+}
+
+.inline-attach-video-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, rgba(79, 70, 229, 0.92), rgba(124, 58, 237, 0.92));
+  color: #ffffff;
+  font-size: 13px;
+  padding-left: 2px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 
 @keyframes chipUploadPulse {

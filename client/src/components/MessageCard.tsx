@@ -16,6 +16,7 @@ import {
   Terminal,
   CheckCircle2,
   FileText,
+  Film,
   Download,
   ExternalLink,
   Image as ImageIcon,
@@ -54,10 +55,11 @@ import { parseQuotedUserMessage } from '../services/messageQuotes.ts';
 
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'avif']);
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v', 'ogv']);
 const MEDIA_AND_DOC_EXTS = new Set([
   // Media
   'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'ico', 'avif',
-  'mp4', 'mov', 'webm', 'mkv', 'avi',
+  'mp4', 'mov', 'webm', 'm4v', 'ogv', 'mkv', 'avi',
   'mp3', 'wav', 'ogg', 'm4a', 'flac',
   // Documents & Archives
   'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
@@ -255,6 +257,7 @@ marked.use({
       const ext = extractHrefExtension(rawHref);
       const isMarkdownFile = MARKDOWN_EXTS.has(ext);
       const isImageFile = IMAGE_EXTS.has(ext);
+      const isVideoFile = VIDEO_EXTS.has(ext);
       const isMediaOrDoc = MEDIA_AND_DOC_EXTS.has(ext);
 
       // 1. Markdown files (.md/.markdown/.mdx) -> open built-in Markdown viewer modal on click (never download badge!)
@@ -318,6 +321,41 @@ marked.use({
             <span class="truncate">${text}</span>
           </span>
         </a>`;
+      }
+
+      // 1c. Local / uploaded video links (.mp4, .webm, .mov, .m4v, .ogv) -> inline HTML5 video player
+      if (
+        isVideoFile &&
+        (rawHref.startsWith('file:///') ||
+          rawHref.startsWith('/api/chats/uploads/') ||
+          rawHref.startsWith('/api/chats/user-files/') ||
+          rawHref.startsWith('/home/'))
+      ) {
+        let videoUrl = rawHref;
+        if (videoUrl.includes('/server/data/chats/uploads/')) {
+          const fn = videoUrl.split('/server/data/chats/uploads/').pop()?.split('#')[0];
+          videoUrl = `/api/chats/uploads/${fn}`;
+        } else if (videoUrl.includes('/server/data/chats/users/')) {
+          const fn = videoUrl.split('/').pop()?.split('#')[0];
+          videoUrl = `/api/chats/user-files/${fn}`;
+        } else if (videoUrl.startsWith('file:///')) {
+          const cleanPath = decodeURIComponent(videoUrl.slice('file://'.length)).split('#')[0];
+          videoUrl = `/api/fs/raw?path=${encodeURIComponent(cleanPath)}`;
+        } else if (videoUrl.startsWith('/home/')) {
+          const cleanPath = videoUrl.split('#')[0];
+          videoUrl = `/api/fs/raw?path=${encodeURIComponent(cleanPath)}`;
+        }
+        const plainLabel = text.replace(/<[^>]+>/g, '').trim() || 'video.mp4';
+        const safeRawUrl = escapeHtmlAttr(videoUrl);
+        const dlHref = escapeHtmlAttr(`${videoUrl}${videoUrl.includes('?') ? '&download=1' : '?download=true'}`);
+        const safeAttrLabel = escapeHtmlAttr(plainLabel);
+        return `<div data-testid="agent-video-card" class="chat-video-card my-3 rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-950 max-w-lg w-full shadow-xs">
+          <video controls playsinline preload="metadata" src="${safeRawUrl}" class="w-full max-h-80 bg-black block"></video>
+          <div class="px-3 py-2 flex items-center justify-between gap-2 text-[11px] bg-zinc-50 dark:bg-[#121520] border-t border-zinc-200/80 dark:border-zinc-800 font-mono">
+            <span class="truncate text-zinc-700 dark:text-zinc-300" title="${safeAttrLabel}">${text}</span>
+            <a href="${dlHref}" download="${safeAttrLabel}" class="text-indigo-600 dark:text-indigo-400 hover:underline shrink-0 font-sans font-medium no-underline">↓ Скачать</a>
+          </div>
+        </div>`;
       }
 
       // 2. Uploaded chat media/documents & personal sandbox generated files -> downloadable with "↓ Скачать"
@@ -580,6 +618,7 @@ export const MessageCard: React.FC<MessageCardProps> = ({
       const filename = rawPath.split('/').pop() || name;
       const isImg = /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(name);
       const ext = extractHrefExtension(name);
+      const isVideo = VIDEO_EXTS.has(ext);
       const isMd = MARKDOWN_EXTS.has(ext);
       const isDownloadableDoc = MEDIA_AND_DOC_EXTS.has(ext);
       return {
@@ -587,6 +626,7 @@ export const MessageCard: React.FC<MessageCardProps> = ({
         sizeStr,
         filename,
         isImg,
+        isVideo,
         isMd,
         isDownloadableDoc,
         url: `/api/chats/uploads/${filename}`
@@ -797,6 +837,40 @@ export const MessageCard: React.FC<MessageCardProps> = ({
               </button>
             </div>
           );
+        } else if (att && att.isVideo) {
+          nodes.push(
+            <div key={`att-${mIdx}`} className="my-2 w-full max-w-[360px]">
+              <div
+                data-testid="inline-user-video-card"
+                className="rounded-2xl overflow-hidden border border-zinc-200/90 dark:border-white/15 bg-zinc-950 shadow-xs w-full"
+              >
+                <video
+                  controls
+                  playsInline
+                  preload="metadata"
+                  src={att.url}
+                  data-testid="inline-user-video-player"
+                  className="w-full max-h-[240px] bg-black block"
+                />
+                <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] bg-white/95 dark:bg-zinc-900/95 border-t border-zinc-200/80 dark:border-white/10">
+                  <div className="min-w-0 flex items-center gap-1.5 text-zinc-700 dark:text-zinc-200 font-mono">
+                    <Film className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                    <span className="truncate font-medium" title={att.name}>{att.name}</span>
+                    <span className="text-[10px] text-zinc-400 shrink-0">{att.sizeStr}</span>
+                  </div>
+                  <a
+                    href={`${att.url}?download=true`}
+                    download={att.name}
+                    className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline shrink-0 font-sans font-medium"
+                    title={`Скачать ${att.name}`}
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Скачать</span>
+                  </a>
+                </div>
+              </div>
+            </div>
+          );
         } else if (att) {
           nodes.push(
             <div
@@ -920,6 +994,27 @@ export const MessageCard: React.FC<MessageCardProps> = ({
                       <div className="p-1.5 flex items-center justify-between text-[10px] text-zinc-600 dark:text-zinc-300 bg-zinc-100/90 dark:bg-black/60">
                         <span className="truncate max-w-[120px] font-mono" title={att.name}>{att.name}</span>
                         <a href={`${att.url}?download=true`} download className="text-indigo-600 dark:text-indigo-400 hover:underline shrink-0 ml-1 font-medium">
+                          Скачать
+                        </a>
+                      </div>
+                    </div>
+                  ) : att.isVideo ? (
+                    <div data-testid="trailing-user-video-card" className="w-full max-w-[320px] bg-zinc-950">
+                      <video
+                        controls
+                        playsInline
+                        preload="metadata"
+                        src={att.url}
+                        data-testid="trailing-user-video-player"
+                        className="w-full max-h-[220px] bg-black block"
+                      />
+                      <div className="px-2 py-1.5 flex items-center justify-between gap-2 text-[10.5px] text-zinc-600 dark:text-zinc-300 bg-zinc-100/95 dark:bg-zinc-900/95 border-t border-zinc-200/80 dark:border-zinc-800">
+                        <div className="min-w-0 flex items-center gap-1.5 font-mono">
+                          <Film className="w-3 h-3 text-indigo-500 shrink-0" />
+                          <span className="truncate max-w-[145px]" title={att.name}>{att.name}</span>
+                          <span className="text-[9.5px] text-zinc-400 shrink-0">{att.sizeStr}</span>
+                        </div>
+                        <a href={`${att.url}?download=true`} download={att.name} className="text-indigo-600 dark:text-indigo-400 hover:underline shrink-0 font-sans font-medium">
                           Скачать
                         </a>
                       </div>

@@ -258,7 +258,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
   const [isComposerExpanded, setIsComposerExpanded] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<'idle' | 'recording' | 'transcribing'>('idle');
   const isVoiceActive = voiceStatus !== 'idle';
-  const [previewAttachment, setPreviewAttachment] = useState<{ url: string; name: string; size: number } | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<{ url: string; name: string; size: number; isVideo?: boolean } | null>(null);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
@@ -829,6 +829,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
 
     const ext = att.name.split('.').pop()?.toLowerCase() || '';
     const isImage = att.type?.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
+    const isVideo = att.type?.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'ogv'].includes(ext);
     const isUploadingNow = Boolean(options?.uploading);
 
     const chip = document.createElement('span');
@@ -839,11 +840,12 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     chip.className = [
       'inline-attach-chip',
       isImage ? 'inline-attach-chip--image' : '',
+      isVideo ? 'inline-attach-chip--video' : '',
       isUploadingNow ? 'inline-attach-chip--uploading' : '',
     ]
       .filter(Boolean)
       .join(' ');
-    if (isImage) {
+    if (isImage || isVideo) {
       chip.title = `Нажмите, чтобы посмотреть ${att.name}`;
     }
 
@@ -853,6 +855,12 @@ export const PromptInput: React.FC<PromptInputProps> = ({
       img.alt = att.name;
       img.className = 'inline-attach-thumb';
       chip.appendChild(img);
+    } else if (isVideo) {
+      const badge = document.createElement('span');
+      badge.className = 'inline-attach-video-badge';
+      badge.setAttribute('aria-hidden', 'true');
+      badge.textContent = '▶';
+      chip.appendChild(badge);
     } else {
       const badge = document.createElement('span');
       badge.className = 'inline-attach-file-badge';
@@ -2041,11 +2049,12 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                 if (att) {
                   const ext = att.name.split('.').pop()?.toLowerCase() || '';
                   const isImg = Boolean(att.type?.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext));
+                  const isVid = Boolean(att.type?.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'ogv'].includes(ext));
                   const previewUrl = att.base64 || att.uploadedUrl || '';
-                  if (isImg && previewUrl) {
+                  if ((isImg || isVid) && previewUrl) {
                     e.preventDefault();
                     e.stopPropagation();
-                    setPreviewAttachment({ url: previewUrl, name: att.name, size: att.size });
+                    setPreviewAttachment({ url: previewUrl, name: att.name, size: att.size, isVideo: isVid });
                   }
                 }
               }
@@ -3202,11 +3211,22 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <img
-              src={previewAttachment.url}
-              alt={previewAttachment.name}
-              className="max-w-[90vw] max-h-[78vh] w-auto h-auto object-contain rounded-xl shadow-2xl border border-white/10"
-            />
+            {previewAttachment.isVideo ? (
+              <video
+                controls
+                playsInline
+                autoPlay
+                src={previewAttachment.url}
+                data-testid="composer-video-lightbox-player"
+                className="max-w-[90vw] max-h-[78vh] w-auto h-auto rounded-xl shadow-2xl border border-white/10 bg-black"
+              />
+            ) : (
+              <img
+                src={previewAttachment.url}
+                alt={previewAttachment.name}
+                className="max-w-[90vw] max-h-[78vh] w-auto h-auto object-contain rounded-xl shadow-2xl border border-white/10"
+              />
+            )}
           </div>
         </div>
       )}
