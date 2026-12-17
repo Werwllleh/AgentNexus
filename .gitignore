@@ -14,11 +14,13 @@ server/data/*.db
 server/data/*.db-wal
 server/data/*.db-shm
 server/data/auth.json
+server/data/projects.json
 server/data/backups/
 server/data/chats/
 server/data/accounts/
 server/data/api_workspaces/
 server/data/.account_key
+server/data/.pending-restart
 tests/screenshots/
 __pycache__/
 *.pyc

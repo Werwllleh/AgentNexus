@@ -29,6 +29,42 @@ const __dirname = path.dirname(__filename);
 const CHAT_USER_SANDBOX_ROOT = path.resolve(__dirname, '../data/chats/users');
 const CHAT_UPLOADS_ROOT = path.resolve(__dirname, '../data/chats/uploads');
 const GEMINI_ACCOUNTS_ROOT = path.resolve(__dirname, '../data/accounts/gemini');
+const PENDING_RESTART_FLAG = path.resolve(__dirname, '../data/.pending-restart');
+let pendingRestartTriggered = false;
+
+/**
+ * Checks if a deferred self-restart was requested (via server/data/.pending-restart)
+ * and safely triggers a clean PM2 autorestart ONLY after all active AI turns have completed
+ * and their final WebSocket `done` frames have flushed.
+ */
+export function checkAndTriggerPendingRestart() {
+  if (pendingRestartTriggered) return false;
+  if (Number(process.env.PORT || 3050) !== 3050) return false;
+  if (activeSessions.size > 0) return false;
+  if (!fs.existsSync(PENDING_RESTART_FLAG)) return false;
+
+  pendingRestartTriggered = true;
+  try {
+    fs.unlinkSync(PENDING_RESTART_FLAG);
+  } catch {
+    // ignore
+  }
+  console.log('[SelfRestart] Pending restart flag detected and 0 active sessions — restarting cleanly in 1200ms...');
+  setTimeout(() => {
+    if (activeSessions.size > 0) {
+      // A new session started during the grace window; re-arm the flag for after it finishes
+      pendingRestartTriggered = false;
+      try {
+        fs.writeFileSync(PENDING_RESTART_FLAG, String(Date.now()));
+      } catch {}
+      console.log('[SelfRestart] New session started during grace window — deferring restart until idle.');
+      return;
+    }
+    console.log('[SelfRestart] Exiting cleanly for PM2 autorestart.');
+    process.exit(0);
+  }, 1200).unref?.();
+  return true;
+}
 
 /**
  * Ensures that a Gemini CLI (`agy`) conversation DB exists inside the active account's
@@ -924,6 +960,8 @@ export function stopSession(conversationId, { reason = 'user', timeoutMs = null 
     conversationId
   }, { projectId: session.projectId, conversationId, ownerUserId: session.ownerUserId });
 
+  checkAndTriggerPendingRestart();
+
   return true;
 }
 
@@ -1639,6 +1677,8 @@ export async function startTurn({
             console.error(`[Queue] Unexpected error draining queue for ${nextConvId}:`, err);
           });
         });
+      } else {
+        checkAndTriggerPendingRestart();
       }
     }
   });

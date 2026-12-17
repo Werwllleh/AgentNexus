@@ -1,10 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const dbPath = path.resolve(__dirname, '../data/pm.db');
+fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
 export const db = new DatabaseSync(dbPath);
 
@@ -257,6 +259,42 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_ux_telemetry_conv ON ux_telemetry_events(conversation_id);
   CREATE INDEX IF NOT EXISTS idx_token_turns_agy ON token_usage_turns(agy_id);
 `);
+
+// SQLite FTS5 (BM25) full-text search index for messages with automatic trigger sync
+try {
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+      content,
+      content='messages',
+      content_rowid='rowid',
+      tokenize='unicode61'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
+      INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
+      INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.rowid, old.content);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF content ON messages BEGIN
+      INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.rowid, old.content);
+      INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+    END;
+  `);
+
+  // One-time backfill if messages exist but FTS index hasn't been built yet
+  const ftsMeta = db.prepare("SELECT value FROM admin_settings WHERE key = 'messages_fts_ready_v1'").get();
+  if (!ftsMeta) {
+    db.exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')");
+    db.prepare(
+      "INSERT OR REPLACE INTO admin_settings (key, value, updated_at) VALUES ('messages_fts_ready_v1', '1', ?)"
+    ).run(Date.now());
+  }
+} catch (err) {
+  console.warn('[DB] FTS5 initialization warning (falling back to LIKE):', err.message);
+}
 
 // Safe migration for agy_id and worktree columns
 try {
@@ -1525,54 +1563,110 @@ export const dbRepo = {
     return info.changes > 0;
   },
 
-  // --- Full-text Message Search (RBAC-scoped) ---
+  // --- Full-text Message Search (FTS5 BM25 + LIKE fallback, RBAC-scoped) ---
   searchMessages({ query, allowedProjectIds = null, userId = null, isSuperAdmin = false, limit = 30 }) {
     const q = String(query || '').trim();
     if (q.length < 2) return [];
     const maxLimit = Math.min(60, Math.max(5, Number(limit) || 30));
-    const pattern = `%${q}%`;
 
-    const where = ['(m.content LIKE ? OR c.title LIKE ?)'];
-    const params = [pattern, pattern];
+    const buildRbacClause = () => {
+      const clauses = [];
+      const params = [];
+      if (!isSuperAdmin) {
+        if (Array.isArray(allowedProjectIds) && allowedProjectIds.length > 0) {
+          const placeholders = allowedProjectIds.map(() => '?').join(',');
+          clauses.push(`(c.project_id IN (${placeholders}) OR c.owner_user_id = ?)`);
+          params.push(...allowedProjectIds, String(userId || ''));
+        } else {
+          clauses.push('c.owner_user_id = ?');
+          params.push(String(userId || ''));
+        }
+      }
+      return { clauses, params };
+    };
 
-    if (!isSuperAdmin) {
-      if (Array.isArray(allowedProjectIds) && allowedProjectIds.length > 0) {
-        const placeholders = allowedProjectIds.map(() => '?').join(',');
-        where.push(`(c.project_id IN (${placeholders}) OR c.owner_user_id = ?)`);
-        params.push(...allowedProjectIds, String(userId || ''));
-      } else {
-        where.push('c.owner_user_id = ?');
-        params.push(String(userId || ''));
+    const rawTokens = q
+      .split(/[\s,.;:!?()[\]{}"'`/\\]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2)
+      .slice(0, 6);
+
+    let rows = [];
+
+    // 1. Primary path: SQLite FTS5 BM25 full-text ranking (multi-word & prefix aware)
+    if (rawTokens.length > 0) {
+      try {
+        const ftsExpr = rawTokens.map((t) => `"${t.replace(/"/g, '""')}"*`).join(' AND ');
+        const rbac = buildRbacClause();
+        const whereSql = ['messages_fts MATCH ?', ...rbac.clauses].join(' AND ');
+        rows = db
+          .prepare(`
+            SELECT
+              m.id AS messageId,
+              m.conversation_id AS conversationId,
+              m.role AS role,
+              m.content AS content,
+              m.created_at AS createdAt,
+              c.title AS conversationTitle,
+              c.project_id AS projectId,
+              c.agy_id AS agyId,
+              bm25(messages_fts) AS rankScore
+            FROM messages_fts
+            INNER JOIN messages m ON m.rowid = messages_fts.rowid
+            INNER JOIN conversations c ON c.id = m.conversation_id
+            WHERE ${whereSql}
+            ORDER BY rankScore ASC, m.created_at DESC
+            LIMIT ?
+          `)
+          .all(ftsExpr, ...rbac.params, maxLimit);
+      } catch {
+        rows = [];
       }
     }
 
-    const rows = db
-      .prepare(`
-        SELECT
-          m.id AS messageId,
-          m.conversation_id AS conversationId,
-          m.role AS role,
-          m.content AS content,
-          m.created_at AS createdAt,
-          c.title AS conversationTitle,
-          c.project_id AS projectId,
-          c.agy_id AS agyId
-        FROM messages m
-        INNER JOIN conversations c ON c.id = m.conversation_id
-        WHERE ${where.join(' AND ')}
-        ORDER BY m.created_at DESC
-        LIMIT ?
-      `)
-      .all(...params, maxLimit);
+    // 2. Fallback / supplement: LIKE match (handles paths/punctuation & conversation titles)
+    if (rows.length < maxLimit) {
+      const pattern = `%${q}%`;
+      const rbac = buildRbacClause();
+      const whereSql = ['(m.content LIKE ? OR c.title LIKE ?)', ...rbac.clauses].join(' AND ');
+      const likeRows = db
+        .prepare(`
+          SELECT
+            m.id AS messageId,
+            m.conversation_id AS conversationId,
+            m.role AS role,
+            m.content AS content,
+            m.created_at AS createdAt,
+            c.title AS conversationTitle,
+            c.project_id AS projectId,
+            c.agy_id AS agyId
+          FROM messages m
+          INNER JOIN conversations c ON c.id = m.conversation_id
+          WHERE ${whereSql}
+          ORDER BY m.created_at DESC
+          LIMIT ?
+        `)
+        .all(pattern, pattern, ...rbac.params, maxLimit);
+
+      const seen = new Set(rows.map((r) => r.messageId));
+      for (const lr of likeRows) {
+        if (!seen.has(lr.messageId) && rows.length < maxLimit) {
+          seen.add(lr.messageId);
+          rows.push(lr);
+        }
+      }
+    }
 
     const qLower = q.toLowerCase();
+    const firstTokLower = (rawTokens[0] || q).toLowerCase();
     return rows.map((r) => {
       const text = String(r.content || '').replace(/\s+/g, ' ').trim();
-      const idx = text.toLowerCase().indexOf(qLower);
+      let idx = text.toLowerCase().indexOf(qLower);
+      if (idx < 0 && firstTokLower) idx = text.toLowerCase().indexOf(firstTokLower);
       let snippet = text.slice(0, 140);
       if (idx >= 0) {
         const start = Math.max(0, idx - 45);
-        const end = Math.min(text.length, idx + q.length + 85);
+        const end = Math.min(text.length, idx + Math.max(q.length, firstTokLower.length) + 85);
         snippet = (start > 0 ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
       }
       return {

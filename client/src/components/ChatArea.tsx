@@ -34,7 +34,7 @@ import { computeSessionContext } from '../services/sessionContext.ts';
 import { BrandOrbitalLogo } from './BrandOrbitalLogo.tsx';
 import { QuotedSnippet, normalizeQuoteText } from '../services/messageQuotes.ts';
 import { wsClient } from '../services/websocket.ts';
-import { fetchSessionDraft, saveSessionDraft, buildConversationExportUrl } from '../services/api.ts';
+import { fetchSessionDraft, saveSessionDraft, buildConversationExportUrl, verifyQuestionCardApi } from '../services/api.ts';
 import { GitChangesBar } from './GitChangesBar.tsx';
 
 interface ChatAreaProps {
@@ -604,7 +604,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return extractAgentPlan(activeMsg.steps);
   }, [isRunning, activeMsg]);
 
-  const activeQuestionDock = useMemo(() => {
+  const [rejectedQuestionMsgIds, setRejectedQuestionMsgIds] = useState<Set<string>>(() => new Set());
+  const verifiedQuestionMsgIdsRef = useRef<Set<string>>(new Set());
+
+  const rawQuestionDock = useMemo(() => {
     if (isRunning || messages.length === 0) return null;
     const lastMsg = messages[messages.length - 1];
     if (!lastMsg || lastMsg.role !== 'assistant' || lastMsg.status === 'streaming') return null;
@@ -614,12 +617,54 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const cleanLabel = String(rawLabel).replace(/\s*\((?:Low|Medium|High|XHigh|Max)\)\s*$/i, '').trim() || 'Агент';
     return {
       messageId: lastMsg.id,
+      rawContent: lastMsg.content || '',
       agentLabel: cleanLabel,
       projectId: project?.id || null,
       conversationId: conversation?.id || null,
       questions: extracted
     };
   }, [isRunning, messages, project?.id, conversation?.id]);
+
+  // Stage-2 Re-ranking: verify borderline choice-block cards that have no explicit '?'
+  useEffect(() => {
+    if (!rawQuestionDock) return;
+    const msgId = rawQuestionDock.messageId;
+    if (verifiedQuestionMsgIdsRef.current.has(msgId)) return;
+    const firstQ = rawQuestionDock.questions[0];
+    const isBorderlineChoiceBlock =
+      rawQuestionDock.questions.length === 1 &&
+      firstQ?.sourceBranch === 'choice-block' &&
+      !String(firstQ.prompt || '').includes('?') &&
+      !rawQuestionDock.rawContent.slice(-260).includes('?');
+
+    if (!isBorderlineChoiceBlock) return;
+    verifiedQuestionMsgIdsRef.current.add(msgId);
+
+    let cancelled = false;
+    verifyQuestionCardApi({
+      messageId: msgId,
+      text: rawQuestionDock.rawContent.slice(-1400),
+      extractedPrompt: firstQ.prompt || '',
+      options: (firstQ.options || []).map((o) => o.title || o.cleanText || o.raw)
+    }).then((res) => {
+      if (!cancelled && res && res.isQuestion === false) {
+        setRejectedQuestionMsgIds((prev) => {
+          const next = new Set(prev);
+          next.add(msgId);
+          return next;
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rawQuestionDock]);
+
+  const activeQuestionDock = useMemo(() => {
+    if (!rawQuestionDock) return null;
+    if (rejectedQuestionMsgIds.has(rawQuestionDock.messageId)) return null;
+    return rawQuestionDock;
+  }, [rawQuestionDock, rejectedQuestionMsgIds]);
 
   const sessionContext = useMemo(
     () => computeSessionContext(conversation, selectedEngine, selectedModel, isChat),

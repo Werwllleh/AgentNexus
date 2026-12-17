@@ -1153,6 +1153,27 @@ export function reportUxTelemetry(payload: UxTelemetryPayload): void {
   });
 }
 
+export async function verifyQuestionCardApi(payload: {
+  messageId: string;
+  text: string;
+  extractedPrompt: string;
+  options: string[];
+}): Promise<{ isQuestion: boolean; cached?: boolean }> {
+  try {
+    return await request(
+      '/api/ux/verify-question',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      },
+      { silent: true }
+    );
+  } catch {
+    return { isQuestion: true };
+  }
+}
+
 export interface SessionDraftPayload {
   conversationId: string;
   text: string;

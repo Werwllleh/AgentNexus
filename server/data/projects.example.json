@@ -1,0 +1,9 @@
+[
+  {
+    "id": "my-app",
+    "name": "My App",
+    "path": "/path/to/your/projects/my-app",
+    "description": "Example project entry (copy to projects.json or add folders via UI)",
+    "category": "apps"
+  }
+]

@@ -87,7 +87,7 @@ export function isChoiceHeader(line: string): boolean {
   const clean = stripMarkdown(line).replace(/^[#*>\-\s]+/, '').trim();
   if (clean.length > 160) return false;
   if (isReportOrPlanHeader(clean)) return false;
-  return /(?:выберите|вариант|варианты|как поступим|что делаем|что выберем|какой вариант|куда дальше|как продолжить|хотите ли|подтвердите выбор|дальнейшие действия|choose|select|which option|what should we|how should we proceed|next step)/i.test(clean);
+  return /(?:выберите|варианты|вариант\s*:|как поступим|что делаем|что выберем|какой вариант|куда дальше|как продолжить|хотите ли|подтвердите выбор|дальнейшие действия|choose|select|which option|what should we|how should we proceed|next step)/i.test(clean);
 }
 
 /**
@@ -97,8 +97,18 @@ export function isChoiceHeader(line: string): boolean {
 export function isReportOrPlanHeader(line: string): boolean {
   const clean = stripMarkdown(line).replace(/^[#*>\-\d.)\s]+/, '').trim();
   if (!clean) return false;
+  // Completion / status report sentences ("Готово — реализовал Вариант Б...") are NEVER choice headers
+  // even when they mention a selected variant name in past tense.
+  if (
+    /^(?:готово|сделано|выполнено|реализовал[аи]?|исправил[аи]?|добавил[аи]?|обновил[аи]?|перен[ёе]с(?:ла|ли)?|убрал[аи]?|закоммитил[аи]?|запушил[аи]?|done|completed|implemented|fixed|updated)(?=\s|[:—–.,!-]|$)/i.test(
+      clean
+    ) &&
+    !clean.includes('?')
+  ) {
+    return true;
+  }
   // Exception: explicit "Варианты" / "Как исправить (варианты)" headers are choice headers, not reports
-  if (/(?:вариант|варианты|options?|choose|выберите)/i.test(clean)) return false;
+  if (/(?:варианты|options?|choose|выберите)/i.test(clean)) return false;
   return /^(?:проверк[аи]|что\s+(?:изменено|сделано|реализовано|добавлено|исправлено|проверить|предлагаю|мы\s+можем|можно\s+поправить|осталось|именно)|текущее\s+состояние|изменения|результат|итог|как\s+(?:можно\s+сделать|лучше\s+(?:сделать|реализовать)|это\s+можно\s+реализовать|предлагаю\s+реализовать)|если\s+(?:хотите|хочешь|да[её]шь|добавить)|осталось\s+только|по\s+коду\s+предлагаю|summary|changes|verification|what\s+changed)/i.test(clean);
 }
 

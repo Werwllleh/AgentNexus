@@ -1,5 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Shared chat attachment & user sandbox directories belong to the platform as a whole,
+// not to AgentNexus Studio source code — reading/referencing them from any project is safe.
+const SHARED_CHAT_ATTACHMENT_DIRS = [
+  path.resolve(__dirname, '../data/chats/uploads'),
+  path.resolve(__dirname, '../data/chats/users')
+];
 
 // Common generic words & filenames that appear across many codebases and must NOT identify a project
 const STOP_WORDS = new Set([
@@ -707,9 +718,12 @@ export function inspectCrossProjectBoundary({
   );
   if (otherProjects.length === 0) return { safe: true };
 
-  const normalizedAllowedArtifacts = (allowedArtifactDirs || [])
-    .filter((d) => typeof d === 'string' && d.trim())
-    .map((d) => path.resolve(d));
+  const normalizedAllowedArtifacts = [
+    ...SHARED_CHAT_ATTACHMENT_DIRS,
+    ...(allowedArtifactDirs || [])
+      .filter((d) => typeof d === 'string' && d.trim())
+      .map((d) => path.resolve(d))
+  ];
 
   const allValid = [
     { id: currentProjectId, name: currentProjectName || currentProjectId, path: path.resolve(currentProjectPath) },
@@ -775,7 +789,10 @@ export function inspectCrossProjectBoundary({
       }
     }
 
-    if (cmd && SHELL_MUTATION_HINTS.test(cmd)) {
+    const cmdWithoutNullRedirects = cmd
+      ? cmd.replace(/\b[12]?>\s*\/dev\/null\b/g, '').replace(/\b2>&1\b/g, '')
+      : '';
+    if (cmd && SHELL_MUTATION_HINTS.test(cmdWithoutNullRedirects)) {
       const sanitizedCmd = sanitizeAllowedArtifactPathsInCommand(cmd, normalizedAllowedArtifacts);
       // Check longest paths first
       const sortedOthers = [...otherProjects].sort(

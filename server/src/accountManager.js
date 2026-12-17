@@ -61,15 +61,28 @@ function resolveBinary(envVar, binaryName) {
 
 function stripAnsi(str) {
   return String(str || '')
-    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
-    .replace(/\x1b\][^\x07]*\x07/g, '')
+    // OSC sequences terminated by BEL (\x07) or ST (\x1b\\)
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    // CSI sequences (including private modes like ?2026h, ?25l, colors, cursor moves)
+    .replace(/\x1b\[[0-9;?<>!]*[ -/]*[@-~]/g, '')
+    // Character set & keypad sequences (\x1b(B, \x1b=, \x1b>)
+    .replace(/\x1b[()#][A-Za-z0-9]/g, '')
+    .replace(/\x1b[=>]/g, '')
     .replace(/\r/g, '');
 }
 
 function extractFirstUrl(text) {
-  const match = String(text || '').match(/https:\/\/[^\s"'<>]+/i);
-  if (!match) return null;
-  return match[0].replace(/[),.;]+$/, '');
+  const raw = String(text || '');
+  // Join soft-wrapped URL lines (when a long OAuth URL breaks across terminal columns)
+  const unwrapped = raw.replace(/(https:\/\/[^\s"'<>]+)\n([^\s"'<>]+)/gi, '$1$2');
+  const matches = unwrapped.match(/https:\/\/[^\s"'<>|│┌┐└┘─]+/gi);
+  if (!matches || matches.length === 0) return null;
+  const cleaned = matches.map((u) => u.replace(/[),.;:\]]+$/, ''));
+  // Prioritize real OAuth / login URLs over generic docs/homepage URLs
+  const preferred = cleaned.find((u) =>
+    /(?:accounts\.google\.com|oauth|claude\.ai|anthropic\.com|auth|login|signin)/i.test(u)
+  );
+  return preferred || cleaned[0];
 }
 
 function getMasterKeyBuffer() {
@@ -403,10 +416,12 @@ class AccountManager {
   getManualAuthCommand(account) {
     if (!account || account.account_type === 'system') return null;
     if (account.engine === 'gemini' && account.profile_dir) {
-      return `HOME="${account.profile_dir}" agy`;
+      const agyBin = resolveBinary(process.env.AGY_BIN_PATH, 'agy');
+      return `HOME="${account.profile_dir}" "${agyBin}" login`;
     }
     if (account.engine === 'claude' && account.profile_dir) {
-      return `CLAUDE_CONFIG_DIR="${account.profile_dir}" claude auth login`;
+      const claudeBin = resolveBinary(process.env.CLAUDE_BIN_PATH, 'claude');
+      return `CLAUDE_CONFIG_DIR="${account.profile_dir}" "${claudeBin}" auth login`;
     }
     return null;
   }
@@ -812,8 +827,23 @@ class AccountManager {
       dbRepo.updateEngineAccount(id, { profile_dir: profileDir });
     }
 
-    const env = { ...this.buildAccountEnv(account), TERM: 'xterm-256color' };
-    const child = spawn('python3', [PTY_BRIDGE_PATH, '100', '30', profileDir], {
+    const baseEnv = this.buildAccountEnv(account);
+    const agyBin = resolveBinary(process.env.AGY_BIN_PATH, 'agy');
+    const claudeBin = resolveBinary(process.env.CLAUDE_BIN_PATH, 'claude');
+    const binDirs = [path.dirname(agyBin), path.dirname(claudeBin), path.join(os.homedir(), '.local', 'bin')];
+    const mergedPath = Array.from(new Set([...binDirs, ...(baseEnv.PATH || process.env.PATH || '').split(':')])).filter(Boolean).join(':');
+
+    const env = {
+      ...baseEnv,
+      PATH: mergedPath,
+      TERM: 'xterm-256color',
+      BROWSER: 'echo',
+      NO_COLOR: '1'
+    };
+    delete env.DISPLAY;
+
+    // Wide PTY (240 cols) prevents long OAuth URLs from wrapping and truncating across lines
+    const child = spawn('python3', [PTY_BRIDGE_PATH, '240', '32', profileDir], {
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: false
@@ -837,7 +867,7 @@ class AccountManager {
 
     const handleChunk = (chunk) => {
       const cleaned = stripAnsi(chunk.toString('utf-8'));
-      session.output = (session.output + cleaned).slice(-4000);
+      session.output = (session.output + cleaned).slice(-12000);
       const url = extractFirstUrl(session.output);
       if (url) {
         session.authUrl = url;
@@ -867,15 +897,19 @@ class AccountManager {
 
     this.authSessions.set(id, session);
 
-    // Trigger CLI login command inside isolated PTY
-    const cmd = account.engine === 'claude' ? 'claude auth login\n' : 'agy\n';
+    // Trigger explicit CLI login subcommand inside isolated PTY using absolute binary path
+    const escapedBin = (account.engine === 'claude' ? claudeBin : agyBin).replace(/"/g, '\\"');
+    const cmd =
+      account.engine === 'claude'
+        ? `"${escapedBin}" auth login\r`
+        : `"${escapedBin}" login\r`;
     setTimeout(() => {
       if (session.status === 'running' && child.stdin.writable) {
         try {
           child.stdin.write(cmd);
         } catch {}
       }
-    }, 350);
+    }, 450);
 
     return this.getAccountAuthStatus(id);
   }

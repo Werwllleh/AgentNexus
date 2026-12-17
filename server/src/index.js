@@ -85,6 +85,7 @@ import { versionManager } from './versionManager.js';
 import { worktreeManager } from './worktreeManager.js';
 import { terminalManager } from './terminalManager.js';
 import { detectProjectMismatch } from './projectScopeGuard.js';
+import { verifyQuestionCardRerank, rerankProjectMismatch } from './uxReranker.js';
 import { getListeningDevPorts, handlePreviewProxy } from './devPreview.js';
 import { getSystemMetrics } from './systemMetrics.js';
 import { exportToPptx, exportToDocx, exportToXlsx } from './documentExporter.js';
@@ -1546,11 +1547,25 @@ app.post('/api/prompt', async (req, res) => {
       : [];
 
     if (projectId !== CHAT_PROJECT_ID && !forceCurrentProject && prompt) {
-      const mismatchCheck = detectProjectMismatch({
+      let mismatchCheck = detectProjectMismatch({
         prompt,
         currentProject: project,
         allProjects: accessibleProjects
       });
+      // Stage-2 Re-ranking for borderline (confidence='medium') preflight warnings
+      if (mismatchCheck.mismatch && mismatchCheck.confidence === 'medium' && mismatchCheck.suggestedProject) {
+        const rerank = await rerankProjectMismatch({
+          prompt,
+          currentProject: project,
+          suggestedProject: mismatchCheck.suggestedProject
+        });
+        if (!rerank.belongsToSuggested) {
+          console.log(
+            `[ProjectScopeGuard] Reranker dismissed borderline preflight mismatch (${projectId} -> ${mismatchCheck.suggestedProject.id})`
+          );
+          mismatchCheck = { mismatch: false };
+        }
+      }
       if (mismatchCheck.mismatch) {
         try {
           dbRepo.recordUxTelemetryEvent({
@@ -1982,6 +1997,22 @@ app.post('/api/telemetry/ux', requireAuth, (req, res) => {
   } catch (err) {
     console.error('[Telemetry] Failed to save UX event:', err);
     res.status(500).json({ error: 'Failed to save telemetry event' });
+  }
+});
+
+// Stage-2 Re-ranking classifier for borderline interactive question cards
+app.post('/api/ux/verify-question', requireAuth, async (req, res) => {
+  try {
+    const { messageId, text, extractedPrompt, options } = req.body || {};
+    const result = await verifyQuestionCardRerank({
+      messageId: messageId ? String(messageId) : undefined,
+      text: String(text || ''),
+      extractedPrompt: String(extractedPrompt || ''),
+      options: Array.isArray(options) ? options : []
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.json({ ok: true, isQuestion: true });
   }
 });
 

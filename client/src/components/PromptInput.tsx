@@ -2308,7 +2308,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
               }}
               className={`${isVoiceActive ? 'hidden sm:flex' : 'flex'} items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-full border border-zinc-200/90 dark:border-white/12 bg-zinc-50/90 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.08] text-[13px] sm:text-sm text-zinc-800 dark:text-zinc-100 transition cursor-pointer font-medium min-w-0 active:scale-[0.98] ${
                 isRunning
-                  ? 'max-w-[104px] sm:max-w-[280px]'
+                  ? 'max-w-[155px] sm:max-w-[280px]'
                   : hasCustomOrchestratorPair
                   ? 'max-w-[190px] sm:max-w-[390px]'
                   : 'max-w-[190px] sm:max-w-[320px]'
@@ -2610,7 +2610,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
               return (
                 <div
                   ref={contextPopoverRef}
-                  className={`relative shrink-0 ${isRunning || isVoiceActive ? 'hidden sm:block' : ''}`}
+                  className={`relative shrink-0 ${isVoiceActive ? 'hidden sm:block' : ''}`}
                 >
                   <button
                     type="button"
@@ -2737,51 +2737,27 @@ export const PromptInput: React.FC<PromptInputProps> = ({
             />
             {isRunning ? (() => {
               const isBusy = Boolean(disabled || isUploading || isEnqueueing);
+              if (hasDraftContent) {
+                return (
+                  <button
+                    type="button"
+                    data-testid="enqueue-prompt-btn"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleEnqueueClick}
+                    disabled={isBusy}
+                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-indigo-600 hover:bg-indigo-500 disabled:bg-zinc-200 dark:disabled:bg-zinc-800 disabled:text-zinc-400 text-white shadow-sm shadow-indigo-500/25 transition-all flex items-center justify-center cursor-pointer disabled:cursor-not-allowed active:scale-95 shrink-0"
+                    title={isUploading || isEnqueueing ? 'Добавление в очередь...' : 'Отправить в очередь (Enter)'}
+                    aria-label="Отправить в очередь"
+                  >
+                    {isUploading || isEnqueueing ? (
+                      <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin" />
+                    ) : (
+                      <ArrowUp className="w-4 h-4 sm:w-5 sm:h-5" />
+                    )}
+                  </button>
+                );
+              }
               return (
-              <>
-                <button
-                  type="button"
-                  data-testid="enqueue-prompt-btn"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={handleEnqueueClick}
-                  disabled={isBusy}
-                  className={`h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-full text-xs sm:text-[13px] font-semibold transition-all flex items-center justify-center gap-1.5 shrink-0 ${
-                    isBusy
-                      ? 'bg-zinc-200/90 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-500 cursor-not-allowed'
-                      : hasDraftContent
-                      ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-500/25 ring-1 ring-indigo-400/40 cursor-pointer active:scale-95'
-                      : 'bg-indigo-50/90 dark:bg-indigo-500/12 border border-indigo-300/75 dark:border-indigo-400/35 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 cursor-pointer active:scale-95'
-                  }`}
-                  title={
-                    isUploading || isEnqueueing
-                      ? 'Добавление в очередь...'
-                      : hasDraftContent
-                      ? 'Добавить команду в очередь (Enter)'
-                      : 'Нажмите, чтобы ввести команду в очередь'
-                  }
-                  aria-label="Добавить в очередь"
-                >
-                  {isUploading || isEnqueueing ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <>
-                      <ListOrdered className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                      {!isVoiceActive && <span className="sm:hidden">Очередь</span>}
-                      <span className="hidden sm:inline">В очередь</span>
-                      {queuedTurns.length > 0 && (
-                        <span
-                          className={`hidden sm:inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10.5px] font-mono ${
-                            hasDraftContent
-                              ? 'bg-white/20 text-white'
-                              : 'bg-indigo-600/15 dark:bg-indigo-400/20 text-indigo-700 dark:text-indigo-200'
-                          }`}
-                        >
-                          {queuedTurns.length}
-                        </span>
-                      )}
-                    </>
-                  )}
-                </button>
                 <button
                   type="button"
                   data-testid="stop-generation-btn"
@@ -2793,7 +2769,6 @@ export const PromptInput: React.FC<PromptInputProps> = ({
                 >
                   <Square className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current" />
                 </button>
-              </>
               );
             })() : (
               <button
