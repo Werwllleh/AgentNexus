@@ -3,6 +3,7 @@ import http from 'node:http';
 import { execFile } from 'node:child_process';
 import util from 'node:util';
 import { dbRepo } from './db.js';
+import { remoteServerManager } from './remoteServerManager.js';
 
 const execFileAsync = util.promisify(execFile);
 
@@ -154,6 +155,93 @@ export function handlePreviewProxy(req, res) {
       error: `Dev-сервер на порту ${targetPort} недоступен (${err.message})`,
       port: targetPort
     });
+  });
+
+  req.pipe(proxyReq);
+}
+
+/**
+ * Scan listening dev ports on a remote server via signed Anxdevkit RPC.
+ */
+export async function getRemoteListeningDevPorts(serverId, currentProjectId = null) {
+  const remoteProjects = dbRepo.listRemoteProjects(serverId).map((p) => ({
+    id: p.id,
+    name: p.name,
+    path: p.path
+  }));
+  const res = await remoteServerManager.callRpc(serverId, 'ops.listeningPorts', {
+    projects: remoteProjects
+  });
+  const ports = Array.isArray(res?.ports) ? res.ports : [];
+  ports.sort((a, b) => {
+    const rankDiff = getPortSortRank(a, currentProjectId) - getPortSortRank(b, currentProjectId);
+    if (rankDiff !== 0) return rankDiff;
+    const aIsWeb = a.port >= 3000 && a.port <= 9999;
+    const bIsWeb = b.port >= 3000 && b.port <= 9999;
+    if (aIsWeb && !bIsWeb) return -1;
+    if (!aIsWeb && bIsWeb) return 1;
+    return a.port - b.port;
+  });
+  return ports;
+}
+
+/**
+ * Transparent Reverse Proxy for Remote Server Web Preview via SSH forwardOut tunnel.
+ * ZERO ports are ever exposed on Server B — traffic tunnels from Server A over SSH.
+ */
+export function handleRemotePreviewProxy(req, res) {
+  const serverId = String(req.params.serverId || '').trim();
+  const targetPort = parseInt(req.params.port, 10);
+  if (!serverId || !targetPort || targetPort < 1000 || targetPort > 65535) {
+    return res.status(400).json({ error: 'Неверные параметры сервера или порта' });
+  }
+
+  let targetPath = req.url || '/';
+  if (!targetPath.startsWith('/')) {
+    targetPath = '/' + targetPath;
+  }
+
+  const headers = {
+    ...req.headers,
+    host: `127.0.0.1:${targetPort}`,
+    'accept-encoding': 'identity'
+  };
+  delete headers['cookie'];
+
+  const proxyReq = http.request(
+    {
+      hostname: '127.0.0.1',
+      port: targetPort,
+      path: targetPath,
+      method: req.method,
+      headers,
+      createConnection: (_opts, cb) => {
+        remoteServerManager
+          .forwardRemoteLocalPort(serverId, targetPort)
+          .then((channel) => cb(null, channel))
+          .catch((err) => cb(err));
+      }
+    },
+    (proxyRes) => {
+      const respHeaders = { ...proxyRes.headers };
+      delete respHeaders['x-frame-options'];
+      delete respHeaders['content-security-policy'];
+      delete respHeaders['content-security-policy-report-only'];
+      respHeaders['x-frame-options'] = 'SAMEORIGIN';
+
+      res.writeHead(proxyRes.statusCode || 200, respHeaders);
+      proxyRes.pipe(res);
+    }
+  );
+
+  proxyReq.on('error', (err) => {
+    if (!res.headersSent) {
+      res.status(502).json({
+        error: `Удалённый dev-сервер на порту ${targetPort} недоступен (${err.message})`,
+        port: targetPort,
+        serverId
+      });
+    }
   });
 
   req.pipe(proxyReq);

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Project, Conversation, ConversationDetail, Message, Step, VersionInfo, AppMode, AIEngine, SecretPayload, AuthUser, UserUsageCounts, ProjectMismatchInfo, QueuedTurn } from './types.ts';
+import { Project, Conversation, ConversationDetail, Message, Step, VersionInfo, AppMode, MeTab, AIEngine, SecretPayload, AuthUser, UserUsageCounts, ProjectMismatchInfo, QueuedTurn } from './types.ts';
 import {
   fetchProjects,
   fetchProject,
@@ -187,7 +187,7 @@ export const App: React.FC = () => {
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isPm2LogsOpen, setIsPm2LogsOpen] = useState(false);
   const lastNonProfileModeRef = useRef<'projects' | 'chat'>('projects');
-  const [meTab, setMeTab] = useState<'profile' | 'users' | 'accounts' | 'sessions' | 'stats' | 'audit'>(
+  const [meTab, setMeTab] = useState<MeTab>(
     () => initialRouteRef.current.meTab || (initialRouteRef.current.adminTab || 'profile')
   );
   const [usageRefreshKey, setUsageRefreshKey] = useState(0);
@@ -2569,6 +2569,8 @@ export const App: React.FC = () => {
         onClose={() => setIsTerminalOpen(false)}
         cwd={conversationDetail?.worktree_path || selectedProject?.path}
         projectName={selectedProject?.name}
+        serverId={selectedProject?.serverId ?? null}
+        serverName={selectedProject?.serverName ?? null}
         theme={theme}
       />
 
@@ -2577,6 +2579,8 @@ export const App: React.FC = () => {
         onClose={() => setIsPreviewOpen(false)}
         projectId={selectedProject?.id ?? null}
         projectName={selectedProject?.name}
+        serverId={selectedProject?.serverId ?? null}
+        serverName={selectedProject?.serverName ?? null}
       />
 
       <DirectoryPickerModal
@@ -2603,6 +2607,8 @@ export const App: React.FC = () => {
         onClose={() => setIsPm2LogsOpen(false)}
         projectId={selectedProject?.id ?? null}
         projectName={selectedProject?.name}
+        serverId={selectedProject?.serverId ?? null}
+        serverName={selectedProject?.serverName ?? null}
         onSendErrorToAgent={(snippet) => {
           setRestoredDraft({ id: Date.now() + Math.random(), text: snippet, mode: 'append' });
           setIsPm2LogsOpen(false);

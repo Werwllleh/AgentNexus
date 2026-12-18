@@ -124,6 +124,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
   onClose,
   onInsertIntoComposer
 }) => {
+  const serverId = project?.serverId || 'local';
   const [activeTab, setActiveTab] = useState<'files' | 'git'>('files');
   const [currentPath, setCurrentPath] = useState<string>('');
   const [browseData, setBrowseData] = useState<FsBrowseResponse | null>(null);
@@ -272,10 +273,10 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     const timer = window.setTimeout(async () => {
       try {
         if (searchMode === 'files') {
-          const items = await searchProjectFilesApi(projectRoot, trimmed, 50);
+          const items = await searchProjectFilesApi(projectRoot, trimmed, 50, serverId);
           if (!cancelled) setFileSearchResults(items);
         } else {
-          const matches = await grepProjectCodeApi(projectRoot, trimmed, 60);
+          const matches = await grepProjectCodeApi(projectRoot, trimmed, 60, serverId);
           if (!cancelled) setGrepResults(matches);
         }
       } finally {
@@ -292,7 +293,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     setIsLoading(true);
     setError(null);
     try {
-      const res = await browseFs(folderPath);
+      const res = await browseFs(folderPath, serverId);
       setBrowseData(res);
       setCurrentPath(res.currentPath);
     } catch (err: any) {
@@ -304,7 +305,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
 
   const loadGit = async (projPath: string) => {
     try {
-      const res = await fetchGitStatus(projPath);
+      const res = await fetchGitStatus(projPath, serverId);
       setGitStatus(res);
     } catch { /* ignore git status errors */ }
   };
@@ -313,7 +314,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     setIsLoading(true);
     setError(null);
     try {
-      const file = await fetchFileContent(filePath);
+      const file = await fetchFileContent(filePath, serverId);
       setSelectedFile(file);
       const editable =
         !isImageFile(file) &&
@@ -340,7 +341,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     setIsSaving(true);
     setError(null);
     try {
-      const res = await saveProjectFile(selectedFile.path, editContent);
+      const res = await saveProjectFile(selectedFile.path, editContent, serverId);
       setSelectedFile((prev) =>
         prev
           ? {
@@ -367,11 +368,11 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     setIsCreating(true);
     setError(null);
     try {
-      const created = await createProjectEntry(currentPath, trimmed, isDirectory);
+      const created = await createProjectEntry(currentPath, trimmed, isDirectory, serverId);
       setCreateMode(null);
       setCreateName('');
       setSearchQuery('');
-      const refreshed = await browseFs(currentPath);
+      const refreshed = await browseFs(currentPath, serverId);
       setBrowseData(refreshed);
       setCurrentPath(refreshed.currentPath);
       if (isDirectory) {
@@ -394,8 +395,8 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     if (!trimmed || trimmed === item.name) return;
     setError(null);
     try {
-      const res = await renameProjectEntry(item.path, trimmed);
-      const refreshed = await browseFs(currentPath);
+      const res = await renameProjectEntry(item.path, trimmed, serverId);
+      const refreshed = await browseFs(currentPath, serverId);
       setBrowseData(refreshed);
       setCurrentPath(refreshed.currentPath);
       if (selectedFile) {
@@ -429,9 +430,9 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
         const dataUrl = await readFileAsDataUrl(file);
         const commaIdx = dataUrl.indexOf(',');
         const dataBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-        await uploadProjectFile(targetDir, file.name, dataBase64);
+        await uploadProjectFile(targetDir, file.name, dataBase64, serverId);
       }
-      const res = await browseFs(currentPath);
+      const res = await browseFs(currentPath, serverId);
       setBrowseData(res);
       setCurrentPath(res.currentPath);
       const relTarget = getRelativePath(targetDir);
@@ -460,13 +461,13 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     if (!item.path || !targetDirPath || item.path === targetDirPath) return;
     setError(null);
     try {
-      const res = await moveProjectEntry(item.path, targetDirPath);
+      const res = await moveProjectEntry(item.path, targetDirPath, serverId);
       if (res.moved) {
         if (selectedFile?.path === item.path) {
           setSelectedFile(null);
           setIsEditing(false);
         }
-        const refreshed = await browseFs(currentPath);
+        const refreshed = await browseFs(currentPath, serverId);
         setBrowseData(refreshed);
         setCurrentPath(refreshed.currentPath);
         const targetLabel = getRelativePath(targetDirPath);
@@ -524,12 +525,12 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     setDeletingPath(item.path);
     setError(null);
     try {
-      await deleteProjectFile(item.path);
+      await deleteProjectFile(item.path, serverId);
       if (selectedFile?.path === item.path) {
         setSelectedFile(null);
         setIsEditing(false);
       }
-      const res = await browseFs(currentPath);
+      const res = await browseFs(currentPath, serverId);
       setBrowseData(res);
       setCurrentPath(res.currentPath);
     } catch (err: any) {
@@ -545,7 +546,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     setIsActionLoading(true);
     setGitNotice(null);
     try {
-      const res = await gitCommit(currentPath, commitMessage.trim(), stageAll);
+      const res = await gitCommit(currentPath, commitMessage.trim(), stageAll, serverId);
       setCommitMessage('');
       setGitNotice({ type: 'success', message: 'Коммит успешно создан: ' + res.output.split('\n')[0] });
       await loadGit(currentPath);
@@ -561,7 +562,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     setIsActionLoading(true);
     setGitNotice(null);
     try {
-      const res = await gitPush(currentPath);
+      const res = await gitPush(currentPath, 'origin', serverId);
       setGitNotice({ type: 'success', message: `Успешный push в origin/${res.branch}` });
       await loadGit(currentPath);
     } catch (err: any) {
@@ -578,7 +579,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
     setIsActionLoading(true);
     setGitNotice(null);
     try {
-      await gitDiscard(currentPath);
+      await gitDiscard(currentPath, serverId);
       setGitNotice({ type: 'success', message: 'Все незакоммиченные изменения отменены (рабочая копия очищена)' });
       await loadGit(currentPath);
       await loadFolder(currentPath);
@@ -1236,7 +1237,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                         </button>
                       )}
                       <a
-                        href={buildRawProjectFileUrl(selectedFile.path, true)}
+                        href={buildRawProjectFileUrl(selectedFile.path, true, serverId)}
                         download={selectedFile.name}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 font-sans text-[11px] font-medium transition"
                         title="Скачать файл"
@@ -1268,14 +1269,14 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                   {isImageFile(selectedFile) ? (
                     <div className="flex-1 overflow-auto p-4 sm:p-6 flex flex-col items-center justify-center gap-4 bg-zinc-50/50 dark:bg-zinc-950">
                       <img
-                        src={buildRawProjectFileUrl(selectedFile.path)}
+                        src={buildRawProjectFileUrl(selectedFile.path, false, serverId)}
                         alt={selectedFile.name}
                         data-testid="fs-image-preview"
                         className="max-w-full max-h-[65vh] object-contain rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100/50 dark:bg-zinc-900/50"
                       />
                       <div className="flex items-center gap-2">
                         <a
-                          href={buildRawProjectFileUrl(selectedFile.path)}
+                          href={buildRawProjectFileUrl(selectedFile.path, false, serverId)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-sans font-medium transition"
@@ -1284,7 +1285,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                           <span>Открыть</span>
                         </a>
                         <a
-                          href={buildRawProjectFileUrl(selectedFile.path, true)}
+                          href={buildRawProjectFileUrl(selectedFile.path, true, serverId)}
                           download={selectedFile.name}
                           data-testid="fs-download-btn"
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-sans font-medium transition shadow-xs"
@@ -1299,12 +1300,12 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                       <video
                         controls
                         playsInline
-                        src={buildRawProjectFileUrl(selectedFile.path)}
+                        src={buildRawProjectFileUrl(selectedFile.path, false, serverId)}
                         data-testid="fs-video-preview"
                         className="max-w-full max-h-[65vh] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-black"
                       />
                       <a
-                        href={buildRawProjectFileUrl(selectedFile.path, true)}
+                        href={buildRawProjectFileUrl(selectedFile.path, true, serverId)}
                         download={selectedFile.name}
                         data-testid="fs-download-btn"
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-sans font-medium transition shadow-xs"
@@ -1324,12 +1325,12 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                         </p>
                         <audio
                           controls
-                          src={buildRawProjectFileUrl(selectedFile.path)}
+                          src={buildRawProjectFileUrl(selectedFile.path, false, serverId)}
                           data-testid="fs-audio-preview"
                           className="w-full"
                         />
                         <a
-                          href={buildRawProjectFileUrl(selectedFile.path, true)}
+                          href={buildRawProjectFileUrl(selectedFile.path, true, serverId)}
                           download={selectedFile.name}
                           data-testid="fs-download-btn"
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-sans font-medium transition shadow-xs"
@@ -1342,7 +1343,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                   ) : isPdfFile(selectedFile) ? (
                     <div className="flex-1 flex flex-col min-h-0 bg-zinc-100 dark:bg-zinc-950">
                       <iframe
-                        src={buildRawProjectFileUrl(selectedFile.path)}
+                        src={buildRawProjectFileUrl(selectedFile.path, false, serverId)}
                         title={selectedFile.name}
                         data-testid="fs-pdf-preview"
                         className="w-full flex-1 border-0 bg-white"
@@ -1371,7 +1372,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                           </div>
                         </div>
                         <a
-                          href={buildRawProjectFileUrl(selectedFile.path, true)}
+                          href={buildRawProjectFileUrl(selectedFile.path, true, serverId)}
                           download={selectedFile.name}
                           data-testid="fs-download-btn"
                           className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-sans font-medium transition shadow-xs"
@@ -1728,7 +1729,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                 <a
                   role="menuitem"
                   data-testid="fs-ctx-download"
-                  href={buildRawProjectFileUrl(contextMenu.item.path, true)}
+                  href={buildRawProjectFileUrl(contextMenu.item.path, true, serverId)}
                   download={contextMenu.item.name}
                   onClick={() => setContextMenu(null)}
                   className="w-full px-3 py-2 text-left flex items-center gap-2.5 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition cursor-pointer"
@@ -1847,7 +1848,7 @@ export const ProjectFileExplorerModal: React.FC<ProjectFileExplorerModalProps> =
                 <>
                   <a
                     data-testid="fs-ctx-download"
-                    href={buildRawProjectFileUrl(contextMenu.item.path, true)}
+                    href={buildRawProjectFileUrl(contextMenu.item.path, true, serverId)}
                     download={contextMenu.item.name}
                     onClick={() => setContextMenu(null)}
                     className="w-full px-3.5 py-3 rounded-xl bg-white dark:bg-white/[0.05] border border-zinc-200/80 dark:border-white/[0.08] flex items-center gap-3 text-left text-zinc-800 dark:text-zinc-200 active:scale-[0.99] transition cursor-pointer"

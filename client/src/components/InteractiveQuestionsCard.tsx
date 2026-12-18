@@ -409,10 +409,14 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
       data-variant={variant}
       className={isDock ? 'w-full' : 'mt-3.5 pt-3 border-t border-zinc-200/70 dark:border-zinc-800/70'}
     >
-      <div className="rounded-2xl border border-zinc-200/90 dark:border-white/12 bg-white dark:bg-[#141722] shadow-[0_4px_20px_-6px_rgba(15,23,42,0.10)] dark:shadow-[0_6px_24px_-6px_rgba(0,0,0,0.45)] overflow-hidden transition-all">
+      <div
+        className={`rounded-2xl border border-zinc-200/90 dark:border-white/12 bg-white dark:bg-[#141722] shadow-[0_4px_20px_-6px_rgba(15,23,42,0.10)] dark:shadow-[0_6px_24px_-6px_rgba(0,0,0,0.45)] overflow-hidden transition-all ${
+          isDock && !isCollapsed ? 'flex flex-col max-h-[min(64dvh,560px)] sm:max-h-[min(68dvh,640px)]' : ''
+        }`}
+      >
         {/* Card Header: "[Agent] спрашивает" + step counter + collapse toggle */}
         <div
-          className={`px-4 py-2.5 flex items-center justify-between gap-2 ${
+          className={`px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 ${
             !isCollapsed ? 'border-b border-zinc-100 dark:border-white/[0.06]' : ''
           }`}
         >
@@ -456,7 +460,11 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
 
         {/* Multi-question Pill Tabs */}
         {!isCollapsed && !isSingleQuestion && (
-          <div className="px-4 py-2 border-b border-zinc-100 dark:border-white/[0.06] flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Шаги опроса">
+          <div
+            className="px-4 py-2 border-b border-zinc-100 dark:border-white/[0.06] flex flex-nowrap sm:flex-wrap items-center gap-1.5 shrink-0 overflow-x-auto sm:overflow-x-visible overscroll-x-contain"
+            role="tablist"
+            aria-label="Шаги опроса"
+          >
             {questions.map((q, idx) => {
               const hasAns = getEffectiveAnswer(q, answers[q.id]).length > 0;
               const isCurrent = currentStep === idx;
@@ -471,7 +479,7 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
                     setShowOtherInput(false);
                   }}
                   title={q.question}
-                  className={`px-2.5 py-1 rounded-full text-xs font-medium inline-flex items-center gap-1.5 border transition cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-full text-xs font-medium inline-flex items-center gap-1.5 border transition cursor-pointer shrink-0 whitespace-nowrap ${
                     isCurrent
                       ? 'border-indigo-500 bg-indigo-50/90 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
                       : hasAns
@@ -497,7 +505,7 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
               data-testid="wizard-step-dot-confirm"
               onClick={() => setCurrentStep(totalQuestions)}
               title="Проверить и отправить ответы"
-              className={`px-2.5 py-1 rounded-full text-xs font-medium inline-flex items-center gap-1.5 border transition cursor-pointer ${
+              className={`px-2.5 py-1 rounded-full text-xs font-medium inline-flex items-center gap-1.5 border transition cursor-pointer shrink-0 whitespace-nowrap ${
                 isConfirmationStep
                   ? 'border-indigo-500 bg-indigo-50/90 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
                   : 'border-zinc-200/80 dark:border-white/10 bg-zinc-50/70 dark:bg-white/[0.02] text-zinc-500 dark:text-zinc-400 hover:border-zinc-300 dark:hover:border-white/20'
@@ -511,16 +519,21 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
 
         {/* Body */}
         {!isCollapsed && (
-          <div className="p-3.5 sm:p-4 space-y-2.5">
+          <div className={isDock ? 'p-3.5 sm:p-4 flex flex-col flex-1 min-h-0 gap-2.5' : 'p-3.5 sm:p-4 space-y-2.5'}>
             {!isConfirmationStep && activeQuestion ? (
               <>
+                {/* Scrollable Question + Options + Custom Input + Note area (keeps footer actions always visible in dock) */}
+                <div
+                  data-testid="wizard-question-scroll-body"
+                  className={isDock ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y space-y-2.5 pr-0.5' : 'space-y-2.5'}
+                >
                 {/* Question Prompt */}
                 <h4 className="font-bold text-[14.5px] sm:text-[15px] text-zinc-900 dark:text-zinc-100 leading-snug">
                   {activeQuestion.question}
                 </h4>
 
-                {/* Scrollable Options + Other Answer area (keeps footer actions always visible in dock) */}
-                <div className={isDock ? 'max-h-[34vh] sm:max-h-[40vh] overflow-y-auto overscroll-contain space-y-2 pr-0.5' : 'space-y-2'}>
+                {/* Options + Other Answer area */}
+                <div className="space-y-2">
                 {/* Full-width Numbered Option Cards */}
                 {activeQuestion.options.length > 0 && (
                   <div className="space-y-2">
@@ -634,7 +647,7 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
                 </div>
 
                 {/* Add Note Toggle & Optional Note Input */}
-                <div className="pt-0.5 space-y-2">
+                <div className="pt-0.5">
                   {!showNoteInput && !noteText ? (
                     <button
                       type="button"
@@ -672,9 +685,13 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
                       />
                     </div>
                   )}
+                </div>
+                </div>
 
+                {/* Pinned Footer: Action Row + Keyboard Shortcuts Hint */}
+                <div className={`space-y-1.5 ${isDock ? 'shrink-0 pt-2 border-t border-zinc-100 dark:border-white/[0.06]' : 'pt-0.5'}`}>
                   {/* Action Row: Rethink + Ask Later + Submit / Stepper */}
-                  <div className="flex items-center justify-between flex-wrap gap-2 pt-1">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
                     <div className="flex items-center flex-wrap gap-1.5">
                       <button
                         type="button"
@@ -764,12 +781,18 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
               </>
             ) : (
               /* FINAL STEP: Confirmation & Summary ("Проверьте ответы") */
-              <div className="space-y-3" data-testid="wizard-confirmation-step">
-                <h4 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">
+              <div
+                className={isDock ? 'flex flex-col flex-1 min-h-0 gap-2.5' : 'space-y-3'}
+                data-testid="wizard-confirmation-step"
+              >
+                <h4 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 shrink-0">
                   Проверьте ответы
                 </h4>
 
-                <div className="space-y-2">
+                <div
+                  data-testid="wizard-confirmation-list"
+                  className={isDock ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y space-y-2 pr-0.5' : 'space-y-2'}
+                >
                   {questions.map((q, idx) => {
                     const val = getEffectiveAnswer(q, answers[q.id]);
                     const tabLabel = getShortTabLabel(q, idx);
@@ -803,26 +826,28 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
                   })}
                 </div>
 
-                {/* Optional extra comment */}
-                <div>
-                  <input
-                    type="text"
-                    data-testid="wizard-extra-comment-input"
-                    value={noteText}
-                    onChange={(e) => setNoteText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey && (answeredCount > 0 || noteText.trim())) {
-                        e.preventDefault();
-                        handleConfirmSubmit();
-                      }
-                    }}
-                    placeholder="Дополнительная заметка (необязательно)..."
-                    className="w-full px-3 py-2 rounded-xl text-xs bg-zinc-50/70 dark:bg-zinc-950/70 border border-zinc-200 dark:border-white/10 focus:border-indigo-500 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-hidden"
-                  />
-                </div>
+                {/* Pinned Footer: Optional extra comment + Confirmation Buttons */}
+                <div className={isDock ? 'shrink-0 space-y-2.5 pt-2 border-t border-zinc-100 dark:border-white/[0.06]' : 'space-y-3'}>
+                  {/* Optional extra comment */}
+                  <div>
+                    <input
+                      type="text"
+                      data-testid="wizard-extra-comment-input"
+                      value={noteText}
+                      onChange={(e) => setNoteText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey && (answeredCount > 0 || noteText.trim())) {
+                          e.preventDefault();
+                          handleConfirmSubmit();
+                        }
+                      }}
+                      placeholder="Дополнительная заметка (необязательно)..."
+                      className="w-full px-3 py-2 rounded-xl text-xs bg-zinc-50/70 dark:bg-zinc-950/70 border border-zinc-200 dark:border-white/10 focus:border-indigo-500 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-hidden"
+                    />
+                  </div>
 
-                {/* Confirmation Footer */}
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-100 dark:border-white/[0.06]">
+                  {/* Confirmation Footer */}
+                  <div className={`flex items-center justify-between gap-2 ${isDock ? '' : 'pt-2 border-t border-zinc-100 dark:border-white/[0.06]'}`}>
                   <div className="flex items-center gap-3 min-w-0">
                     <button
                       type="button"
@@ -848,6 +873,7 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
                     <Send className="w-3.5 h-3.5" />
                     <span>Отправить ответы</span>
                   </button>
+                  </div>
                 </div>
               </div>
             )}

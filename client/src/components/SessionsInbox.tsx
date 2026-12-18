@@ -737,7 +737,14 @@ export const SessionsInbox: React.FC<SessionsInboxProps> = ({
                 <div className="flex items-center gap-2.5 min-w-0">
                   <FolderGit2 className="w-4 h-4 text-indigo-500 shrink-0" />
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">{p.name}</div>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">{p.name}</span>
+                      {p.isRemote && p.serverName && (
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-sky-500/12 text-sky-700 dark:text-sky-300 shrink-0 truncate max-w-[100px]">
+                          {p.serverName}
+                        </span>
+                      )}
+                    </div>
                     {p.gitBranch && (
                       <div className="text-[11px] font-mono text-zinc-400 truncate">{p.gitBranch}</div>
                     )}

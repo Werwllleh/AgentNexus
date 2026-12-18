@@ -8,6 +8,10 @@ dist
 .secrets*
 *.pem
 *.key
+*.cert
+*.crt
+id_rsa
+id_ed25519
 *.log
 .DS_Store
 server/data/*.db
@@ -19,6 +23,7 @@ server/data/backups/
 server/data/chats/
 server/data/accounts/
 server/data/api_workspaces/
+server/data/remote_workspaces/
 server/data/.account_key
 server/data/.pending-restart
 tests/screenshots/

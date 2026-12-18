@@ -835,6 +835,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         }`}
                       />
                       <span className="truncate">{proj.name}</span>
+                      {proj.isRemote && proj.serverName && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium shrink-0 truncate max-w-[82px] ${
+                            proj.serverRevoked
+                              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                              : 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                          }`}
+                          title={`Удалённый сервер: ${proj.serverName} (${proj.serverHost || ''})`}
+                        >
+                          {proj.serverName}
+                        </span>
+                      )}
                     </div>
                     {proj.gitBranch && (
                       <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 truncate max-w-[78px] shrink-0">

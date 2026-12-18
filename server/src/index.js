@@ -10,7 +10,14 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { WebSocketServer } from 'ws';
-import { scanProjects, getProjectById, CHAT_PROJECT_ID } from './projectManager.js';
+import {
+  scanProjects,
+  getProjectById,
+  addRemoteFolderAsProject,
+  deleteRemoteProjectById,
+  CHAT_PROJECT_ID
+} from './projectManager.js';
+import { remoteServerManager } from './remoteServerManager.js';
 import { dbRepo } from './db.js';
 import { getAllJokes, startJokesScheduler } from './jokesManager.js';
 import { syncAgyTranscripts } from './tokenStatsManager.js';
@@ -86,8 +93,13 @@ import { worktreeManager } from './worktreeManager.js';
 import { terminalManager } from './terminalManager.js';
 import { detectProjectMismatch } from './projectScopeGuard.js';
 import { verifyQuestionCardRerank, rerankProjectMismatch } from './uxReranker.js';
-import { getListeningDevPorts, handlePreviewProxy } from './devPreview.js';
-import { getSystemMetrics } from './systemMetrics.js';
+import {
+  getListeningDevPorts,
+  handlePreviewProxy,
+  getRemoteListeningDevPorts,
+  handleRemotePreviewProxy
+} from './devPreview.js';
+import { getSystemMetrics, formatBytes, formatUptime } from './systemMetrics.js';
 import { exportToPptx, exportToDocx, exportToXlsx } from './documentExporter.js';
 import { listTerminalSessions, importTerminalSession } from './cliSessionImporter.js';
 
@@ -544,10 +556,11 @@ app.get('/api/chats/user-files/:filename/export', requireAuth, async (req, res) 
   }
 });
 
-// Helper: returns allowed filesystem roots for the current user
-function getAllowedProjectPathsForUser(user) {
+// Helper: returns allowed filesystem roots for the current user scoped to a serverId ('local' or remote UUID)
+function getAllowedProjectPathsForUser(user, serverId = 'local') {
   if (!user) return [];
-  const all = scanProjects();
+  const targetServer = serverId || 'local';
+  const all = scanProjects().filter((p) => (p.serverId || 'local') === targetServer);
   if (user.isSuperAdmin || user.accessScope === 'all_projects') {
     return all.map((p) => p.path);
   }
@@ -556,6 +569,70 @@ function getAllowedProjectPathsForUser(user) {
   }
   return [];
 }
+
+function isRemotePathWithinRoots(targetPath, allowedRoots) {
+  if (!targetPath || !Array.isArray(allowedRoots) || allowedRoots.length === 0) return false;
+  const normTarget = path.posix.resolve(String(targetPath));
+  return allowedRoots.some((r) => {
+    const normRoot = path.posix.resolve(String(r));
+    return normTarget === normRoot || normTarget.startsWith(normRoot + '/');
+  });
+}
+
+function resolveRequestedServerId(req) {
+  const explicit = req.query?.serverId || req.body?.serverId;
+  if (explicit && String(explicit).trim() && String(explicit).trim() !== 'local') {
+    return String(explicit).trim();
+  }
+  const projectId = req.query?.projectId || req.body?.projectId;
+  if (projectId) {
+    const proj = getProjectById(String(projectId));
+    if (proj?.serverId && proj.serverId !== 'local') return proj.serverId;
+  }
+  return 'local';
+}
+
+// Accessible servers summary for project picker / remote selectors
+app.get('/api/servers/accessible', requireAuth, (req, res) => {
+  try {
+    if (!req.user.isSuperAdmin && !req.user.canManageProjects) {
+      // Members only see servers that host projects they can access
+      const allowedServerIds = new Set(
+        scanProjects()
+          .filter((p) => p.isRemote && canAccessProject(req.user, p.id))
+          .map((p) => p.serverId)
+      );
+      const list = remoteServerManager
+        .listServers()
+        .filter((s) => allowedServerIds.has(s.id) && !s.isRevoked)
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          host: s.host,
+          devkitStatus: s.devkitStatus,
+          remoteAppsDir: s.remoteAppsDir,
+          allowPty: s.allowPty,
+          isRevoked: s.isRevoked
+        }));
+      return res.json({ servers: list });
+    }
+    const list = remoteServerManager
+      .listServers()
+      .filter((s) => !s.isRevoked)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        host: s.host,
+        devkitStatus: s.devkitStatus,
+        remoteAppsDir: s.remoteAppsDir,
+        allowPty: s.allowPty,
+        isRevoked: s.isRevoked
+      }));
+    res.json({ servers: list });
+  } catch (err) {
+    res.status(500).json({ error: err.message, servers: [] });
+  }
+});
 
 // Protected API Routes
 app.get('/api/projects', (req, res) => {
@@ -665,6 +742,10 @@ app.get('/api/projects/:id/git-info', requireAuth, async (req, res) => {
     }
     const project = getProjectById(req.params.id);
     if (!project) return res.status(404).json({ error: 'Project not found' });
+    if (project.isRemote && project.serverId) {
+      const info = await remoteServerManager.callRpc(project.serverId, 'git.info', { path: project.path });
+      return res.json(info);
+    }
     const info = await worktreeManager.getGitInfo(project.path);
     res.json(info);
   } catch (err) {
@@ -690,9 +771,18 @@ app.post('/api/projects/:id/conversations', requireAuth, async (req, res) => {
     let worktreeBranch = null;
 
     if (useWorktree) {
-      const wt = await worktreeManager.createWorktree(project.path, branchName || `task-${conversationId.slice(0, 8)}`);
-      worktreePath = wt.worktreePath;
-      worktreeBranch = wt.branchName;
+      if (project.isRemote && project.serverId) {
+        const wt = await remoteServerManager.callRpc(project.serverId, 'git.worktreeCreate', {
+          path: project.path,
+          branchName: branchName || `task-${conversationId.slice(0, 8)}`
+        });
+        worktreePath = wt.worktreePath;
+        worktreeBranch = wt.branchName;
+      } else {
+        const wt = await worktreeManager.createWorktree(project.path, branchName || `task-${conversationId.slice(0, 8)}`);
+        worktreePath = wt.worktreePath;
+        worktreeBranch = wt.branchName;
+      }
     }
 
     const defaultTitle = worktreeBranch ? `Ветка ${worktreeBranch}` : 'Новый диалог';
@@ -722,6 +812,15 @@ app.post('/api/conversations/:id/worktree/merge', requireAuth, async (req, res) 
     const project = getProjectById(conv.project_id);
     if (!project) return res.status(404).json({ error: 'Project not found' });
 
+    if (project.isRemote && project.serverId) {
+      const result = await remoteServerManager.callRpc(project.serverId, 'git.worktreeMerge', {
+        path: project.path,
+        branchName: conv.worktree_branch,
+        worktreePath: conv.worktree_path
+      });
+      return res.json({ success: true, ...result });
+    }
+
     const result = await worktreeManager.mergeWorktree(project.path, conv.worktree_branch);
     res.json(result);
   } catch (err) {
@@ -743,7 +842,15 @@ app.post('/api/conversations/:id/worktree/discard', requireAuth, async (req, res
     const project = getProjectById(conv.project_id);
     if (!project) return res.status(404).json({ error: 'Project not found' });
 
-    await worktreeManager.removeWorktree(project.path, conv.worktree_path, conv.worktree_branch, true);
+    if (project.isRemote && project.serverId) {
+      await remoteServerManager.callRpc(project.serverId, 'git.worktreeDiscard', {
+        path: project.path,
+        worktreePath: conv.worktree_path,
+        branchName: conv.worktree_branch
+      });
+    } else {
+      await worktreeManager.removeWorktree(project.path, conv.worktree_path, conv.worktree_branch, true);
+    }
     dbRepo.updateConversation(conv.id, { worktreePath: null, worktreeBranch: null });
     res.json({ success: true, message: 'Изолированная ветка успешно удалена' });
   } catch (err) {
@@ -934,19 +1041,39 @@ app.get('/api/engines', requireAuth, async (req, res) => {
   }
 });
 
-// File System Explorer & Directory Picker (strictly scoped to user's allowed projects!)
-app.get('/api/fs/browse', requireAuth, (req, res) => {
+// File System Explorer & Directory Picker (strictly scoped to user's allowed projects & serverId!)
+app.get('/api/fs/browse', requireAuth, async (req, res) => {
   try {
+    const serverId = resolveRequestedServerId(req);
+    if (serverId !== 'local') {
+      const requested = req.query.path ? String(req.query.path) : '';
+      if (!req.user.isSuperAdmin && !req.user.canManageProjects) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!requested || !isRemotePathWithinRoots(requested, allowedRoots)) {
+          return res.status(403).json({ error: 'Доступ к этой удалённой директории запрещён вашими правами' });
+        }
+      }
+      const data = await remoteServerManager.callRpc(serverId, 'fs.browse', { path: requested || undefined });
+      if (!req.user.isSuperAdmin && !req.user.canManageProjects && Array.isArray(data.items)) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        data.items = data.items.filter((item) => isRemotePathWithinRoots(item.path, allowedRoots));
+        if (data.parentPath && !isRemotePathWithinRoots(data.parentPath, allowedRoots)) {
+          data.parentPath = null;
+        }
+      }
+      return res.json({ ...data, serverId });
+    }
+
     if (!req.user.isSuperAdmin) {
       const requested = req.query.path ? String(req.query.path) : '';
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!requested || !isPathAllowedForUser(req.user, requested, allowedRoots)) {
         return res.status(403).json({ error: 'Доступ к этой директории запрещён вашими правами' });
       }
     }
     const data = browseDirectory(req.query.path);
     if (!req.user.isSuperAdmin && Array.isArray(data.items)) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       data.items = data.items.filter((item) => isPathAllowedForUser(req.user, item.path, allowedRoots));
       if (data.parentPath && !isPathAllowedForUser(req.user, data.parentPath, allowedRoots)) {
         data.parentPath = null;
@@ -958,11 +1085,23 @@ app.get('/api/fs/browse', requireAuth, (req, res) => {
   }
 });
 
-app.get('/api/fs/file', requireAuth, (req, res) => {
+app.get('/api/fs/file', requireAuth, async (req, res) => {
   try {
+    const serverId = resolveRequestedServerId(req);
     const requested = req.query.path ? String(req.query.path) : '';
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!requested || !isRemotePathWithinRoots(requested, allowedRoots)) {
+          return res.status(403).json({ error: 'Доступ к этому удалённому файлу запрещён политикой безопасности' });
+        }
+      }
+      const data = await remoteServerManager.callRpc(serverId, 'fs.read', { path: requested });
+      return res.json(data);
+    }
+
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!requested || !isPathAllowedForUser(req.user, requested, allowedRoots)) {
         return res.status(403).json({ error: 'Доступ к этому файлу запрещён политикой безопасности' });
       }
@@ -974,15 +1113,38 @@ app.get('/api/fs/file', requireAuth, (req, res) => {
   }
 });
 
-app.get('/api/fs/raw', requireAuth, (req, res) => {
+app.get('/api/fs/raw', requireAuth, async (req, res) => {
   try {
+    const serverId = resolveRequestedServerId(req);
     const requested = req.query.path ? String(req.query.path) : '';
+    if (serverId !== 'local') {
+      if (!requested) return res.status(400).json({ error: 'Не указан путь' });
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!isRemotePathWithinRoots(requested, allowedRoots)) {
+          return res.status(403).json({ error: 'Доступ к этому удалённому файлу запрещён политикой безопасности' });
+        }
+      }
+      const data = await remoteServerManager.callRpc(serverId, 'fs.read', { path: requested, encoding: 'base64' });
+      const buf = Buffer.from(data.content || '', 'base64');
+      const mime = getMimeType(requested);
+      res.setHeader('Content-Type', mime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (/^(text\/html|image\/svg\+xml|application\/xhtml|text\/xml|application\/xml)/i.test(mime)) {
+        res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
+      }
+      if (req.query.download === '1') {
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.posix.basename(requested))}`);
+      }
+      return res.send(buf);
+    }
+
     const resolved = path.resolve(requested);
     if (!requested || !isSafePath(resolved)) {
       return res.status(403).json({ error: 'Доступ к этому файлу запрещён политикой безопасности' });
     }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!isPathAllowedForUser(req.user, resolved, allowedRoots)) {
         return res.status(403).json({ error: 'Доступ к этому файлу запрещён политикой безопасности' });
       }
@@ -1005,17 +1167,34 @@ app.get('/api/fs/raw', requireAuth, (req, res) => {
   }
 });
 
-app.post('/api/fs/upload', requireAuth, (req, res) => {
+app.post('/api/fs/upload', requireAuth, async (req, res) => {
   try {
     if (isReadOnlyProjectUser(req.user)) {
       return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
     }
+    const serverId = resolveRequestedServerId(req);
     const { dirPath, name, dataBase64 } = req.body || {};
     if (!dirPath || !name || typeof dataBase64 !== 'string') {
       return res.status(400).json({ error: 'Не указаны dirPath, name или dataBase64' });
     }
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!isRemotePathWithinRoots(String(dirPath), allowedRoots)) {
+          return res.status(403).json({ error: 'Загрузка в эту удалённую директорию запрещена вашими правами' });
+        }
+      }
+      const safeName = path.posix.basename(String(name));
+      const targetPath = path.posix.join(String(dirPath), safeName);
+      const uploaded = await remoteServerManager.callRpc(serverId, 'fs.write', {
+        path: targetPath,
+        content: dataBase64,
+        encoding: 'base64'
+      });
+      return res.json({ success: true, file: { name: safeName, path: uploaded.path, size: uploaded.bytes } });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!isPathAllowedForUser(req.user, String(dirPath), allowedRoots)) {
         return res.status(403).json({ error: 'Загрузка в эту директорию запрещена вашими правами' });
       }
@@ -1027,17 +1206,35 @@ app.post('/api/fs/upload', requireAuth, (req, res) => {
   }
 });
 
-app.post('/api/fs/move', requireAuth, (req, res) => {
+app.post('/api/fs/move', requireAuth, async (req, res) => {
   try {
     if (isReadOnlyProjectUser(req.user)) {
       return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
     }
+    const serverId = resolveRequestedServerId(req);
     const { sourcePath, targetDirPath } = req.body || {};
     if (!sourcePath || !targetDirPath) {
       return res.status(400).json({ error: 'Не указаны sourcePath или targetDirPath' });
     }
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (
+          !isRemotePathWithinRoots(String(sourcePath), allowedRoots) ||
+          !isRemotePathWithinRoots(String(targetDirPath), allowedRoots)
+        ) {
+          return res.status(403).json({ error: 'Перемещение в эту удалённую директорию запрещено вашими правами' });
+        }
+      }
+      const newPath = path.posix.join(String(targetDirPath), path.posix.basename(String(sourcePath)));
+      const result = await remoteServerManager.callRpc(serverId, 'fs.rename', {
+        oldPath: String(sourcePath),
+        newPath
+      });
+      return res.json({ success: true, ...result });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (
         !isPathAllowedForUser(req.user, String(sourcePath), allowedRoots) ||
         !isPathAllowedForUser(req.user, String(targetDirPath), allowedRoots)
@@ -1052,17 +1249,28 @@ app.post('/api/fs/move', requireAuth, (req, res) => {
   }
 });
 
-app.delete('/api/fs/file', requireAuth, (req, res) => {
+app.delete('/api/fs/file', requireAuth, async (req, res) => {
   try {
     if (isReadOnlyProjectUser(req.user)) {
       return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
     }
+    const serverId = resolveRequestedServerId(req);
     const requested = req.query.path ? String(req.query.path) : String(req.body?.path || '');
     if (!requested) {
       return res.status(400).json({ error: 'Не указан путь к файлу' });
     }
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!isRemotePathWithinRoots(requested, allowedRoots)) {
+          return res.status(403).json({ error: 'Удаление этого удалённого файла запрещено вашими правами' });
+        }
+      }
+      const result = await remoteServerManager.callRpc(serverId, 'fs.delete', { path: requested });
+      return res.json({ success: true, ...result });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!isPathAllowedForUser(req.user, requested, allowedRoots)) {
         return res.status(403).json({ error: 'Удаление этого файла запрещено вашими правами' });
       }
@@ -1074,17 +1282,31 @@ app.delete('/api/fs/file', requireAuth, (req, res) => {
   }
 });
 
-app.put('/api/fs/file', requireAuth, (req, res) => {
+app.put('/api/fs/file', requireAuth, async (req, res) => {
   try {
     if (isReadOnlyProjectUser(req.user)) {
       return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
     }
+    const serverId = resolveRequestedServerId(req);
     const { path: filePath, content } = req.body || {};
     if (!filePath || typeof content !== 'string') {
       return res.status(400).json({ error: 'Не указаны path или content' });
     }
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!isRemotePathWithinRoots(String(filePath), allowedRoots)) {
+          return res.status(403).json({ error: 'Редактирование этого удалённого файла запрещено вашими правами' });
+        }
+      }
+      const result = await remoteServerManager.callRpc(serverId, 'fs.write', {
+        path: String(filePath),
+        content
+      });
+      return res.json({ success: true, ...result });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!isPathAllowedForUser(req.user, String(filePath), allowedRoots)) {
         return res.status(403).json({ error: 'Редактирование этого файла запрещено вашими правами' });
       }
@@ -1096,17 +1318,32 @@ app.put('/api/fs/file', requireAuth, (req, res) => {
   }
 });
 
-app.post('/api/fs/create', requireAuth, (req, res) => {
+app.post('/api/fs/create', requireAuth, async (req, res) => {
   try {
     if (isReadOnlyProjectUser(req.user)) {
       return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
     }
+    const serverId = resolveRequestedServerId(req);
     const { dirPath, name, isDirectory = false } = req.body || {};
     if (!dirPath || !name) {
       return res.status(400).json({ error: 'Не указаны dirPath или name' });
     }
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!isRemotePathWithinRoots(String(dirPath), allowedRoots)) {
+          return res.status(403).json({ error: 'Создание в этой удалённой директории запрещено вашими правами' });
+        }
+      }
+      const targetPath = path.posix.join(String(dirPath), path.posix.basename(String(name)));
+      const result = await remoteServerManager.callRpc(serverId, 'fs.create', {
+        path: targetPath,
+        isDirectory: Boolean(isDirectory)
+      });
+      return res.json({ success: true, ...result });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!isPathAllowedForUser(req.user, String(dirPath), allowedRoots)) {
         return res.status(403).json({ error: 'Создание в этой директории запрещено вашими правами' });
       }
@@ -1118,17 +1355,32 @@ app.post('/api/fs/create', requireAuth, (req, res) => {
   }
 });
 
-app.post('/api/fs/rename', requireAuth, (req, res) => {
+app.post('/api/fs/rename', requireAuth, async (req, res) => {
   try {
     if (isReadOnlyProjectUser(req.user)) {
       return res.status(403).json({ error: 'Ваша роль позволяет только просмотр файлов' });
     }
+    const serverId = resolveRequestedServerId(req);
     const { sourcePath, newName } = req.body || {};
     if (!sourcePath || !newName) {
       return res.status(400).json({ error: 'Не указаны sourcePath или newName' });
     }
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!isRemotePathWithinRoots(String(sourcePath), allowedRoots)) {
+          return res.status(403).json({ error: 'Переименование запрещено вашими правами' });
+        }
+      }
+      const newPath = path.posix.join(path.posix.dirname(String(sourcePath)), path.posix.basename(String(newName)));
+      const result = await remoteServerManager.callRpc(serverId, 'fs.rename', {
+        oldPath: String(sourcePath),
+        newPath
+      });
+      return res.json({ success: true, ...result });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!isPathAllowedForUser(req.user, String(sourcePath), allowedRoots)) {
         return res.status(403).json({ error: 'Переименование запрещено вашими правами' });
       }
@@ -1140,14 +1392,29 @@ app.post('/api/fs/rename', requireAuth, (req, res) => {
   }
 });
 
-app.get('/api/fs/search', requireAuth, (req, res) => {
+app.get('/api/fs/search', requireAuth, async (req, res) => {
   try {
+    const serverId = resolveRequestedServerId(req);
     const projectPath = req.query.path ? String(req.query.path) : '';
     const q = req.query.q ? String(req.query.q) : '';
     const limit = req.query.limit ? Number(req.query.limit) : 40;
     if (!projectPath) return res.json({ items: [] });
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!isRemotePathWithinRoots(projectPath, allowedRoots)) {
+          return res.status(403).json({ error: 'Доступ к этой удалённой директории запрещён', items: [] });
+        }
+      }
+      const data = await remoteServerManager.callRpc(serverId, 'fs.search', {
+        rootDir: projectPath,
+        query: q,
+        maxResults: limit
+      });
+      return res.json({ items: data?.results || [] });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!isPathAllowedForUser(req.user, projectPath, allowedRoots)) {
         return res.status(403).json({ error: 'Доступ к этой директории запрещён', items: [] });
       }
@@ -1161,12 +1428,27 @@ app.get('/api/fs/search', requireAuth, (req, res) => {
 
 app.get('/api/fs/grep', requireAuth, async (req, res) => {
   try {
+    const serverId = resolveRequestedServerId(req);
     const projectPath = req.query.path ? String(req.query.path) : '';
     const q = req.query.q ? String(req.query.q) : '';
     const limit = req.query.limit ? Number(req.query.limit) : 60;
     if (!projectPath || q.trim().length < 2) return res.json({ matches: [] });
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!isRemotePathWithinRoots(projectPath, allowedRoots)) {
+          return res.status(403).json({ error: 'Доступ к этой удалённой директории запрещён', matches: [] });
+        }
+      }
+      const data = await remoteServerManager.callRpc(serverId, 'fs.grep', {
+        rootDir: projectPath,
+        query: q,
+        maxMatches: limit
+      });
+      return res.json({ matches: data?.matches || [] });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!isPathAllowedForUser(req.user, projectPath, allowedRoots)) {
         return res.status(403).json({ error: 'Доступ к этой директории запрещён', matches: [] });
       }
@@ -1180,11 +1462,22 @@ app.get('/api/fs/grep', requireAuth, async (req, res) => {
 
 app.get('/api/fs/git-diff-file', requireAuth, async (req, res) => {
   try {
+    const serverId = resolveRequestedServerId(req);
     const projectPath = req.query.path ? String(req.query.path) : '';
     const file = req.query.file ? String(req.query.file) : '';
     if (!projectPath || !file) return res.status(400).json({ error: 'Не указаны path или file' });
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!isRemotePathWithinRoots(projectPath, allowedRoots)) {
+          return res.status(403).json({ error: 'Нет доступа к Git-статусу этого пути' });
+        }
+      }
+      const data = await remoteServerManager.callRpc(serverId, 'git.diff', { path: projectPath, file });
+      return res.json(data);
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!isPathAllowedForUser(req.user, projectPath, allowedRoots)) {
         return res.status(403).json({ error: 'Нет доступа к Git-статусу этого пути' });
       }
@@ -1201,10 +1494,24 @@ app.post('/api/git/checkout-file', requireAuth, async (req, res) => {
     if (isReadOnlyProjectUser(req.user)) {
       return res.status(403).json({ error: 'Ваша роль позволяет только просмотр' });
     }
+    const serverId = resolveRequestedServerId(req);
     const { path: projectPath, file } = req.body || {};
     if (!projectPath || !file) return res.status(400).json({ error: 'Не указаны path или file' });
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!isRemotePathWithinRoots(String(projectPath), allowedRoots)) {
+          return res.status(403).json({ error: 'Нет доступа к этому проекту' });
+        }
+      }
+      const result = await remoteServerManager.callRpc(serverId, 'git.checkoutFile', {
+        path: String(projectPath),
+        file: String(file)
+      });
+      return res.json({ success: true, ...result });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!isPathAllowedForUser(req.user, String(projectPath), allowedRoots)) {
         return res.status(403).json({ error: 'Нет доступа к этому проекту' });
       }
@@ -1216,16 +1523,30 @@ app.post('/api/git/checkout-file', requireAuth, async (req, res) => {
   }
 });
 
-// PM2 Process & Logs Panel Endpoints
+// PM2 Process & Logs Panel Endpoints (local & remote Anxdevkit parity)
 app.get('/api/pm2/processes', requireAuth, async (req, res) => {
   try {
     if (!req.user.isSuperAdmin && !req.user.canUseTerminal && !req.user.canViewServerMetrics) {
       return res.status(403).json({ error: 'Доступ к процессам PM2 запрещён', processes: [] });
     }
+    const serverId = resolveRequestedServerId(req);
     const projectId = req.query.projectId ? String(req.query.projectId) : null;
     const project = projectId ? getProjectById(projectId) : null;
+    const effectiveServerId = serverId !== 'local' ? serverId : (project?.serverId || 'local');
+    if (effectiveServerId !== 'local') {
+      const data = await remoteServerManager.callRpc(effectiveServerId, 'pm2.list', {
+        projectPath: project?.path || null
+      });
+      return res.json({
+        success: true,
+        serverId: effectiveServerId,
+        available: data.available,
+        reason: data.reason,
+        processes: data.processes || []
+      });
+    }
     const processes = await listPm2Processes(project?.path || null);
-    res.json({ success: true, processes });
+    res.json({ success: true, serverId: 'local', processes });
   } catch (err) {
     res.status(500).json({ error: err.message, processes: [] });
   }
@@ -1236,11 +1557,16 @@ app.get('/api/pm2/logs', requireAuth, async (req, res) => {
     if (!req.user.isSuperAdmin && !req.user.canUseTerminal && !req.user.canViewServerMetrics) {
       return res.status(403).json({ error: 'Доступ к логам PM2 запрещён' });
     }
+    const serverId = resolveRequestedServerId(req);
     const name = req.query.name ? String(req.query.name) : '';
     const lines = req.query.lines ? Number(req.query.lines) : 120;
     if (!name) return res.status(400).json({ error: 'Не указано имя процесса' });
+    if (serverId !== 'local') {
+      const data = await remoteServerManager.callRpc(serverId, 'pm2.logs', { name, lines });
+      return res.json({ success: true, serverId, ...data });
+    }
     const data = await getPm2Logs(name, lines);
-    res.json({ success: true, ...data });
+    res.json({ success: true, serverId: 'local', ...data });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1251,8 +1577,13 @@ app.post('/api/pm2/restart', requireAuth, async (req, res) => {
     if (!req.user.isSuperAdmin && !req.user.canUseTerminal) {
       return res.status(403).json({ error: 'Перезапуск процессов запрещён вашими правами' });
     }
+    const serverId = resolveRequestedServerId(req);
     const { name } = req.body || {};
     if (!name) return res.status(400).json({ error: 'Не указано имя процесса' });
+    if (serverId !== 'local') {
+      const result = await remoteServerManager.callRpc(serverId, 'pm2.restart', { name: String(name) });
+      return res.json({ success: true, serverId, ...result });
+    }
     const result = await restartPm2Process(String(name));
     if (!result.success) {
       return res.status(400).json(result);
@@ -1362,11 +1693,22 @@ app.get('/api/conversations/:id/export', requireAuth, (req, res) => {
   }
 });
 
-app.get('/api/fs/git-status', requireAuth, (req, res) => {
+app.get('/api/fs/git-status', requireAuth, async (req, res) => {
   try {
+    const serverId = resolveRequestedServerId(req);
     const requested = req.query.path ? String(req.query.path) : '';
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!requested || !isRemotePathWithinRoots(requested, allowedRoots)) {
+          return res.status(403).json({ error: 'Нет доступа к Git-статусу этого пути' });
+        }
+      }
+      const data = await remoteServerManager.callRpc(serverId, 'git.status', { path: requested });
+      return res.json(data);
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!requested || !isPathAllowedForUser(req.user, requested, allowedRoots)) {
         return res.status(403).json({ error: 'Нет доступа к Git-статусу этого пути' });
       }
@@ -1381,12 +1723,26 @@ app.get('/api/fs/git-status', requireAuth, (req, res) => {
 // In-app Git Management Endpoints
 app.post('/api/git/commit', requireAuth, async (req, res) => {
   try {
+    const serverId = resolveRequestedServerId(req);
     const { path: projPath, message, stageAll } = req.body || {};
     if (!projPath || !message) {
       return res.status(400).json({ error: 'Путь к проекту и сообщение коммита обязательны' });
     }
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!req.user.canUseGitWrite || !isRemotePathWithinRoots(projPath, allowedRoots)) {
+          return res.status(403).json({ error: 'У вас нет прав на запись в Git для этого проекта' });
+        }
+      }
+      const result = await remoteServerManager.callRpc(serverId, 'git.commit', {
+        path: String(projPath),
+        message: String(message)
+      });
+      return res.json({ success: true, ...result });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!req.user.canUseGitWrite || !isPathAllowedForUser(req.user, projPath, allowedRoots)) {
         return res.status(403).json({ error: 'У вас нет прав на запись в Git для этого проекта' });
       }
@@ -1401,12 +1757,27 @@ app.post('/api/git/commit', requireAuth, async (req, res) => {
 
 app.post('/api/git/push', requireAuth, async (req, res) => {
   try {
+    const serverId = resolveRequestedServerId(req);
     const { path: projPath, remote } = req.body || {};
     if (!projPath) {
       return res.status(400).json({ error: 'Путь к проекту обязателен' });
     }
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!req.user.canUseGitWrite || !isRemotePathWithinRoots(projPath, allowedRoots)) {
+          return res.status(403).json({ error: 'У вас нет прав на git push для этого проекта' });
+        }
+      }
+      // Mandatory Server A proxy for remote git push!
+      const result = await remoteServerManager.callRpcWithProxy(serverId, 'git.push', {
+        path: String(projPath),
+        remote: remote || undefined
+      });
+      return res.json({ success: true, ...result });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!req.user.canUseGitWrite || !isPathAllowedForUser(req.user, projPath, allowedRoots)) {
         return res.status(403).json({ error: 'У вас нет прав на git push для этого проекта' });
       }
@@ -1421,12 +1792,23 @@ app.post('/api/git/push', requireAuth, async (req, res) => {
 
 app.post('/api/git/discard', requireAuth, async (req, res) => {
   try {
+    const serverId = resolveRequestedServerId(req);
     const { path: projPath } = req.body || {};
     if (!projPath) {
       return res.status(400).json({ error: 'Путь к проекту обязателен' });
     }
+    if (serverId !== 'local') {
+      if (!req.user.isSuperAdmin) {
+        const allowedRoots = getAllowedProjectPathsForUser(req.user, serverId);
+        if (!req.user.canUseGitWrite || !isRemotePathWithinRoots(projPath, allowedRoots)) {
+          return res.status(403).json({ error: 'У вас нет прав на сброс изменений Git' });
+        }
+      }
+      const result = await remoteServerManager.callRpc(serverId, 'git.discard', { path: String(projPath) });
+      return res.json({ success: true, ...result });
+    }
     if (!req.user.isSuperAdmin) {
-      const allowedRoots = getAllowedProjectPathsForUser(req.user);
+      const allowedRoots = getAllowedProjectPathsForUser(req.user, 'local');
       if (!req.user.canUseGitWrite || !isPathAllowedForUser(req.user, projPath, allowedRoots)) {
         return res.status(403).json({ error: 'У вас нет прав на сброс изменений Git' });
       }
@@ -1439,17 +1821,37 @@ app.post('/api/git/discard', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/projects/add-folder', requireAuth, (req, res) => {
+app.post('/api/projects/add-folder', requireAuth, async (req, res) => {
   try {
     if (!req.user.isSuperAdmin && !req.user.canManageProjects) {
       return res.status(403).json({ error: 'Добавление новых проектов на сервер запрещено вашими правами' });
     }
-    const { path: folderPath, name, description, category } = req.body;
+    const { path: rawPath, folderPath: rawFolderPath, name, description, category, serverId } = req.body || {};
+    const folderPath = rawFolderPath || rawPath;
     if (!folderPath) {
       return res.status(400).json({ error: 'path is required' });
     }
+    if (serverId && serverId !== 'local') {
+      const newProject = await addRemoteFolderAsProject({ serverId, folderPath, name, description, category });
+      return res.json({ success: true, project: newProject });
+    }
     const newProject = addFolderAsProject({ folderPath, name, description, category });
     res.json({ success: true, project: newProject });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/projects/:id', requireAuth, (req, res) => {
+  try {
+    if (!req.user.isSuperAdmin && !req.user.canManageProjects) {
+      return res.status(403).json({ error: 'Удаление проектов запрещено вашими правами' });
+    }
+    const removed = deleteRemoteProjectById(req.params.id);
+    if (!removed) {
+      return res.status(404).json({ error: 'Удалённый проект не найден' });
+    }
+    res.json({ success: true });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1650,6 +2052,8 @@ app.post('/api/prompt', async (req, res) => {
         projectName: project.name,
         projectDescription: project.description || '',
         projectPath: project.path,
+        serverId: project.serverId || 'local',
+        serverName: project.serverName || null,
         allProjects: accessibleProjects,
         forceCurrentProject: Boolean(forceCurrentProject),
         conversationId,
@@ -1674,6 +2078,8 @@ app.post('/api/prompt', async (req, res) => {
       projectName: project.name,
       projectDescription: project.description || '',
       projectPath: project.path,
+      serverId: project.serverId || 'local',
+      serverName: project.serverName || null,
       allProjects: accessibleProjects,
       forceCurrentProject: Boolean(forceCurrentProject),
       conversationId: conversationId || null,
@@ -1943,29 +2349,86 @@ app.get('/api/system/update-status', requireAuth, requireSuperAdmin, (req, res) 
   res.json(versionManager.getUpdateStatus());
 });
 
-// Web Dev Server Detection
+// Web Dev Server Detection (local & remote Anxdevkit parity)
 app.get('/api/system/dev-ports', requireAuth, async (req, res) => {
   try {
     if (!req.user.isSuperAdmin && !req.user.canUsePreviewProxy) {
       return res.status(403).json({ error: 'Доступ к портам превью запрещён', ports: [] });
     }
+    const serverId = resolveRequestedServerId(req);
     const projectId = req.query.projectId ? String(req.query.projectId) : null;
+    if (serverId !== 'local') {
+      const ports = await getRemoteListeningDevPorts(serverId, projectId);
+      return res.json({ success: true, serverId, ports });
+    }
     const ports = await getListeningDevPorts(projectId);
-    res.json({ success: true, ports });
+    res.json({ success: true, serverId: 'local', ports });
   } catch (err) {
     res.status(500).json({ error: err.message, ports: [] });
   }
 });
 
-// System Metrics for Terminal Remote Monitoring (MobaXterm style)
-app.get('/api/system/metrics', requireAuth, (req, res) => {
+// System Metrics for Terminal Remote Monitoring (local & remote Anxdevkit parity)
+app.get('/api/system/metrics', requireAuth, async (req, res) => {
   try {
     if (!req.user.isSuperAdmin && !req.user.canViewServerMetrics) {
       return res.status(403).json({ error: 'Доступ к метрикам сервера запрещён' });
     }
+    const serverId = resolveRequestedServerId(req);
+    if (serverId !== 'local') {
+      const raw = await remoteServerManager.callRpc(serverId, 'ops.metrics', {});
+      const srv = remoteServerManager.getServer(serverId);
+      const cores = raw.cpuCores || 1;
+      const load1 = raw.loadAvg?.[0] || 0;
+      const cpuPct = Math.min(100, Math.round((load1 / cores) * 1000) / 10);
+      const metrics = {
+        os: {
+          hostname: raw.hostname || srv?.host || 'remote',
+          platform: raw.platform || 'linux',
+          arch: raw.arch || 'x64',
+          release: srv?.osInfo?.osPretty || 'Linux (Anxdevkit)',
+          uptimeSeconds: raw.uptimeSec || 0,
+          formattedUptime: formatUptime(raw.uptimeSec || 0)
+        },
+        cpu: {
+          usagePercent: cpuPct,
+          model: raw.cpuModel || 'Remote CPU',
+          cores,
+          loadAvg: raw.loadAvg || [0, 0, 0]
+        },
+        memory: {
+          totalBytes: raw.memory?.totalBytes || 0,
+          availableBytes: raw.memory?.freeBytes || 0,
+          usedBytes: raw.memory?.usedBytes || 0,
+          usagePercent: raw.memory?.usedPercent || 0,
+          formattedUsed: formatBytes(raw.memory?.usedBytes || 0),
+          formattedTotal: formatBytes(raw.memory?.totalBytes || 0),
+          swapTotalBytes: 0,
+          swapUsedBytes: 0,
+          swapUsagePercent: 0
+        },
+        disk: raw.disk
+          ? {
+              mount: raw.disk.mount,
+              totalBytes: raw.disk.totalBytes,
+              usedBytes: raw.disk.usedBytes,
+              availableBytes: raw.disk.freeBytes,
+              usagePercent: raw.disk.usedPercent,
+              formattedUsed: formatBytes(raw.disk.usedBytes),
+              formattedTotal: formatBytes(raw.disk.totalBytes)
+            }
+          : null,
+        network: null,
+        topProcesses: [],
+        timestamp: Date.now(),
+        serverId,
+        serverName: srv?.name || null
+      };
+      return res.json({ success: true, serverId, metrics });
+    }
     const force = req.query.force === 'true';
     const metrics = getSystemMetrics(force);
-    res.json({ success: true, metrics });
+    res.json({ success: true, serverId: 'local', metrics });
   } catch (err) {
     console.error('[API] Error getting system metrics:', err);
     res.status(500).json({ error: err.message });
@@ -2039,7 +2502,14 @@ app.get('/api/telemetry/ux/summary', requireAuth, requireSuperAdmin, (req, res) 
   }
 });
 
-// Dev Preview Transparent Reverse Proxy
+// Dev Preview Transparent Reverse Proxy (remote SSH tunnel FIRST, then local loopback)
+app.use('/api/preview-proxy/remote/:serverId/:port', requireAuth, (req, res, next) => {
+  if (!req.user.isSuperAdmin && !req.user.canUsePreviewProxy) {
+    return res.status(403).send('Доступ к Web Preview запрещён вашими правами');
+  }
+  next();
+}, handleRemotePreviewProxy);
+
 app.use('/api/preview-proxy/:port', requireAuth, (req, res, next) => {
   if (!req.user.isSuperAdmin && !req.user.canUsePreviewProxy) {
     return res.status(403).send('Доступ к Web Preview запрещён вашими правами');
@@ -2157,7 +2627,7 @@ wss.on('connection', (ws, req) => {
         ws.subscribedConversationId = null;
       }
 
-      // Terminal PTY Handlers (strictly gated by canUseTerminal + allowed CWD!)
+      // Terminal PTY Handlers (strictly gated by canUseTerminal + allowed CWD, local & remote Anxdevkit parity!)
       if (msg.type === 'terminal_init') {
         if (!ws.user.isSuperAdmin && !ws.user.canUseTerminal) {
           ws.send(JSON.stringify({ type: 'terminal_output', terminalId: msg.terminalId, data: '\r\n\x1b[31m⛔ Доступ к серверному терминалу запрещён вашими правами.\x1b[0m\r\n' }));
@@ -2165,10 +2635,53 @@ wss.on('connection', (ws, req) => {
           return;
         }
 
-        const { terminalId, cwd, cols, rows } = msg;
+        const { terminalId, cwd, cols, rows, serverId } = msg;
+        const targetServerId = serverId && String(serverId) !== 'local' ? String(serverId) : 'local';
+
+        if (targetServerId !== 'local') {
+          let effectiveCwd = cwd || null;
+          if (!ws.user.isSuperAdmin) {
+            const allowedRoots = getAllowedProjectPathsForUser(ws.user, targetServerId);
+            if (!effectiveCwd || !isRemotePathWithinRoots(effectiveCwd, allowedRoots)) {
+              effectiveCwd = allowedRoots[0] || '';
+            }
+            if (!effectiveCwd) {
+              ws.send(JSON.stringify({ type: 'terminal_output', terminalId, data: '\r\n\x1b[31m⛔ Нет доступных проектов на этом удалённом сервере.\x1b[0m\r\n' }));
+              ws.send(JSON.stringify({ type: 'terminal_exit', terminalId, code: 1 }));
+              return;
+            }
+          }
+          ws.activeTerminalId = terminalId;
+          terminalManager
+            .createRemoteTerminal({
+              terminalId,
+              serverId: targetServerId,
+              cwd: effectiveCwd,
+              cols: cols || 80,
+              rows: rows || 24,
+              onData: (data) => {
+                if (ws.readyState === 1) {
+                  ws.send(JSON.stringify({ type: 'terminal_output', terminalId, data }));
+                }
+              },
+              onExit: (code) => {
+                if (ws.readyState === 1) {
+                  ws.send(JSON.stringify({ type: 'terminal_exit', terminalId, code }));
+                }
+              }
+            })
+            .catch((err) => {
+              if (ws.readyState === 1) {
+                ws.send(JSON.stringify({ type: 'terminal_output', terminalId, data: `\r\n\x1b[31m⛔ Ошибка удалённого терминала Anxdevkit: ${err.message}\x1b[0m\r\n` }));
+                ws.send(JSON.stringify({ type: 'terminal_exit', terminalId, code: 1 }));
+              }
+            });
+          return;
+        }
+
         let effectiveCwd = cwd || os.homedir();
         if (!ws.user.isSuperAdmin) {
-          const allowedRoots = getAllowedProjectPathsForUser(ws.user);
+          const allowedRoots = getAllowedProjectPathsForUser(ws.user, 'local');
           if (!cwd || !isPathAllowedForUser(ws.user, cwd, allowedRoots)) {
             effectiveCwd = allowedRoots[0] || '';
           }

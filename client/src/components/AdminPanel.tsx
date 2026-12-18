@@ -30,9 +30,11 @@ import {
   Settings2,
   AlertTriangle,
   KeyRound,
+  Server,
   Webhook
 } from 'lucide-react';
 import { AccountsManager } from './AccountsManager.tsx';
+import { ServersAdminTab } from './ServersAdminTab.tsx';
 import { ApiGatewayPanel } from './ApiGatewayPanel.tsx';
 import { BrandOrbitalLogo } from './BrandOrbitalLogo.tsx';
 import {
@@ -71,7 +73,7 @@ import {
 } from '../services/api.ts';
 import { TokenStatsPanel } from './TokenStatsPanel.tsx';
 
-type AdminTab = 'users' | 'accounts' | 'gateway' | 'sessions' | 'stats' | 'audit';
+type AdminTab = 'users' | 'accounts' | 'servers' | 'gateway' | 'sessions' | 'stats' | 'audit';
 
 interface AdminPanelProps {
   initialTab?: AdminTab;
@@ -686,6 +688,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               {[
                 { id: 'users' as AdminTab, label: 'Пользователи', icon: Users, badge: users.length },
                 { id: 'accounts' as AdminTab, label: 'Аккаунты', icon: KeyRound },
+                { id: 'servers' as AdminTab, label: 'Серверы', icon: Server },
                 { id: 'gateway' as AdminTab, label: 'API-шлюз', icon: Webhook },
                 { id: 'sessions' as AdminTab, label: 'Сессии', icon: Activity, badge: webSessions.length + runningAgents.length },
                 { id: 'stats' as AdminTab, label: 'Статистика', icon: BarChart3 },
@@ -934,6 +937,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {activeTab === 'accounts' && (
             <AccountsManager onAccountActivated={() => onAccountActivated?.()} />
           )}
+
+          {/* ==================== TAB 1b2: REMOTE SERVERS ==================== */}
+          {activeTab === 'servers' && <ServersAdminTab />}
 
           {/* ==================== TAB 1c: AI GATEWAY ==================== */}
           {activeTab === 'gateway' && <ApiGatewayPanel />}

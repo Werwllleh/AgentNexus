@@ -27,7 +27,14 @@ import {
   UserProfileData,
   QueuedTurn,
   EngineAccount,
-  EngineAccountAuthSession
+  EngineAccountAuthSession,
+  RemoteServer,
+  AccessibleServer,
+  ProbeHostKeyResult,
+  RemoteProxyAuditEvent,
+  RemoteProxyMode,
+  RemoteProxyPolicy,
+  SecurityPostureReport
 } from '../types.ts';
 import { networkActivity } from './networkActivity.ts';
 
@@ -453,83 +460,98 @@ export async function fetchEngines(refresh = false, context: 'chat' | 'projects'
   return request(`/api/engines?${params.toString()}`);
 }
 
-// File Explorer & Project Picker API
-export async function browseFs(dirPath?: string): Promise<FsBrowseResponse> {
-  const query = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
-  return request(`/api/fs/browse${query}`);
+// File Explorer & Project Picker API (local & remote Anxdevkit parity)
+function appendServerParam(qs: string, serverId?: string | null): string {
+  if (!serverId || serverId === 'local') return qs;
+  const sep = qs.includes('?') ? '&' : '?';
+  return `${qs}${sep}serverId=${encodeURIComponent(serverId)}`;
 }
 
-export async function fetchFileContent(filePath: string): Promise<FileContentResponse> {
-  return request(`/api/fs/file?path=${encodeURIComponent(filePath)}`);
+export async function browseFs(dirPath?: string, serverId?: string | null): Promise<FsBrowseResponse> {
+  const base = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
+  return request(`/api/fs/browse${appendServerParam(base, serverId)}`);
 }
 
-export function buildRawProjectFileUrl(filePath: string, download = false): string {
+export async function fetchFileContent(filePath: string, serverId?: string | null): Promise<FileContentResponse> {
+  const q = `?path=${encodeURIComponent(filePath)}`;
+  return request(`/api/fs/file${appendServerParam(q, serverId)}`);
+}
+
+export function buildRawProjectFileUrl(filePath: string, download = false, serverId?: string | null): string {
   const dl = download ? '&download=1' : '';
-  return `${BASE_URL}/api/fs/raw?path=${encodeURIComponent(filePath)}${dl}`;
+  const srv = serverId && serverId !== 'local' ? `&serverId=${encodeURIComponent(serverId)}` : '';
+  return `${BASE_URL}/api/fs/raw?path=${encodeURIComponent(filePath)}${dl}${srv}`;
 }
 
 export async function uploadProjectFile(
   dirPath: string,
   name: string,
-  dataBase64: string
+  dataBase64: string,
+  serverId?: string | null
 ): Promise<{ success: boolean; file: { name: string; path: string; size: number } }> {
   return request('/api/fs/upload', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ dirPath, name, dataBase64 }),
+    body: JSON.stringify({ dirPath, name, dataBase64, ...(serverId && serverId !== 'local' ? { serverId } : {}) }),
   });
 }
 
 export async function moveProjectEntry(
   sourcePath: string,
-  targetDirPath: string
+  targetDirPath: string,
+  serverId?: string | null
 ): Promise<{ success: boolean; moved: boolean; from: string; to: string; name: string }> {
   return request('/api/fs/move', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sourcePath, targetDirPath }),
+    body: JSON.stringify({ sourcePath, targetDirPath, ...(serverId && serverId !== 'local' ? { serverId } : {}) }),
   });
 }
 
 export async function deleteProjectFile(
-  filePath: string
+  filePath: string,
+  serverId?: string | null
 ): Promise<{ success: boolean; deleted: boolean; path: string; name: string }> {
-  return request(`/api/fs/file?path=${encodeURIComponent(filePath)}`, {
+  const q = `?path=${encodeURIComponent(filePath)}`;
+  return request(`/api/fs/file${appendServerParam(q, serverId)}`, {
     method: 'DELETE',
   });
 }
 
 export async function saveProjectFile(
   filePath: string,
-  content: string
+  content: string,
+  serverId?: string | null
 ): Promise<{ success: boolean; saved: boolean; path: string; name: string; size: number }> {
   return request('/api/fs/file', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: filePath, content }),
+    body: JSON.stringify({ path: filePath, content, ...(serverId && serverId !== 'local' ? { serverId } : {}) }),
   });
 }
 
 export async function createProjectEntry(
   dirPath: string,
   name: string,
-  isDirectory = false
+  isDirectory = false,
+  serverId?: string | null
 ): Promise<{ success: boolean; created: boolean; path: string; name: string; isDirectory: boolean }> {
   return request('/api/fs/create', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ dirPath, name, isDirectory }),
+    body: JSON.stringify({ dirPath, name, isDirectory, ...(serverId && serverId !== 'local' ? { serverId } : {}) }),
   });
 }
 
 export async function renameProjectEntry(
   sourcePath: string,
-  newName: string
+  newName: string,
+  serverId?: string | null
 ): Promise<{ success: boolean; renamed: boolean; from: string; to: string; name: string }> {
   return request('/api/fs/rename', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sourcePath, newName }),
+    body: JSON.stringify({ sourcePath, newName, ...(serverId && serverId !== 'local' ? { serverId } : {}) }),
   });
 }
 
@@ -543,11 +565,13 @@ export interface ProjectSearchFileItem {
 export async function searchProjectFilesApi(
   projectPath: string,
   q = '',
-  limit = 40
+  limit = 40,
+  serverId?: string | null
 ): Promise<ProjectSearchFileItem[]> {
   try {
+    const qs = `?path=${encodeURIComponent(projectPath)}&q=${encodeURIComponent(q)}&limit=${limit}`;
     const res = await request(
-      `/api/fs/search?path=${encodeURIComponent(projectPath)}&q=${encodeURIComponent(q)}&limit=${limit}`,
+      `/api/fs/search${appendServerParam(qs, serverId)}`,
       {},
       { silent: true }
     );
@@ -568,11 +592,13 @@ export interface ProjectGrepMatch {
 export async function grepProjectCodeApi(
   projectPath: string,
   q: string,
-  limit = 60
+  limit = 60,
+  serverId?: string | null
 ): Promise<ProjectGrepMatch[]> {
   try {
+    const qs = `?path=${encodeURIComponent(projectPath)}&q=${encodeURIComponent(q)}&limit=${limit}`;
     const res = await request(
-      `/api/fs/grep?path=${encodeURIComponent(projectPath)}&q=${encodeURIComponent(q)}&limit=${limit}`,
+      `/api/fs/grep${appendServerParam(qs, serverId)}`,
       {},
       { silent: true }
     );
@@ -584,21 +610,22 @@ export async function grepProjectCodeApi(
 
 export async function fetchGitFileDiff(
   projectPath: string,
-  file: string
+  file: string,
+  serverId?: string | null
 ): Promise<{ file: string; diff: string }> {
-  return request(
-    `/api/fs/git-diff-file?path=${encodeURIComponent(projectPath)}&file=${encodeURIComponent(file)}`
-  );
+  const qs = `?path=${encodeURIComponent(projectPath)}&file=${encodeURIComponent(file)}`;
+  return request(`/api/fs/git-diff-file${appendServerParam(qs, serverId)}`);
 }
 
 export async function checkoutGitFile(
   projectPath: string,
-  file: string
+  file: string,
+  serverId?: string | null
 ): Promise<{ success: boolean; reverted: boolean; file: string }> {
   return request('/api/git/checkout-file', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: projectPath, file }),
+    body: JSON.stringify({ path: projectPath, file, ...(serverId && serverId !== 'local' ? { serverId } : {}) }),
   });
 }
 
@@ -617,10 +644,10 @@ export interface Pm2ProcessInfo {
   belongsToProject: boolean;
 }
 
-export async function fetchPm2Processes(projectId?: string | null): Promise<Pm2ProcessInfo[]> {
+export async function fetchPm2Processes(projectId?: string | null, serverId?: string | null): Promise<Pm2ProcessInfo[]> {
   try {
-    const q = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
-    const res = await request(`/api/pm2/processes${q}`, {}, { silent: true });
+    const base = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+    const res = await request(`/api/pm2/processes${appendServerParam(base, serverId)}`, {}, { silent: true });
     return Array.isArray(res?.processes) ? res.processes : [];
   } catch {
     return [];
@@ -629,18 +656,21 @@ export async function fetchPm2Processes(projectId?: string | null): Promise<Pm2P
 
 export async function fetchPm2Logs(
   name: string,
-  lines = 120
+  lines = 120,
+  serverId?: string | null
 ): Promise<{ name: string; status: string; outLines: string[]; errLines: string[] }> {
-  return request(`/api/pm2/logs?name=${encodeURIComponent(name)}&lines=${lines}`);
+  const qs = `?name=${encodeURIComponent(name)}&lines=${lines}`;
+  return request(`/api/pm2/logs${appendServerParam(qs, serverId)}`);
 }
 
 export async function restartPm2ProcessApi(
-  name: string
+  name: string,
+  serverId?: string | null
 ): Promise<{ success: boolean; name?: string; error?: string; isSelfHost?: boolean }> {
   return request('/api/pm2/restart', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, ...(serverId && serverId !== 'local' ? { serverId } : {}) }),
   });
 }
 
@@ -718,31 +748,32 @@ export async function transcribeVoiceAudioApi(
   });
 }
 
-export async function fetchGitStatus(projectPath: string): Promise<GitStatusResponse> {
-  return request(`/api/fs/git-status?path=${encodeURIComponent(projectPath)}`);
+export async function fetchGitStatus(projectPath: string, serverId?: string | null): Promise<GitStatusResponse> {
+  const qs = `?path=${encodeURIComponent(projectPath)}`;
+  return request(`/api/fs/git-status${appendServerParam(qs, serverId)}`);
 }
 
-export async function gitCommit(projectPath: string, message: string, stageAll = true): Promise<{ success: boolean; output: string }> {
+export async function gitCommit(projectPath: string, message: string, stageAll = true, serverId?: string | null): Promise<{ success: boolean; output: string }> {
   return request('/api/git/commit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: projectPath, message, stageAll }),
+    body: JSON.stringify({ path: projectPath, message, stageAll, ...(serverId && serverId !== 'local' ? { serverId } : {}) }),
   });
 }
 
-export async function gitPush(projectPath: string, remote = 'origin'): Promise<{ success: boolean; output: string; branch: string }> {
+export async function gitPush(projectPath: string, remote = 'origin', serverId?: string | null): Promise<{ success: boolean; output: string; branch: string }> {
   return request('/api/git/push', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: projectPath, remote }),
+    body: JSON.stringify({ path: projectPath, remote, ...(serverId && serverId !== 'local' ? { serverId } : {}) }),
   });
 }
 
-export async function gitDiscard(projectPath: string): Promise<{ success: boolean }> {
+export async function gitDiscard(projectPath: string, serverId?: string | null): Promise<{ success: boolean }> {
   return request('/api/git/discard', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: projectPath }),
+    body: JSON.stringify({ path: projectPath, ...(serverId && serverId !== 'local' ? { serverId } : {}) }),
   });
 }
 
@@ -751,12 +782,17 @@ export async function addProjectFolder(data: {
   name?: string;
   description?: string;
   category?: string;
+  serverId?: string;
 }): Promise<{ success: boolean; project: Project }> {
   return request('/api/projects/add-folder', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
+}
+
+export async function deleteRemoteProjectApi(projectId: string): Promise<{ success: boolean }> {
+  return request(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
 }
 
 // Versioning & Update Center API
@@ -806,10 +842,10 @@ export async function fetchHealthInfo(): Promise<{
   }
 }
 
-export async function fetchDevPorts(projectId?: string | null): Promise<DevPortInfo[]> {
+export async function fetchDevPorts(projectId?: string | null, serverId?: string | null): Promise<DevPortInfo[]> {
   try {
-    const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
-    const res = await request(`/api/system/dev-ports${query}`);
+    const base = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+    const res = await request(`/api/system/dev-ports${appendServerParam(base, serverId)}`);
     return res.ports || [];
   } catch (err) {
     console.warn('Failed to fetch dev ports:', err);
@@ -817,14 +853,153 @@ export async function fetchDevPorts(projectId?: string | null): Promise<DevPortI
   }
 }
 
-export async function fetchSystemMetrics(force = false): Promise<SystemMetrics | null> {
+export async function fetchSystemMetrics(force = false, serverId?: string | null): Promise<SystemMetrics | null> {
   try {
-    const res = await request(`/api/system/metrics${force ? '?force=true' : ''}`);
+    const base = force ? '?force=true' : '';
+    const res = await request(`/api/system/metrics${appendServerParam(base, serverId)}`);
     return res.metrics || null;
   } catch (err) {
     console.warn('Failed to fetch system metrics:', err);
     return null;
   }
+}
+
+// =========================================================================
+// Remote Servers & Anxdevkit API
+// =========================================================================
+export async function fetchAccessibleServers(): Promise<AccessibleServer[]> {
+  try {
+    const res = await request('/api/servers/accessible', {}, { silent: true });
+    return Array.isArray(res?.servers) ? res.servers : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAdminServers(): Promise<{
+  servers: RemoteServer[];
+  vaultStatus: { ready: boolean; keyVersion: number; keySource: string };
+  proxyPolicyLabels: Record<string, string>;
+  hasGlobalUpstreamProxy: boolean;
+}> {
+  return request('/api/admin/servers');
+}
+
+export async function probeAdminServerHostKey(host: string, port = 22): Promise<{ success: boolean; probe: ProbeHostKeyResult }> {
+  return request('/api/admin/servers/probe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ host, port }),
+  });
+}
+
+export async function createAdminServer(payload: {
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: 'key' | 'password';
+  privateKey?: string;
+  passphrase?: string;
+  password?: string;
+  hostKeyFingerprint: string;
+  hostPublicKey: string;
+  remoteAppsDir?: string;
+  proxyMode: RemoteProxyMode;
+  proxyPolicy: RemoteProxyPolicy;
+  allowedDomains?: string[];
+  allowHttpPort80?: boolean;
+  allowPty?: boolean;
+  upstreamProxyUrl?: string;
+}): Promise<{ success: boolean; server: RemoteServer }> {
+  return request('/api/admin/servers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminServer(
+  id: string,
+  payload: {
+    name?: string;
+    remoteAppsDir?: string;
+    proxyMode?: RemoteProxyMode;
+    proxyPolicy?: RemoteProxyPolicy;
+    allowedDomains?: string[];
+    allowHttpPort80?: boolean;
+    allowPty?: boolean;
+    upstreamProxyUrl?: string;
+  }
+): Promise<{ success: boolean; server: RemoteServer }> {
+  return request(`/api/admin/servers/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function installAdminServerDevkit(
+  id: string,
+  purgeBootstrapPassword = true
+): Promise<{ success: boolean; server: RemoteServer; logs: Array<{ ts: number; text: string }> }> {
+  return request(`/api/admin/servers/${encodeURIComponent(id)}/install-devkit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ purgeBootstrapPassword }),
+  });
+}
+
+export async function testAdminServer(
+  id: string
+): Promise<{ ok: boolean; latencyMs: number; server: RemoteServer; info: Record<string, any> }> {
+  return request(`/api/admin/servers/${encodeURIComponent(id)}/test`, { method: 'POST' });
+}
+
+export async function disconnectAdminServer(id: string): Promise<{ success: boolean; server: RemoteServer }> {
+  return request(`/api/admin/servers/${encodeURIComponent(id)}/disconnect`, { method: 'POST' });
+}
+
+export async function revokeAdminServer(
+  id: string,
+  options: { uninstallRemote?: boolean; deleteRecord?: boolean } = {}
+): Promise<{ success: boolean; revoked?: boolean; deleted?: boolean; remoteUninstalled: boolean; server?: RemoteServer }> {
+  return request(`/api/admin/servers/${encodeURIComponent(id)}/revoke`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+  });
+}
+
+export async function deleteAdminServer(id: string): Promise<{ success: boolean; deleted: boolean; remoteUninstalled: boolean }> {
+  return request(`/api/admin/servers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function fetchAdminServerProxyAudit(
+  id: string,
+  limit = 80
+): Promise<{ events: RemoteProxyAuditEvent[]; activeGrants: any[] }> {
+  return request(`/api/admin/servers/${encodeURIComponent(id)}/proxy-audit?limit=${limit}`);
+}
+
+export async function fetchLocalSecurityPosture(): Promise<{ success: boolean; report: SecurityPostureReport }> {
+  return request('/api/admin/security-posture/local');
+}
+
+export async function acceptLocalSecurityBaseline(): Promise<{ success: boolean; report: SecurityPostureReport }> {
+  return request('/api/admin/security-posture/local/accept-baseline', { method: 'POST' });
+}
+
+export async function runRemoteServerSecurityAudit(
+  id: string
+): Promise<{ success: boolean; report: SecurityPostureReport; server: RemoteServer }> {
+  return request(`/api/admin/servers/${encodeURIComponent(id)}/security-audit`, { method: 'POST' });
+}
+
+export async function acceptRemoteServerKeysBaseline(
+  id: string
+): Promise<{ success: boolean; report: SecurityPostureReport; server: RemoteServer }> {
+  return request(`/api/admin/servers/${encodeURIComponent(id)}/accept-keys-baseline`, { method: 'POST' });
 }
 
 export async function uploadChatFiles(

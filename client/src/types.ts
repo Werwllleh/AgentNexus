@@ -2,6 +2,12 @@ export interface Project {
   id: string;
   name: string;
   path: string;
+  serverId?: string;
+  isRemote?: boolean;
+  serverName?: string;
+  serverHost?: string;
+  serverStatus?: string;
+  serverRevoked?: boolean;
   description?: string;
   category?: string;
   gitBranch: string | null;
@@ -27,7 +33,7 @@ export interface ProjectMismatchInfo {
 }
 
 export type AppMode = 'projects' | 'chat' | 'admin' | 'profile';
-export type AdminTab = 'users' | 'accounts' | 'gateway' | 'sessions' | 'stats' | 'audit';
+export type AdminTab = 'users' | 'accounts' | 'servers' | 'gateway' | 'sessions' | 'stats' | 'audit';
 export type MeTab = 'profile' | AdminTab;
 
 export interface DraftAttachmentMeta {
@@ -676,4 +682,148 @@ export interface EngineAccountAuthSession {
   authUrl?: string | null;
   output: string;
   manualCommand?: string | null;
+}
+
+export type RemoteProxyMode = 'direct' | 'upstream_proxy';
+export type RemoteProxyPolicy = 'strict_ai' | 'ai_plus_dev' | 'custom' | 'all_https';
+
+export interface RemoteServerOsInfo {
+  hostname?: string;
+  osPretty?: string;
+  platform?: string;
+  arch?: string;
+  nodeVersion?: string;
+  homeDir?: string;
+}
+
+export interface RemoteServer {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: 'key' | 'password' | 'dedicated_key';
+  keyFingerprint: string | null;
+  hasPassphrase: boolean;
+  bootstrapPasswordPurged: boolean;
+  hasStoredPassword: boolean;
+  hasDedicatedKey: boolean;
+  hasUpstreamProxyUrl: boolean;
+  hostKeyFingerprint: string;
+  devkitStatus: 'pending' | 'installing' | 'installed' | 'error' | 'revoked';
+  devkitVersion: string | null;
+  devkitHash: string | null;
+  remoteAppsDir: string | null;
+  proxyMode: RemoteProxyMode;
+  proxyPolicy: RemoteProxyPolicy;
+  proxyPolicyLabel: string;
+  allowedDomains: string[];
+  allowHttpPort80: boolean;
+  allowPty: boolean;
+  isRevoked: boolean;
+  isConnected: boolean;
+  reverseTunnelPort: number | null;
+  activeProxyGrants: number;
+  projectCount: number;
+  lastSeenAt: number | null;
+  lastLatencyMs: number | null;
+  lastError: string | null;
+  osInfo: RemoteServerOsInfo | null;
+  securityRiskLevel?: 'ok' | 'warning' | 'critical' | 'unknown';
+  lastSecurityAuditAt?: number | null;
+  hasKeysBaseline?: boolean;
+  securityAudit?: SecurityPostureReport | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AuthorizedKeyEntry {
+  fingerprint: string;
+  type: string;
+  comment: string;
+  isRestricted: boolean;
+  isAnxdevkit: boolean;
+}
+
+export interface SecurityPostureFinding {
+  id: string;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  detail: string;
+}
+
+export interface SecurityPostureReport {
+  hostname?: string;
+  username?: string;
+  checkedAt: number;
+  riskLevel: 'ok' | 'warning' | 'critical';
+  qga: {
+    status: 'protected' | 'restricted' | 'inactive_unmasked' | 'vulnerable';
+    summary: string;
+    active: boolean;
+    installed: boolean;
+    enabledState: string;
+    virtioPortPresent: boolean;
+    allowedRpcs: string[] | null;
+    blockedRpcs: string[];
+  };
+  authorizedKeys: {
+    hash: string;
+    count: number;
+    entries: AuthorizedKeyEntry[];
+    hasBaseline: boolean;
+    baselineAcceptedAt: number | null;
+    driftDetected: boolean;
+    addedKeys: AuthorizedKeyEntry[];
+    removedKeys: string[];
+  };
+  sshd: {
+    port: string;
+    permitRootLogin: string;
+    passwordAuthentication: string;
+    pubkeyAuthentication: string;
+    authorizedKeysFile: string;
+  };
+  findings: SecurityPostureFinding[];
+  hardeningCommands: {
+    maskQga: string;
+    purgeQga: string;
+    restrictQgaAllowlist: string;
+    hardenSshd: string;
+  };
+}
+
+export interface AccessibleServer {
+  id: string;
+  name: string;
+  host: string;
+  devkitStatus: string;
+  remoteAppsDir: string | null;
+  allowPty: boolean;
+  isRevoked: boolean;
+}
+
+export interface ProbeHostKeyResult {
+  host: string;
+  resolvedIp: string;
+  port: number;
+  algorithm: string;
+  hostKeyFingerprint: string;
+  hostPublicKey: string;
+}
+
+export interface RemoteProxyAuditEvent {
+  id: number;
+  serverId: string;
+  conversationId: string | null;
+  turnId: string | null;
+  protocol: string;
+  targetHost: string;
+  targetPort: number;
+  resolvedIp: string | null;
+  action: 'allow' | 'deny';
+  reason: string | null;
+  bytesIn: number;
+  bytesOut: number;
+  createdAt: number;
 }

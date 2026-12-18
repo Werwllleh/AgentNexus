@@ -23,6 +23,8 @@ import {
   isSensitivePath
 } from './rbac.js';
 import { telegramBot } from './telegramBot.js';
+import { anxdevkitIpcHub } from './anxdevkitIpcHub.js';
+import { remoteServerManager } from './remoteServerManager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -227,11 +229,60 @@ function inspectToolCallSecurity(session, toolName, toolParams) {
   const cmd = toolParams?.CommandLine || toolParams?.command || '';
 
   // 1. Always inspect shell commands with base guardrail
-  if ((toolName === 'run_command' || toolName === 'Bash') && cmd) {
+  if ((toolName === 'run_command' || toolName === 'Bash' || String(toolName || '').includes('anxdevkit_run_command')) && cmd) {
     const baseCheck = validateToolCommand(cmd);
     if (!baseCheck.safe) {
       return { safe: false, category: 'dangerous_tool_command', reason: baseCheck.reason, snippet: cmd };
     }
+  }
+
+  // 1.2 Remote Server (Anxdevkit) Isolation Guard:
+  // Remote projects run agy inside an empty shadow workspace on Server A with PreToolUse hooks.
+  // Any local tool trying to access files/commands outside the empty shadow workspace is IMMEDIATELY killed!
+  if (session.isRemoteProject) {
+    const lowerTool = String(toolName || '').toLowerCase();
+    const isMcpRemoteTool = lowerTool.includes('anxdevkit_') || lowerTool.startsWith('mcp_') || lowerTool.startsWith('mcp__');
+    const isSafeCognitive = ['ask_question', 'update_steps', 'search_web', 'read_url_content', 'todo_write'].includes(lowerTool);
+
+    if (isMcpRemoteTool) {
+      if (
+        session.readOnlyMode &&
+        /(write_file|edit_file|delete_file|run_command)/i.test(lowerTool)
+      ) {
+        return {
+          safe: false,
+          category: 'readonly_policy_violation',
+          reason: `Режим наблюдателя (Read-Only): удалённый инструмент "${toolName}" запрещён.`,
+          snippet: `${toolName}: ${JSON.stringify(toolParams || {}).slice(0, 200)}`
+        };
+      }
+      return { safe: true };
+    }
+
+    if (!isSafeCognitive) {
+      // If a local FS/shell tool ever targets outside shadowDir, hard-kill immediately!
+      const candidatePaths = extractCandidatePaths(toolParams);
+      for (const p of candidatePaths) {
+        const resolved = path.isAbsolute(p) ? p : path.resolve(session.shadowDir || session.projectPath, p);
+        if (!session.shadowDir || !isInsideDirStrict(resolved, session.shadowDir)) {
+          return {
+            safe: false,
+            category: 'remote_escape_attempt',
+            reason: `Попытка доступа к локальной ФС панели (${p}) из удалённой сессии Anxdevkit заблокирована.`,
+            snippet: `${toolName}: ${resolved}`
+          };
+        }
+      }
+      if (lowerTool === 'run_command' || lowerTool === 'bash') {
+        return {
+          safe: false,
+          category: 'remote_escape_attempt',
+          reason: 'Локальный запуск команд на сервере панели запрещён для удалённого проекта (используйте anxdevkit_run_command).',
+          snippet: `${toolName}: ${String(cmd).slice(0, 200)}`
+        };
+      }
+    }
+    return { safe: true };
   }
 
   // 1.5 Cross-Project Boundary Guard (Level 2): stops mutating files/commands inside a DIFFERENT project's directory
@@ -522,6 +573,8 @@ export function enqueueTurn({
   projectName = null,
   projectDescription = '',
   projectPath,
+  serverId = 'local',
+  serverName = null,
   allProjects = [],
   forceCurrentProject = false,
   conversationId,
@@ -587,6 +640,8 @@ export function enqueueTurn({
     projectName: projectName || projectId,
     projectDescription,
     projectPath,
+    serverId: serverId || 'local',
+    serverName: serverName || null,
     allProjects: Array.isArray(allProjects) ? allProjects : [],
     forceCurrentProject: Boolean(forceCurrentProject),
     prompt: rawPrompt,
@@ -692,6 +747,8 @@ export async function runNextQueuedTurn(conversationId) {
       projectName: nextItem.projectName,
       projectDescription: nextItem.projectDescription,
       projectPath: nextItem.projectPath,
+      serverId: nextItem.serverId || 'local',
+      serverName: nextItem.serverName || null,
       allProjects: nextItem.allProjects,
       forceCurrentProject: nextItem.forceCurrentProject,
       conversationId: nextItem.conversationId,
@@ -771,6 +828,25 @@ function clearSessionTimers(session) {
     clearTimeout(session.forceKillTimer);
     session.forceKillTimer = null;
   }
+  if (typeof session.remoteCleanup === 'function') {
+    try {
+      session.remoteCleanup();
+    } catch {}
+    session.remoteCleanup = null;
+  }
+}
+
+export function stopSessionsForServer(serverId) {
+  const sid = String(serverId || '');
+  let stopped = 0;
+  for (const [convId, sess] of Array.from(activeSessions.entries())) {
+    if (sess.serverId === sid) {
+      stopSession(convId, { reason: 'server_revoked' });
+      stopped++;
+    }
+  }
+  anxdevkitIpcHub.revokeAllForServer(sid);
+  return stopped;
 }
 
 function terminateChildProcess(session) {
@@ -1060,6 +1136,8 @@ export async function startTurn({
   projectName = null,
   projectDescription = '',
   projectPath,
+  serverId = 'local',
+  serverName = null,
   allProjects = [],
   forceCurrentProject = false,
   conversationId,
@@ -1081,6 +1159,8 @@ export async function startTurn({
       projectName,
       projectDescription,
       projectPath,
+      serverId,
+      serverName,
       allProjects,
       forceCurrentProject,
       conversationId,
@@ -1242,6 +1322,26 @@ export async function startTurn({
     throw capErr;
   }
 
+  const effectiveServerId = serverId || 'local';
+  const isRemoteProject = effectiveServerId !== 'local' && projectId !== 'chat-general';
+  let resolvedServerName = serverName || null;
+  if (isRemoteProject) {
+    const remoteSrv = remoteServerManager.getServer(effectiveServerId);
+    if (!remoteSrv) {
+      throw new Error('Удалённый сервер проекта не найден');
+    }
+    if (remoteSrv.isRevoked) {
+      throw new Error(`Удалённый сервер "${remoteSrv.name}" отозван (Kill-Switch). Выполнение сессий заблокировано.`);
+    }
+    if (remoteSrv.devkitStatus !== 'installed') {
+      throw new Error(`На сервере "${remoteSrv.name}" не установлен Anxdevkit (статус: ${remoteSrv.devkitStatus}). Установите Anxdevkit в Настройки → Серверы.`);
+    }
+    resolvedServerName = remoteSrv.name;
+    if ((engine || 'gemini') !== 'gemini') {
+      throw new Error('Для удалённых серверов (Anxdevkit) на данном этапе поддерживается движок Gemini Antigravity (agy).');
+    }
+  }
+
   const engineInstance = engineRegistry.get(engine || 'gemini');
   if (!engineInstance.isAvailable()) {
     const reason = typeof engineInstance.getUnavailableReason === 'function'
@@ -1392,32 +1492,59 @@ export async function startTurn({
     });
   }
 
-  // Isolated per-user directory for sandboxed AI Chat
-  let effectivePath = (existing?.worktree_path && fs.existsSync(existing.worktree_path))
+  // Isolated per-user directory for sandboxed AI Chat OR remote Anxdevkit shadow workspace
+  let effectivePath = !isRemoteProject && existing?.worktree_path && fs.existsSync(existing.worktree_path)
     ? existing.worktree_path
     : projectPath;
   if (chatSandboxed && personalChatSandboxDir) {
     effectivePath = personalChatSandboxDir;
   }
 
-  console.log(`[Session] Spawning ${engineInstance.name} (${engineInstance.id} / ${effectiveModel}) for user ${actorUserId} project ${projectId} in ${effectivePath}${chatSandboxed ? ' [CHAT_SANDBOX]' : ''}${readOnlyMode ? ' [READ_ONLY]' : ''}${existing?.worktree_branch ? ` (worktree: ${existing.worktree_branch})` : ''}${hasSecret ? ' [secret attached]' : ''}`);
+  let remoteTurnCtx = null;
+  if (isRemoteProject) {
+    const remoteWorkingPath = existing?.worktree_path || projectPath;
+    remoteTurnCtx = await anxdevkitIpcHub.prepareRemoteTurn({
+      serverId: effectiveServerId,
+      serverName: resolvedServerName,
+      projectId,
+      projectName: projectName || projectId,
+      remoteProjectPath: remoteWorkingPath,
+      conversationId: actualConversationId,
+      readOnlyMode
+    });
+    effectivePath = remoteTurnCtx.shadowDir;
+    const remoteDirective =
+      `[SYSTEM REMOTE SERVER ANXDEVKIT DIRECTIVE: You are working on project "${projectName || projectId}" located on REMOTE SERVER "${resolvedServerName}" at "${remoteWorkingPath}". ` +
+      `Your local working directory is an empty shadow workspace on the panel server. ` +
+      `NEVER call local read_file/write_file/edit_file/run_command/list_dir — they are blocked by PreToolUse hooks. ` +
+      `ALWAYS use the anxdevkit_* MCP tools (anxdevkit_list_dir, anxdevkit_find_files, anxdevkit_grep, anxdevkit_read_file, anxdevkit_write_file, anxdevkit_edit_file, anxdevkit_delete_file, anxdevkit_run_command, anxdevkit_git_status, anxdevkit_git_diff) to work on the remote server.]\n\n`;
+    effectivePrompt = `${remoteDirective}${effectivePrompt}`;
+  }
 
-  const child = engineInstance.spawnProcess({
-    projectPath: effectivePath,
-    prompt: effectivePrompt,
-    mode: effectiveMode,
-    effort,
-    model: effectiveModel,
-    plannerModel: effectivePlannerModel,
-    executorModel: effectiveExecutorModel,
-    resumeId: safeResumeId,
-    history: previousMessages,
-    redactLogs: hasSecret,
-    chatSandboxed,
-    readOnlyMode,
-    envOverrides: activeAccountCtx?.envOverrides || null,
-    apiKeyOverride: activeAccountCtx?.apiKeyOverride || null
-  });
+  console.log(`[Session] Spawning ${engineInstance.name} (${engineInstance.id} / ${effectiveModel}) for user ${actorUserId} project ${projectId} in ${effectivePath}${isRemoteProject ? ` [REMOTE:${resolvedServerName}]` : ''}${chatSandboxed ? ' [CHAT_SANDBOX]' : ''}${readOnlyMode ? ' [READ_ONLY]' : ''}${existing?.worktree_branch ? ` (worktree: ${existing.worktree_branch})` : ''}${hasSecret ? ' [secret attached]' : ''}`);
+
+  let child;
+  try {
+    child = engineInstance.spawnProcess({
+      projectPath: effectivePath,
+      prompt: effectivePrompt,
+      mode: effectiveMode,
+      effort,
+      model: effectiveModel,
+      plannerModel: effectivePlannerModel,
+      executorModel: effectiveExecutorModel,
+      resumeId: safeResumeId,
+      history: previousMessages,
+      redactLogs: hasSecret,
+      chatSandboxed,
+      readOnlyMode,
+      envOverrides: activeAccountCtx?.envOverrides || null,
+      apiKeyOverride: activeAccountCtx?.apiKeyOverride || null
+    });
+  } catch (spawnErr) {
+    remoteTurnCtx?.cleanup?.();
+    throw spawnErr;
+  }
 
   let lastDbSaveTime = 0;
   const sessionData = {
@@ -1425,6 +1552,11 @@ export async function startTurn({
     projectId,
     projectName: projectName || projectId,
     projectPath: effectivePath,
+    serverId: effectiveServerId,
+    serverName: resolvedServerName,
+    isRemoteProject,
+    shadowDir: remoteTurnCtx?.shadowDir || null,
+    remoteCleanup: remoteTurnCtx?.cleanup || null,
     allProjects: Array.isArray(allProjects) ? allProjects : [],
     forceCurrentProject: Boolean(forceCurrentProject),
     allowedProjectPaths: allowedProjectPaths || [effectivePath],

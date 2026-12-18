@@ -236,10 +236,85 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS remote_servers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 22,
+    username TEXT NOT NULL,
+    auth_type TEXT NOT NULL DEFAULT 'key',
+    key_fingerprint TEXT,
+    has_passphrase INTEGER NOT NULL DEFAULT 0,
+    bootstrap_password_purged INTEGER NOT NULL DEFAULT 0,
+    host_key_fingerprint TEXT NOT NULL,
+    host_public_key TEXT NOT NULL,
+    control_public_key TEXT,
+    devkit_status TEXT NOT NULL DEFAULT 'pending',
+    devkit_version TEXT,
+    devkit_hash TEXT,
+    devkit_install_dir TEXT NOT NULL DEFAULT '~/.anx-devkit',
+    remote_apps_dir TEXT,
+    proxy_mode TEXT NOT NULL DEFAULT 'direct',
+    proxy_policy TEXT NOT NULL DEFAULT 'ai_plus_dev',
+    allowed_domains_json TEXT NOT NULL DEFAULT '[]',
+    allow_http_port80 INTEGER NOT NULL DEFAULT 0,
+    allow_pty INTEGER NOT NULL DEFAULT 1,
+    is_revoked INTEGER NOT NULL DEFAULT 0,
+    last_seen_at INTEGER,
+    last_latency_ms INTEGER,
+    last_error TEXT,
+    os_info_json TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS remote_server_secrets (
+    server_id TEXT NOT NULL,
+    secret_type TEXT NOT NULL,
+    key_version INTEGER NOT NULL DEFAULT 1,
+    salt_hex TEXT NOT NULL,
+    iv_hex TEXT NOT NULL,
+    tag_hex TEXT NOT NULL,
+    ciphertext_hex TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (server_id, secret_type)
+  );
+
+  CREATE TABLE IF NOT EXISTS remote_projects (
+    id TEXT PRIMARY KEY,
+    server_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'remote',
+    git_branch TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS remote_proxy_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id TEXT NOT NULL,
+    conversation_id TEXT,
+    turn_id TEXT,
+    protocol TEXT NOT NULL DEFAULT 'CONNECT',
+    target_host TEXT NOT NULL,
+    target_port INTEGER NOT NULL,
+    resolved_ip TEXT,
+    action TEXT NOT NULL,
+    reason TEXT,
+    bytes_in INTEGER NOT NULL DEFAULT 0,
+    bytes_out INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_saved_prompts_user ON saved_prompts(user_id);
   CREATE INDEX IF NOT EXISTS idx_api_gateway_keys_hash ON api_gateway_keys(key_hash);
   CREATE INDEX IF NOT EXISTS idx_api_gateway_logs_key_ts ON api_gateway_logs(key_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_api_gateway_logs_ts ON api_gateway_logs(created_at);
+  CREATE INDEX IF NOT EXISTS idx_remote_projects_server ON remote_projects(server_id);
+  CREATE INDEX IF NOT EXISTS idx_remote_proxy_audit_server_ts ON remote_proxy_audit(server_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_remote_proxy_audit_ts ON remote_proxy_audit(created_at);
 
   CREATE INDEX IF NOT EXISTS idx_conversations_proj ON conversations(project_id);
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
@@ -362,6 +437,24 @@ try {
 try {
   db.exec('ALTER TABLE messages ADD COLUMN token_usage TEXT');
 } catch {}
+try {
+  db.exec("ALTER TABLE projects ADD COLUMN server_id TEXT NOT NULL DEFAULT 'local'");
+} catch {}
+try {
+  db.exec("ALTER TABLE conversations ADD COLUMN server_id TEXT NOT NULL DEFAULT 'local'");
+} catch {}
+try {
+  db.exec('ALTER TABLE remote_servers ADD COLUMN authorized_keys_baseline_json TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE remote_servers ADD COLUMN last_security_audit_json TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE remote_servers ADD COLUMN last_security_audit_at INTEGER');
+} catch {}
+try {
+  db.exec("ALTER TABLE remote_servers ADD COLUMN security_risk_level TEXT DEFAULT 'unknown'");
+} catch {}
 
 // Repository helpers
 export const dbRepo = {
@@ -400,13 +493,18 @@ export const dbRepo = {
     }
   },
   // Projects
-  upsertProject(id, name, projPath) {
+  upsertProject(id, name, projPath, serverId = 'local') {
     const existing = db.prepare('SELECT id FROM projects WHERE id = ?').get(id);
     const now = Date.now();
+    const effectiveServerId = serverId || 'local';
     if (!existing) {
-      db.prepare('INSERT INTO projects (id, name, path, created_at, last_activity) VALUES (?, ?, ?, ?, ?)').run(id, name, projPath, now, now);
+      db.prepare(
+        'INSERT INTO projects (id, name, path, server_id, created_at, last_activity) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(id, name, projPath, effectiveServerId, now, now);
     } else {
-      db.prepare('UPDATE projects SET name = ?, path = ?, last_activity = ? WHERE id = ?').run(name, projPath, now, id);
+      db.prepare(
+        'UPDATE projects SET name = ?, path = ?, server_id = ?, last_activity = ? WHERE id = ?'
+      ).run(name, projPath, effectiveServerId, now, id);
     }
   },
 
@@ -1896,5 +1994,338 @@ export const dbRepo = {
         LIMIT ?
       `)
       .all(String(keyId), maxLimit);
+  },
+
+  // =====================================================================
+  // Remote Servers & Anxdevkit
+  // =====================================================================
+
+  listRemoteServers() {
+    return db
+      .prepare(`
+        SELECT id, name, host, port, username, auth_type, key_fingerprint,
+               has_passphrase, bootstrap_password_purged, host_key_fingerprint,
+               host_public_key, control_public_key, devkit_status, devkit_version,
+               devkit_hash, devkit_install_dir, remote_apps_dir, proxy_mode,
+               proxy_policy, allowed_domains_json, allow_http_port80, allow_pty,
+               is_revoked, last_seen_at, last_latency_ms, last_error, os_info_json,
+               authorized_keys_baseline_json, last_security_audit_json,
+               last_security_audit_at, security_risk_level,
+               created_at, updated_at
+        FROM remote_servers
+        ORDER BY created_at DESC
+      `)
+      .all();
+  },
+
+  getRemoteServerById(id) {
+    if (!id) return null;
+    return (
+      db
+        .prepare(`
+          SELECT id, name, host, port, username, auth_type, key_fingerprint,
+                 has_passphrase, bootstrap_password_purged, host_key_fingerprint,
+                 host_public_key, control_public_key, devkit_status, devkit_version,
+                 devkit_hash, devkit_install_dir, remote_apps_dir, proxy_mode,
+                 proxy_policy, allowed_domains_json, allow_http_port80, allow_pty,
+                 is_revoked, last_seen_at, last_latency_ms, last_error, os_info_json,
+                 authorized_keys_baseline_json, last_security_audit_json,
+                 last_security_audit_at, security_risk_level,
+                 created_at, updated_at
+          FROM remote_servers
+          WHERE id = ?
+        `)
+        .get(String(id)) || null
+    );
+  },
+
+  createRemoteServer(data) {
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO remote_servers (
+        id, name, host, port, username, auth_type, key_fingerprint,
+        has_passphrase, bootstrap_password_purged, host_key_fingerprint,
+        host_public_key, control_public_key, devkit_status, devkit_version,
+        devkit_hash, devkit_install_dir, remote_apps_dir, proxy_mode,
+        proxy_policy, allowed_domains_json, allow_http_port80, allow_pty,
+        is_revoked, last_seen_at, last_latency_ms, last_error, os_info_json,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      String(data.id),
+      String(data.name).trim().slice(0, 120),
+      String(data.host).trim().slice(0, 255),
+      Math.max(1, Math.min(65535, Number(data.port) || 22)),
+      String(data.username).trim().slice(0, 120),
+      String(data.authType || 'key'),
+      data.keyFingerprint || null,
+      data.hasPassphrase ? 1 : 0,
+      data.bootstrapPasswordPurged ? 1 : 0,
+      String(data.hostKeyFingerprint),
+      String(data.hostPublicKey),
+      data.controlPublicKey || null,
+      String(data.devkitStatus || 'pending'),
+      data.devkitVersion || null,
+      data.devkitHash || null,
+      String(data.devkitInstallDir || '~/.anx-devkit'),
+      data.remoteAppsDir || null,
+      String(data.proxyMode || 'direct'),
+      String(data.proxyPolicy || 'ai_plus_dev'),
+      JSON.stringify(Array.isArray(data.allowedDomains) ? data.allowedDomains : []),
+      data.allowHttpPort80 ? 1 : 0,
+      data.allowPty === false ? 0 : 1,
+      0,
+      data.lastSeenAt || null,
+      data.lastLatencyMs || null,
+      data.lastError || null,
+      data.osInfo ? JSON.stringify(data.osInfo) : null,
+      now,
+      now
+    );
+    return this.getRemoteServerById(data.id);
+  },
+
+  updateRemoteServer(id, patch = {}) {
+    const existing = this.getRemoteServerById(id);
+    if (!existing) return null;
+
+    const fieldMap = {
+      name: 'name',
+      host: 'host',
+      port: 'port',
+      username: 'username',
+      authType: 'auth_type',
+      keyFingerprint: 'key_fingerprint',
+      hasPassphrase: 'has_passphrase',
+      bootstrapPasswordPurged: 'bootstrap_password_purged',
+      hostKeyFingerprint: 'host_key_fingerprint',
+      hostPublicKey: 'host_public_key',
+      controlPublicKey: 'control_public_key',
+      devkitStatus: 'devkit_status',
+      devkitVersion: 'devkit_version',
+      devkitHash: 'devkit_hash',
+      devkitInstallDir: 'devkit_install_dir',
+      remoteAppsDir: 'remote_apps_dir',
+      proxyMode: 'proxy_mode',
+      proxyPolicy: 'proxy_policy',
+      allowedDomainsJson: 'allowed_domains_json',
+      allowHttpPort80: 'allow_http_port80',
+      allowPty: 'allow_pty',
+      isRevoked: 'is_revoked',
+      lastSeenAt: 'last_seen_at',
+      lastLatencyMs: 'last_latency_ms',
+      lastError: 'last_error',
+      osInfoJson: 'os_info_json',
+      authorizedKeysBaselineJson: 'authorized_keys_baseline_json',
+      lastSecurityAuditJson: 'last_security_audit_json',
+      lastSecurityAuditAt: 'last_security_audit_at',
+      securityRiskLevel: 'security_risk_level'
+    };
+
+    const sets = ['updated_at = ?'];
+    const params = [Date.now()];
+
+    for (const [k, col] of Object.entries(fieldMap)) {
+      if (patch[k] !== undefined) {
+        let val = patch[k];
+        if (['hasPassphrase', 'bootstrapPasswordPurged', 'allowHttpPort80', 'allowPty', 'isRevoked'].includes(k)) {
+          val = val ? 1 : 0;
+        }
+        sets.push(`${col} = ?`);
+        params.push(val);
+      }
+    }
+    if (Array.isArray(patch.allowedDomains)) {
+      sets.push('allowed_domains_json = ?');
+      params.push(JSON.stringify(patch.allowedDomains));
+    }
+    if (patch.osInfo && typeof patch.osInfo === 'object') {
+      sets.push('os_info_json = ?');
+      params.push(JSON.stringify(patch.osInfo));
+    }
+
+    params.push(String(id));
+    db.prepare(`UPDATE remote_servers SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    return this.getRemoteServerById(id);
+  },
+
+  deleteRemoteServer(id) {
+    if (!id) return false;
+    const sid = String(id);
+    db.prepare('DELETE FROM remote_server_secrets WHERE server_id = ?').run(sid);
+    db.prepare('DELETE FROM remote_projects WHERE server_id = ?').run(sid);
+    db.prepare('DELETE FROM projects WHERE server_id = ?').run(sid);
+    db.prepare('DELETE FROM remote_proxy_audit WHERE server_id = ?').run(sid);
+    const info = db.prepare('DELETE FROM remote_servers WHERE id = ?').run(sid);
+    return info.changes > 0;
+  },
+
+  upsertRemoteServerSecret(serverId, secretType, encryptedRecord) {
+    const now = Date.now();
+    db.prepare(`
+      INSERT OR REPLACE INTO remote_server_secrets (
+        server_id, secret_type, key_version, salt_hex, iv_hex, tag_hex, ciphertext_hex, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      String(serverId),
+      String(secretType),
+      Number(encryptedRecord.keyVersion) || 1,
+      String(encryptedRecord.saltHex),
+      String(encryptedRecord.ivHex),
+      String(encryptedRecord.tagHex),
+      String(encryptedRecord.ciphertextHex),
+      now
+    );
+  },
+
+  getRemoteServerSecret(serverId, secretType) {
+    if (!serverId || !secretType) return null;
+    return (
+      db
+        .prepare(`
+          SELECT server_id, secret_type, key_version, salt_hex, iv_hex, tag_hex, ciphertext_hex, updated_at
+          FROM remote_server_secrets
+          WHERE server_id = ? AND secret_type = ?
+        `)
+        .get(String(serverId), String(secretType)) || null
+    );
+  },
+
+  listRemoteServerSecretTypes(serverId) {
+    if (!serverId) return [];
+    return db
+      .prepare('SELECT secret_type FROM remote_server_secrets WHERE server_id = ?')
+      .all(String(serverId))
+      .map((r) => r.secret_type);
+  },
+
+  deleteRemoteServerSecret(serverId, secretType) {
+    if (!serverId || !secretType) return false;
+    const info = db
+      .prepare('DELETE FROM remote_server_secrets WHERE server_id = ? AND secret_type = ?')
+      .run(String(serverId), String(secretType));
+    return info.changes > 0;
+  },
+
+  deleteAllRemoteServerSecrets(serverId) {
+    if (!serverId) return 0;
+    const info = db
+      .prepare('DELETE FROM remote_server_secrets WHERE server_id = ?')
+      .run(String(serverId));
+    return info.changes;
+  },
+
+  // Remote Projects
+  listRemoteProjects(serverId = null) {
+    if (serverId) {
+      return db
+        .prepare('SELECT * FROM remote_projects WHERE server_id = ? ORDER BY updated_at DESC')
+        .all(String(serverId));
+    }
+    return db.prepare('SELECT * FROM remote_projects ORDER BY updated_at DESC').all();
+  },
+
+  getRemoteProjectById(id) {
+    if (!id) return null;
+    return db.prepare('SELECT * FROM remote_projects WHERE id = ?').get(String(id)) || null;
+  },
+
+  upsertRemoteProject({ id, serverId, name, path: remotePath, description = '', category = 'remote', gitBranch = null }) {
+    const now = Date.now();
+    const existing = this.getRemoteProjectById(id);
+    if (!existing) {
+      db.prepare(`
+        INSERT INTO remote_projects (id, server_id, name, path, description, category, git_branch, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(String(id), String(serverId), String(name), String(remotePath), String(description || ''), String(category || 'remote'), gitBranch, now, now);
+    } else {
+      db.prepare(`
+        UPDATE remote_projects
+        SET name = ?, path = ?, description = ?, category = ?, git_branch = ?, updated_at = ?
+        WHERE id = ?
+      `).run(String(name), String(remotePath), String(description || ''), String(category || 'remote'), gitBranch, now, String(id));
+    }
+    this.upsertProject(id, name, remotePath, serverId);
+    return this.getRemoteProjectById(id);
+  },
+
+  deleteRemoteProject(id) {
+    if (!id) return false;
+    const info = db.prepare('DELETE FROM remote_projects WHERE id = ?').run(String(id));
+    db.prepare('DELETE FROM projects WHERE id = ?').run(String(id));
+    return info.changes > 0;
+  },
+
+  // Remote Proxy Audit
+  recordRemoteProxyAudit({
+    serverId,
+    conversationId = null,
+    turnId = null,
+    protocol = 'CONNECT',
+    targetHost,
+    targetPort,
+    resolvedIp = null,
+    action,
+    reason = null,
+    bytesIn = 0,
+    bytesOut = 0
+  }) {
+    const now = Date.now();
+    try {
+      db.prepare(`
+        INSERT INTO remote_proxy_audit (
+          server_id, conversation_id, turn_id, protocol, target_host, target_port,
+          resolved_ip, action, reason, bytes_in, bytes_out, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        String(serverId),
+        conversationId ? String(conversationId) : null,
+        turnId ? String(turnId) : null,
+        String(protocol || 'CONNECT'),
+        String(targetHost || '').slice(0, 255),
+        Number(targetPort) || 0,
+        resolvedIp ? String(resolvedIp).slice(0, 64) : null,
+        String(action || 'deny'),
+        reason ? String(reason).slice(0, 300) : null,
+        Math.max(0, Math.round(Number(bytesIn) || 0)),
+        Math.max(0, Math.round(Number(bytesOut) || 0)),
+        now
+      );
+      if (Math.random() < 0.03) {
+        const cutoff = now - 30 * 24 * 60 * 60 * 1000;
+        db.prepare('DELETE FROM remote_proxy_audit WHERE created_at < ?').run(cutoff);
+      }
+    } catch (err) {
+      console.warn('[DB] Failed to record remote_proxy_audit:', err.message);
+    }
+  },
+
+  listRemoteProxyAudit(serverId = null, limit = 100) {
+    const maxLimit = Math.min(300, Math.max(1, Number(limit) || 100));
+    if (serverId) {
+      return db
+        .prepare(`
+          SELECT id, server_id AS serverId, conversation_id AS conversationId, turn_id AS turnId,
+                 protocol, target_host AS targetHost, target_port AS targetPort,
+                 resolved_ip AS resolvedIp, action, reason,
+                 bytes_in AS bytesIn, bytes_out AS bytesOut, created_at AS createdAt
+          FROM remote_proxy_audit
+          WHERE server_id = ?
+          ORDER BY created_at DESC
+          LIMIT ?
+        `)
+        .all(String(serverId), maxLimit);
+    }
+    return db
+      .prepare(`
+        SELECT id, server_id AS serverId, conversation_id AS conversationId, turn_id AS turnId,
+               protocol, target_host AS targetHost, target_port AS targetPort,
+               resolved_ip AS resolvedIp, action, reason,
+               bytes_in AS bytesIn, bytes_out AS bytesOut, created_at AS createdAt
+        FROM remote_proxy_audit
+        ORDER BY created_at DESC
+        LIMIT ?
+      `)
+      .all(maxLimit);
   }
 };

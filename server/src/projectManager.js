@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dbRepo } from './db.js';
+import { remoteServerManager } from './remoteServerManager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -56,7 +57,7 @@ export function scanProjects() {
     }
 
     const name = cfg.name || cfg.id;
-    dbRepo.upsertProject(cfg.id, name, projPath);
+    dbRepo.upsertProject(cfg.id, name, projPath, 'local');
 
     const conversations = dbRepo.getConversationsByProject(cfg.id);
     const hasRunningSession = conversations.some((c) => c.status === 'running');
@@ -65,6 +66,8 @@ export function scanProjects() {
       id: cfg.id,
       name,
       path: projPath,
+      serverId: 'local',
+      isRemote: false,
       description: cfg.description || '',
       category: cfg.category || 'apps',
       ...(Array.isArray(cfg.aliases) ? { aliases: cfg.aliases } : {}),
@@ -76,7 +79,93 @@ export function scanProjects() {
     });
   }
 
+  // Merge configured remote server projects (Anxdevkit)
+  const remoteRows = dbRepo.listRemoteProjects();
+  if (remoteRows.length > 0) {
+    const serversMap = new Map(dbRepo.listRemoteServers().map((s) => [s.id, s]));
+    for (const r of remoteRows) {
+      const srv = serversMap.get(r.server_id);
+      if (!srv) continue;
+
+      const conversations = dbRepo.getConversationsByProject(r.id);
+      const hasRunningSession = conversations.some((c) => c.status === 'running');
+
+      projects.push({
+        id: r.id,
+        name: r.name,
+        path: r.path,
+        serverId: r.server_id,
+        isRemote: true,
+        serverName: srv.name,
+        serverHost: srv.host,
+        serverStatus: srv.devkit_status,
+        serverRevoked: Boolean(srv.is_revoked),
+        description: r.description || `Удалённый проект на ${srv.name}`,
+        category: r.category || 'remote',
+        gitBranch: r.git_branch || null,
+        conversationCount: conversations.length,
+        hasRunningSession,
+        conversations
+      });
+    }
+  }
+
   return projects;
+}
+
+export async function addRemoteFolderAsProject({ serverId, folderPath, name, description, category }) {
+  const srv = remoteServerManager.getServer(serverId);
+  if (!srv) throw new Error('Удалённый сервер не найден');
+  if (srv.isRevoked) throw new Error(`Сервер "${srv.name}" отозван`);
+  if (srv.devkitStatus !== 'installed') {
+    throw new Error(`На сервере "${srv.name}" не установлен Anxdevkit`);
+  }
+
+  const browse = await remoteServerManager.callRpc(serverId, 'fs.browse', { path: folderPath });
+  const resolvedPath = browse.currentPath || String(folderPath).trim();
+  if (!resolvedPath) throw new Error('Не удалось определить путь на удалённом сервере');
+
+  // Check for duplicate (same serverId + path)
+  const existing = dbRepo
+    .listRemoteProjects(serverId)
+    .find((p) => p.path.replace(/\/+$/, '') === resolvedPath.replace(/\/+$/, ''));
+  if (existing) {
+    return getProjectById(existing.id);
+  }
+
+  let gitBranch = null;
+  try {
+    const gitInfo = await remoteServerManager.callRpc(serverId, 'git.info', { path: resolvedPath });
+    if (gitInfo?.isGit) gitBranch = gitInfo.currentBranch || null;
+  } catch {}
+
+  const baseName =
+    String(name || '').trim() ||
+    browse.detectedProject?.name ||
+    path.posix.basename(resolvedPath) ||
+    'remote-project';
+  const slug = baseName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32) || 'proj';
+  const id = `srv-${String(serverId).slice(0, 6)}-${slug}-${Date.now().toString(36).slice(-4)}`;
+
+  dbRepo.upsertRemoteProject({
+    id,
+    serverId,
+    name: baseName,
+    path: resolvedPath,
+    description: String(description || browse.detectedProject?.description || '').trim(),
+    category: category || 'remote',
+    gitBranch
+  });
+
+  return getProjectById(id);
+}
+
+export function deleteRemoteProjectById(projectId) {
+  return dbRepo.deleteRemoteProject(projectId);
 }
 
 export const CHAT_PROJECT_ID = 'chat-general';
@@ -86,7 +175,7 @@ export function getChatProject() {
   if (!fs.existsSync(CHAT_PROJECT_PATH)) {
     fs.mkdirSync(CHAT_PROJECT_PATH, { recursive: true });
   }
-  dbRepo.upsertProject(CHAT_PROJECT_ID, 'AI Чат', CHAT_PROJECT_PATH);
+  dbRepo.upsertProject(CHAT_PROJECT_ID, 'AI Чат', CHAT_PROJECT_PATH, 'local');
   const conversations = dbRepo.getConversationsByProject(CHAT_PROJECT_ID);
   const hasRunningSession = conversations.some((c) => c.status === 'running');
 
@@ -94,6 +183,8 @@ export function getChatProject() {
     id: CHAT_PROJECT_ID,
     name: 'AI Чат',
     path: CHAT_PROJECT_PATH,
+    serverId: 'local',
+    isRemote: false,
     description: 'Свободный диалог с выбранной AI-моделью',
     category: 'chat',
     gitBranch: null,

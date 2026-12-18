@@ -10,10 +10,11 @@ import {
   Check,
   Loader2,
   Sparkles,
-  GitBranch
+  GitBranch,
+  Server
 } from 'lucide-react';
-import { FsBrowseResponse, FileItem, Project } from '../types.ts';
-import { browseFs, addProjectFolder } from '../services/api.ts';
+import { FsBrowseResponse, FileItem, Project, AccessibleServer } from '../types.ts';
+import { browseFs, addProjectFolder, fetchAccessibleServers } from '../services/api.ts';
 
 interface DirectoryPickerModalProps {
   isOpen: boolean;
@@ -32,17 +33,20 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [servers, setServers] = useState<AccessibleServer[]>([]);
+  const [selectedServerId, setSelectedServerId] = useState<string>('local');
 
   // Form fields
   const [projectName, setProjectName] = useState('');
   const [projectDesc, setProjectDesc] = useState('');
   const [projectCategory, setProjectCategory] = useState('apps');
 
-  const loadDirectory = async (pathTarget?: string) => {
+  const loadDirectory = async (pathTarget?: string, serverIdOverride?: string) => {
+    const effectiveServerId = serverIdOverride ?? selectedServerId;
     setIsLoading(true);
     setError(null);
     try {
-      const res = await browseFs(pathTarget);
+      const res = await browseFs(pathTarget, effectiveServerId);
       setData(res);
       setCurrentPath(res.currentPath);
 
@@ -64,7 +68,11 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      loadDirectory(undefined);
+      setSelectedServerId('local');
+      fetchAccessibleServers().then((list) => {
+        setServers(list.filter((s) => s.devkitStatus === 'installed' && !s.isRevoked));
+      });
+      loadDirectory(undefined, 'local');
     }
   }, [isOpen]);
 
@@ -94,7 +102,8 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
         folderPath: currentPath,
         name: projectName.trim(),
         description: projectDesc.trim(),
-        category: projectCategory
+        category: selectedServerId !== 'local' ? 'remote' : projectCategory,
+        ...(selectedServerId !== 'local' ? { serverId: selectedServerId } : {})
       });
       onProjectAdded(res.project);
       onClose();
@@ -139,6 +148,47 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Server Selector (Local vs Remote Anxdevkit Servers) */}
+        {servers.length > 0 && (
+          <div className="px-5 py-2.5 border-b border-zinc-200 dark:border-zinc-800/80 bg-zinc-50/80 dark:bg-zinc-900/60 flex items-center gap-2 overflow-x-auto shrink-0">
+            <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 shrink-0 flex items-center gap-1">
+              <Server className="w-3.5 h-3.5" /> Сервер:
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedServerId('local');
+                loadDirectory(undefined, 'local');
+              }}
+              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition whitespace-nowrap cursor-pointer ${
+                selectedServerId === 'local'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 hover:border-indigo-400'
+              }`}
+            >
+              Локальный сервер
+            </button>
+            {servers.map((srv) => (
+              <button
+                key={srv.id}
+                type="button"
+                onClick={() => {
+                  setSelectedServerId(srv.id);
+                  loadDirectory(srv.remoteAppsDir || undefined, srv.id);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
+                  selectedServerId === srv.id
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 hover:border-indigo-400'
+                }`}
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                {srv.name}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Breadcrumb Navigation & Up Button */}
         <div className="px-5 py-2.5 bg-zinc-50 dark:bg-zinc-950/60 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center gap-2 shrink-0">

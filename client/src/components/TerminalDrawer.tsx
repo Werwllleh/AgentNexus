@@ -28,6 +28,8 @@ interface TerminalDrawerProps {
   onClose: () => void;
   cwd?: string | null;
   projectName?: string;
+  serverId?: string | null;
+  serverName?: string | null;
   theme?: Theme;
 }
 
@@ -58,6 +60,8 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
   onClose,
   cwd,
   projectName,
+  serverId,
+  serverName,
   theme = 'dark'
 }) => {
   const terminalRef = useRef<HTMLDivElement>(null);
@@ -139,14 +143,14 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
   const loadMetrics = useCallback(async (force = false) => {
     setIsMetricsLoading(true);
     try {
-      const data = await fetchSystemMetrics(force);
+      const data = await fetchSystemMetrics(force, serverId);
       if (data) {
         setMetrics(data);
       }
     } finally {
       setIsMetricsLoading(false);
     }
-  }, []);
+  }, [serverId]);
 
   // Poll metrics while terminal is open
   useEffect(() => {
@@ -228,11 +232,12 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
     const cols = term.cols || 80;
     const rows = term.rows || 24;
 
-    // Initialize terminal session on backend
+    // Initialize terminal session on backend (local or remote Anxdevkit signed PTY)
     wsClient.send({
       type: 'terminal_init',
       terminalId,
       cwd: cwd || undefined,
+      ...(serverId && serverId !== 'local' ? { serverId } : {}),
       cols,
       rows
     });
@@ -265,7 +270,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
       offOutput();
       offExit();
     };
-  }, [terminalId, cwd, theme]);
+  }, [terminalId, cwd, serverId, theme]);
 
   // Mount/unmount terminal when drawer opens/closes
   useEffect(() => {
@@ -351,6 +356,11 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
           {projectName && (
             <span className="text-[11px] text-zinc-500 font-mono truncate max-w-[120px] sm:max-w-[200px]">
               • {projectName}
+            </span>
+          )}
+          {serverName && serverId && serverId !== 'local' && (
+            <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-medium shrink-0">
+              Anxdevkit · {serverName}
             </span>
           )}
           <div className="flex items-center gap-1.5 ml-2">

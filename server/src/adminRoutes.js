@@ -19,6 +19,7 @@ import {
 import {
   getAllActiveSessionsSummary,
   stopSession,
+  stopSessionsForServer,
   broadcast
 } from './sessionManager.js';
 import { scanProjects } from './projectManager.js';
@@ -28,6 +29,11 @@ import { accountManager } from './accountManager.js';
 import { telegramBot } from './telegramBot.js';
 import { logSecurityIncident } from './guardrails.js';
 import { createGatewayAdminRouter } from './apiGateway.js';
+import { remoteServerManager } from './remoteServerManager.js';
+import { terminalManager } from './terminalManager.js';
+import { auditLocalSecurityPosture, acceptLocalKeysBaseline } from './securityPosture.js';
+import { getVaultStatus } from './vault.js';
+import { PROXY_POLICY_LABELS, remoteProxyGateway } from './remoteProxyGateway.js';
 
 const INVITE_TTL_MS = 72 * 60 * 60 * 1000; // 72 hours
 
@@ -792,6 +798,236 @@ export function createAdminRouter() {
     try {
       const cancelled = accountManager.cancelAccountAuth(req.params.id);
       res.json({ success: cancelled });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // =========================================================================
+  // Remote Servers & Anxdevkit Management (SuperAdmin ONLY)
+  // =========================================================================
+  const requireSecureTransportForSecrets = (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const hostHdr = String(req.headers.host || '').toLowerCase();
+    const isLocalhost =
+      hostHdr.startsWith('127.0.0.1') ||
+      hostHdr.startsWith('localhost') ||
+      hostHdr.startsWith('[::1]');
+    if (process.env.NODE_ENV === 'production' && !req.secure && proto !== 'https' && !isLocalhost) {
+      return res.status(426).json({
+        error: 'Передача SSH-учётных данных разрешена исключительно по защищённому HTTPS соединению.'
+      });
+    }
+    next();
+  };
+
+  router.get('/servers', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const servers = remoteServerManager.listServers();
+      const vaultStatus = getVaultStatus();
+      res.json({
+        servers,
+        vaultStatus,
+        proxyPolicyLabels: PROXY_POLICY_LABELS,
+        hasGlobalUpstreamProxy: Boolean(process.env.REMOTE_UPSTREAM_PROXY)
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.post('/servers/probe', requireSecureTransportForSecrets, async (req, res) => {
+    try {
+      const { host, port } = req.body || {};
+      const probe = await remoteServerManager.probeHostKey({ host, port });
+      res.json({ success: true, probe });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/servers', requireSecureTransportForSecrets, async (req, res) => {
+    try {
+      const server = await remoteServerManager.createServer(req.body || {});
+      logSecurityIncident({
+        ip: req.ip || 'unknown',
+        userId: req.user?.id || 'superadmin',
+        prompt: `Added remote server ${server.name} (${server.host}:${server.port})`,
+        category: 'remote_server_management',
+        reason: `Добавлен удалённый сервер "${server.name}" (${server.host}:${server.port}, fingerprint: ${server.hostKeyFingerprint})`
+      });
+      res.status(201).json({ success: true, server });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.patch('/servers/:id', requireSecureTransportForSecrets, (req, res) => {
+    try {
+      const server = remoteServerManager.updateServerPolicy(req.params.id, req.body || {});
+      res.json({ success: true, server });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/servers/:id/install-devkit', requireSecureTransportForSecrets, async (req, res) => {
+    const logs = [];
+    try {
+      const { purgeBootstrapPassword = true } = req.body || {};
+      const server = await remoteServerManager.installDevkit(req.params.id, {
+        purgeBootstrapPassword: purgeBootstrapPassword !== false,
+        onLog: (line) => logs.push({ ts: Date.now(), text: line })
+      });
+      logSecurityIncident({
+        ip: req.ip || 'unknown',
+        userId: req.user?.id || 'superadmin',
+        prompt: `Installed Anxdevkit on ${server.name}`,
+        category: 'remote_server_management',
+        reason: `Установлен Anxdevkit v${server.devkitVersion} на "${server.name}" (passwordPurged=${server.bootstrapPasswordPurged})`
+      });
+      res.json({ success: true, server, logs });
+    } catch (err) {
+      res.status(400).json({ error: err.message, logs });
+    }
+  });
+
+  router.post('/servers/:id/test', async (req, res) => {
+    try {
+      const result = await remoteServerManager.testServer(req.params.id);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/servers/:id/disconnect', (req, res) => {
+    try {
+      remoteServerManager.disconnectServer(req.params.id);
+      res.json({ success: true, server: remoteServerManager.getServer(req.params.id) });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/servers/:id/revoke', async (req, res) => {
+    try {
+      const { uninstallRemote = true, deleteRecord = false } = req.body || {};
+      const existing = remoteServerManager.getServer(req.params.id);
+      stopSessionsForServer(req.params.id);
+      terminalManager.closeTerminalsForServer(req.params.id);
+      const result = await remoteServerManager.revokeServer(req.params.id, {
+        uninstallRemote: uninstallRemote !== false,
+        deleteRecord: Boolean(deleteRecord)
+      });
+      logSecurityIncident({
+        ip: req.ip || 'unknown',
+        userId: req.user?.id || 'superadmin',
+        prompt: `Revoked remote server ${existing?.name || req.params.id}`,
+        category: 'remote_server_killswitch',
+        reason: `Отозван удалённый сервер "${existing?.name || req.params.id}" (remoteUninstalled=${result.remoteUninstalled}, deleted=${Boolean(deleteRecord)})`
+      });
+      res.json({ success: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/servers/:id', async (req, res) => {
+    try {
+      const existing = remoteServerManager.getServer(req.params.id);
+      stopSessionsForServer(req.params.id);
+      terminalManager.closeTerminalsForServer(req.params.id);
+      const result = await remoteServerManager.revokeServer(req.params.id, {
+        uninstallRemote: true,
+        deleteRecord: true
+      });
+      logSecurityIncident({
+        ip: req.ip || 'unknown',
+        userId: req.user?.id || 'superadmin',
+        prompt: `Deleted remote server ${existing?.name || req.params.id}`,
+        category: 'remote_server_management',
+        reason: `Удалён удалённый сервер "${existing?.name || req.params.id}"`
+      });
+      res.json({ success: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/servers/:id/proxy-audit', (req, res) => {
+    try {
+      const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 80));
+      const events = dbRepo.listRemoteProxyAudit(req.params.id, limit);
+      const activeGrants = remoteProxyGateway.getActiveGrantsSummary(req.params.id);
+      res.json({ events, activeGrants });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.get('/servers/:id/metrics', async (req, res) => {
+    try {
+      const metrics = await remoteServerManager.callRpc(req.params.id, 'ops.metrics', {});
+      res.json(metrics);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // =========================================================================
+  // QGA, SSHD & authorized_keys Security Posture Audit (Local & Remote)
+  // =========================================================================
+  router.get('/security-posture/local', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const report = await auditLocalSecurityPosture({ notifyOnDrift: true });
+      res.json({ success: true, report });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.post('/security-posture/local/accept-baseline', async (req, res) => {
+    try {
+      const report = await acceptLocalKeysBaseline();
+      logSecurityIncident({
+        ip: req.ip || 'unknown',
+        userId: req.user?.id || 'superadmin',
+        prompt: 'Accepted local authorized_keys baseline',
+        category: 'security_posture',
+        reason: `Зафиксирован эталон authorized_keys локального сервера (${report.authorizedKeys.count} ключей)`
+      });
+      res.json({ success: true, report });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/servers/:id/security-audit', async (req, res) => {
+    try {
+      const report = await remoteServerManager.auditServerSecurity(req.params.id, { notifyOnDrift: true });
+      res.json({ success: true, report, server: remoteServerManager.getServer(req.params.id) });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/servers/:id/accept-keys-baseline', async (req, res) => {
+    try {
+      const report = await remoteServerManager.acceptServerKeysBaseline(req.params.id);
+      const srv = remoteServerManager.getServer(req.params.id);
+      logSecurityIncident({
+        ip: req.ip || 'unknown',
+        userId: req.user?.id || 'superadmin',
+        prompt: `Accepted remote authorized_keys baseline for ${srv?.name || req.params.id}`,
+        category: 'security_posture',
+        reason: `Зафиксирован эталон authorized_keys для "${srv?.name || req.params.id}" (${report.authorizedKeys.count} ключей)`
+      });
+      res.json({ success: true, report, server: srv });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }

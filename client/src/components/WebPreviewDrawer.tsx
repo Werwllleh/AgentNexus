@@ -24,6 +24,8 @@ interface WebPreviewDrawerProps {
   onClose: () => void;
   projectId?: string | null;
   projectName?: string;
+  serverId?: string | null;
+  serverName?: string | null;
 }
 
 type DeviceMode = 'desktop' | 'tablet' | 'mobile';
@@ -32,8 +34,11 @@ export const WebPreviewDrawer: React.FC<WebPreviewDrawerProps> = ({
   isOpen,
   onClose,
   projectId,
-  projectName
+  projectName,
+  serverId,
+  serverName
 }) => {
+  const isRemoteServer = Boolean(serverId && serverId !== 'local');
   const [deviceMode, setDeviceMode] = useState<DeviceMode>('desktop');
   const [isLandscape, setIsLandscape] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -62,7 +67,7 @@ export const WebPreviewDrawer: React.FC<WebPreviewDrawerProps> = ({
   const refreshPorts = async () => {
     setIsLoadingPorts(true);
     try {
-      const ports = await fetchDevPorts(projectId);
+      const ports = await fetchDevPorts(projectId, serverId);
       setDetectedPorts(ports);
       const currentProjectPorts = projectId
         ? ports.filter((p) => p.projectId && p.projectId === projectId)
@@ -88,14 +93,19 @@ export const WebPreviewDrawer: React.FC<WebPreviewDrawerProps> = ({
   useEffect(() => {
     if (isOpen) {
       setOtherPortsToggle(null);
+      if (isRemoteServer) setUseProxy(true);
       refreshPorts();
     }
-  }, [isOpen, projectId]);
+  }, [isOpen, projectId, serverId, isRemoteServer]);
 
-  // Compute effective URL based on port, path, and proxy mode
+  // Compute effective URL based on port, path, and proxy mode (remote ALWAYS routes via Server A SSH tunnel!)
   useEffect(() => {
     const cleanPath = pathInput.startsWith('/') ? pathInput : '/' + pathInput;
-    if (useProxy) {
+    if (isRemoteServer && serverId) {
+      const remoteProxyUrl = `${window.location.origin}/api/preview-proxy/remote/${encodeURIComponent(serverId)}/${selectedPort}${cleanPath}`;
+      setActiveUrl(remoteProxyUrl);
+      setUrlInput(remoteProxyUrl);
+    } else if (useProxy) {
       const proxyUrl = `${window.location.origin}/api/preview-proxy/${selectedPort}${cleanPath}`;
       setActiveUrl(proxyUrl);
       setUrlInput(proxyUrl);
@@ -108,7 +118,7 @@ export const WebPreviewDrawer: React.FC<WebPreviewDrawerProps> = ({
       setUrlInput(directUrl);
     }
     setIsLoadingFrame(true);
-  }, [selectedPort, pathInput, useProxy]);
+  }, [selectedPort, pathInput, useProxy, isRemoteServer, serverId]);
 
   // Handle URL input submission
   const handleUrlSubmit = (e: React.FormEvent) => {
@@ -176,6 +186,11 @@ export const WebPreviewDrawer: React.FC<WebPreviewDrawerProps> = ({
           {projectName && (
             <span className="text-[11px] text-zinc-500 font-mono truncate max-w-[120px] sm:max-w-[200px] hidden xs:inline">
               • {projectName}
+            </span>
+          )}
+          {isRemoteServer && serverName && (
+            <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-medium shrink-0">
+              SSH-прокси · {serverName}
             </span>
           )}
           <span

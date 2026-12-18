@@ -24,6 +24,8 @@ interface Pm2LogsDrawerProps {
   onClose: () => void;
   projectId?: string | null;
   projectName?: string;
+  serverId?: string | null;
+  serverName?: string | null;
   onSendErrorToAgent?: (snippet: string) => void;
 }
 
@@ -46,6 +48,8 @@ export const Pm2LogsDrawer: React.FC<Pm2LogsDrawerProps> = ({
   onClose,
   projectId,
   projectName,
+  serverId,
+  serverName,
   onSendErrorToAgent
 }) => {
   const [processes, setProcesses] = useState<Pm2ProcessInfo[]>([]);
@@ -76,7 +80,7 @@ export const Pm2LogsDrawer: React.FC<Pm2LogsDrawerProps> = ({
   const loadProcesses = useCallback(async () => {
     setIsLoadingProcesses(true);
     try {
-      const list = await fetchPm2Processes(projectId);
+      const list = await fetchPm2Processes(projectId, serverId);
       setProcesses(list);
       setSelectedName((prev) => {
         if (prev && list.some((p) => p.name === prev)) return prev;
@@ -86,13 +90,13 @@ export const Pm2LogsDrawer: React.FC<Pm2LogsDrawerProps> = ({
     } finally {
       setIsLoadingProcesses(false);
     }
-  }, [projectId]);
+  }, [projectId, serverId]);
 
   const loadLogs = useCallback(async (name: string) => {
     setIsLoadingLogs(true);
     setLogsError(null);
     try {
-      const data = await fetchPm2Logs(name, 150);
+      const data = await fetchPm2Logs(name, 150, serverId);
       setOutLines(Array.isArray(data.outLines) ? data.outLines : []);
       setErrLines(Array.isArray(data.errLines) ? data.errLines : []);
       setLogStatus(data.status || '');
@@ -103,7 +107,7 @@ export const Pm2LogsDrawer: React.FC<Pm2LogsDrawerProps> = ({
     } finally {
       setIsLoadingLogs(false);
     }
-  }, []);
+  }, [serverId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -147,7 +151,7 @@ export const Pm2LogsDrawer: React.FC<Pm2LogsDrawerProps> = ({
     setIsRestarting(true);
     setActionBanner(null);
     try {
-      const res = await restartPm2ProcessApi(selectedProcess.name);
+      const res = await restartPm2ProcessApi(selectedProcess.name, serverId);
       if (res.success) {
         setActionBanner({
           type: 'success',
@@ -266,6 +270,11 @@ export const Pm2LogsDrawer: React.FC<Pm2LogsDrawerProps> = ({
                 {projectName && (
                   <span className="text-[11px] font-mono font-normal px-2 py-0.5 rounded-md bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 truncate max-w-[200px]">
                     {projectName}
+                  </span>
+                )}
+                {serverName && serverId && serverId !== 'local' && (
+                  <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-700 dark:text-sky-300 shrink-0">
+                    Anxdevkit · {serverName}
                   </span>
                 )}
               </h2>
